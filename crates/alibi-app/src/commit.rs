@@ -52,23 +52,17 @@ fn message(world: &World, task: &Task) -> String {
     out
 }
 
-/// The files of a change, as the change calls them.
-fn files_in(diff: &str) -> Vec<String> {
-    let heads = diff.lines().filter_map(|l| l.strip_prefix("diff --git a/"));
-    let names = heads.filter_map(|l| Some(l.split_once(" b/")?.0.to_string()));
-    names.collect()
-}
-
 impl Alibi {
     pub fn open_commit(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.diffs.contains_key(&id) {
+            self.problem = Some("Its changes are still being read. Try again in a moment.".into());
+            return cx.notify();
+        }
+        let files = self.files_of_change(id);
+        let files: Vec<String> = files.iter().map(|f| f.name.clone()).collect();
         let Some(task) = self.world.tasks.get(&id) else {
             return;
         };
-        let Some(diff) = self.diffs.get(&id) else {
-            self.problem = Some("Its changes are still being read. Try again in a moment.".into());
-            return cx.notify();
-        };
-        let files = files_in(&diff.text);
         let Some(folder) = self.world.agents.get(&task.agent_id).map(|a| a.cwd.clone()) else {
             return;
         };
@@ -346,11 +340,5 @@ mod tests {
         let failed = of("Reject expired coupons");
         assert!(!failed.contains("1 failed"), "{failed}");
         assert_eq!(of("Make search twice as fast"), "Make search twice as fast");
-    }
-
-    #[test]
-    fn a_change_names_its_files() {
-        let diff = "diff --git a/src/a b.ts b/src/a b.ts\n+x\ndiff --git a/c.ts b/c.ts\n";
-        assert_eq!(files_in(diff), ["src/a b.ts", "c.ts"]);
     }
 }

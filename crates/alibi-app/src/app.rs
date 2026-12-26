@@ -28,6 +28,7 @@ use crate::overlay::{Draft, Overlay};
 use crate::parts::Parts;
 use crate::player::Player;
 use crate::prefs::Page;
+use crate::proof::ChangedFile;
 use crate::remarks::{Remark, Writing};
 use crate::settings::Settings;
 use crate::shelf::Shelf;
@@ -49,6 +50,7 @@ actions!(
         SendBack,
         CheckAgain,
         Comment,
+        FileRead,
         GoBack,
         Before,
         After,
@@ -180,6 +182,10 @@ pub struct Alibi {
     pub let_go: bool,
     /// The work whose changes were on the page.
     pub seen: HashSet<Id>,
+    /// Files of a change that they marked as read, by task and what the change says of them.
+    pub read: HashSet<(Id, u64)>,
+    /// The files of the change that was open last.
+    pub files: Option<(Rc<Diff>, Rc<[ChangedFile]>)>,
     /// Whether the window is small, and whether the sidebar is open in it all the same.
     pub tiny: bool,
     pub side_over: bool,
@@ -352,6 +358,8 @@ impl Alibi {
             kept_words: words.new.clone(),
             let_go: true,
             seen: HashSet::new(),
+            read: HashSet::new(),
+            files: None,
             tiny: false,
             side_over: false,
             note_made: None,
@@ -903,6 +911,7 @@ impl Render for Alibi {
                 }
             }))
             .on_key_up(cx.listener(|this, _: &KeyUpEvent, _, _| this.let_go = true))
+            .on_action(cx.listener(|this, _: &FileRead, _, cx| this.read_here(cx)))
             .on_action(cx.listener(|this, _: &Comment, window, cx| {
                 this.comment_here(window, cx);
             }))

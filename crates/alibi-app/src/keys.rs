@@ -37,6 +37,7 @@ shortcuts!(
     "send_back" "Send it back" "s" BROWSING SendBack,
     "check_again" "Run its checks again" "r" BROWSING CheckAgain,
     "comment" "Comment on a line of the change" "c" BROWSING Comment,
+    "read" "Mark a file of the change as read" "v" BROWSING FileRead,
     "next_task" "Next work to review" "j" BROWSING NextTask,
     "previous_task" "Previous work" "k" BROWSING PreviousTask,
     "undo" "Undo" "ctrl-z" BROWSING TakeBack,

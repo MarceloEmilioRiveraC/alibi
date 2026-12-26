@@ -151,6 +151,7 @@ days, or whenever you choose.
 | `↑` `↓` | Next and previous claim | `Ctrl Shift T` | Next look |
 | `C` | Comment on a line of the change | `Ctrl Z` | Take back an accept, an archive or a comment |
 | `N` | Next one that needs you, `Enter` answers | `F1` | Every shortcut |
+| `V` | Mark a file of the change as read | | |
 | `Tab` | Next control | `Esc` | Close what is open |
 | `Ctrl B` | Hide or show the side bar | `←` `→` | In the Timeline, to the step before and after |
 

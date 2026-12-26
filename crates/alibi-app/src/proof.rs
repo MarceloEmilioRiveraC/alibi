@@ -1,6 +1,7 @@
 //! The proof itself: the output, the change or the picture, without opening anything.
 
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::Alibi;
+use crate::app::{Alibi, View};
 use crate::motion::arrive;
 use crate::remarks::spot_at;
 use crate::theme::px;
@@ -38,6 +39,8 @@ pub struct Line {
     whole: Option<SharedString>,
     /// It goes on with the line above.
     goes_on: bool,
+    /// A file that was read, so its lines are away.
+    folded: bool,
 }
 
 impl Line {
@@ -48,6 +51,7 @@ impl Line {
             number,
             whole: None,
             goes_on: false,
+            folded: false,
         }
     }
 
@@ -77,6 +81,49 @@ pub fn start_of(lines: &[Line], at: usize) -> usize {
         at -= 1;
     }
     at
+}
+
+/// A file of a change.
+pub struct ChangedFile {
+    pub name: String,
+    added: usize,
+    removed: usize,
+    /// Another one as soon as the change says something else of it.
+    mark: u64,
+}
+
+fn files_in(text: &str) -> Vec<ChangedFile> {
+    let mut parts: Vec<(ChangedFile, DefaultHasher)> = Vec::new();
+    let mut code = false;
+    for line in text.lines() {
+        if let Some(names) = line.strip_prefix("diff --git a/") {
+            code = false;
+            let name = names.split(" b/").next().unwrap_or(names).to_string();
+            let (added, removed, mark) = (0, 0, 0);
+            let part = ChangedFile {
+                name,
+                added,
+                removed,
+                mark,
+            };
+            parts.push((part, DefaultHasher::new()));
+        }
+        let Some((part, hash)) = parts.last_mut() else {
+            continue;
+        };
+        line.hash(hash);
+        match line.as_bytes().first() {
+            Some(b'@') => code = true,
+            Some(b'+') if code => part.added += 1,
+            Some(b'-') if code => part.removed += 1,
+            _ => {}
+        }
+    }
+    let done = parts.into_iter().map(|(mut part, hash)| {
+        part.mark = hash.finish();
+        part
+    });
+    done.collect()
 }
 
 /// What a press on a line of a page does.
@@ -460,14 +507,18 @@ impl Alibi {
                 .child("Reading the changes")
                 .into_any_element();
         };
-        let key = format!("diff {}", task.id);
-        if !self.lines.contains_key(&key) {
-            self.lines
-                .insert(key.clone(), diff_lines(&diff.text, wide).into());
-        }
-        let lines = self.lines[&key].clone();
+        debug_assert_eq!(wide, self.page_wide);
+        let lines = self.lay_out(task.id).unwrap_or_default();
         let bytes: Arc<[u8]> = diff.text.as_bytes().into();
-        let detail = format!("{} added, {} removed", diff.added, diff.removed);
+        let parts = self.files_of_change(task.id);
+        let read = (parts
+            .iter()
+            .filter(|f| self.read.contains(&(task.id, f.mark))))
+        .count();
+        let detail = match read {
+            0 => format!("{} added, {} removed", diff.added, diff.removed),
+            n => format!("{n} of {} read", parts.len()),
+        };
         let head = self.heading(
             "file",
             count(diff.files, "file changed", "files changed"),
@@ -492,6 +543,9 @@ impl Alibi {
                         // The keyboard goes on from the line that was clicked.
                         this.line = this.line.map(|_| i);
                         this.remark_on(id, at, window, cx);
+                    } else if all[i].folded {
+                        this.unfold(id, &all[i].text);
+                        cx.notify();
                     } else if let Some(file) = all[i].file() {
                         this.open_in_editor(by, Some((file, None)), cx);
                     }
@@ -502,7 +556,8 @@ impl Alibi {
             page(lines, marks, keys, &p).into_any_element()
         };
         // With one file there is nowhere to go, and a small page needs the room.
-        let index = (diff.files > 1 && !narrow).then(|| self.index(task.id, cx));
+        let some_read = self.read.iter().any(|(of, _)| *of == task.id);
+        let index = (diff.files > 1 && (!narrow || some_read)).then(|| self.index(task.id, cx));
         let under = (diff.files > 0).then(|| self.draw_remarks(task.id, cx));
         div()
             .flex()
@@ -515,49 +570,183 @@ impl Alibi {
             .into_any_element()
     }
 
-    /// The files of a change. A press goes to the one.
-    fn index(&self, task: Id, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = palette(cx);
-        let mut files: Vec<(usize, SharedString, usize, usize)> = Vec::new();
-        let lines = self.lines.get(&format!("diff {task}"));
-        for (i, line) in lines.iter().flat_map(|l| l.iter()).enumerate() {
-            if line.file().is_some() {
-                files.push((i, line.text.clone(), 0, 0));
-            } else if let Some((.., added, removed)) = files.last_mut()
-                && line.is_changed()
-            {
-                *(if line.tone == Tone::Added {
-                    added
-                } else {
-                    removed
-                }) += 1;
-            }
+    /// The files of the change of a task, counted once.
+    pub fn files_of_change(&mut self, task: Id) -> Rc<[ChangedFile]> {
+        let Some(diff) = self.diffs.get(&task) else {
+            return Rc::default();
+        };
+        if let Some((of, parts)) = &self.files
+            && Rc::ptr_eq(of, diff)
+        {
+            return parts.clone();
         }
+        let found: Rc<[ChangedFile]> = files_in(&diff.text).into();
+        self.files = Some((diff.clone(), found.clone()));
+        found
+    }
+
+    /// The lines of the change of a task as the page has them, without the files that were read.
+    pub fn lay_out(&mut self, task: Id) -> Option<Rc<[Line]>> {
+        let key = format!("diff {task}");
+        if let Some(lines) = self.lines.get(&key) {
+            return Some(lines.clone());
+        }
+        let diff = self.diffs.get(&task)?.clone();
+        let mut lines = diff_lines(&diff.text, self.page_wide);
+        if self.read.iter().any(|(of, _)| *of == task) {
+            let files = self.files_of_change(task);
+            let mut files = files.iter();
+            let mut read = false;
+            lines.retain_mut(|line| {
+                if line.tone != Tone::File {
+                    return !read;
+                }
+                read = files
+                    .next()
+                    .is_some_and(|f| self.read.contains(&(task, f.mark)));
+                line.folded = read;
+                true
+            });
+        }
+        let lines: Rc<[Line]> = lines.into();
+        self.lines.insert(key, lines.clone());
+        Some(lines)
+    }
+
+    /// Shows the lines of a file again, if it was marked as read.
+    pub fn unfold(&mut self, task: Id, file: &str) {
+        let files = self.files_of_change(task);
+        let mut gone = files.iter().filter(|f| f.name == file);
+        if gone.any(|f| self.read.remove(&(task, f.mark))) {
+            self.lines.remove(&format!("diff {task}"));
+        }
+    }
+
+    /// Marks a file of the change as read, or takes that back.
+    fn read_file(&mut self, task: Id, at: usize, cx: &mut Context<Self>) {
+        let files = self.files_of_change(task);
+        let Some(file) = files.get(at) else {
+            return;
+        };
+        let read = self.read.insert((task, file.mark));
+        if !read {
+            self.read.remove(&(task, file.mark));
+        }
+        self.lines.remove(&format!("diff {task}"));
+        // On to the next one that is not read, or to the one that opens again.
+        let left = |i: &usize| !self.read.contains(&(task, files[*i].mark));
+        let next = match read {
+            true => (at + 1..files.len()).chain(0..at).find(left),
+            false => Some(at),
+        };
+        let lines = self.lay_out(task).unwrap_or_default();
+        let head = |i: usize| {
+            lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.tone == Tone::File)
+                .nth(i)
+        };
+        let head = next.and_then(head).map_or(0, |(i, _)| i);
+        self.page_scroll.scroll_to_item(head, ScrollStrategy::Top);
+        // The keyboard goes on from there too.
+        let code = (head..lines.len()).find(|i| lines[*i].is_changed());
+        self.line = self.line.and(code);
+        cx.notify();
+    }
+
+    /// The same with the keyboard: the file of the line it is on, or the next one to read.
+    pub fn read_here(&mut self, cx: &mut Context<Self>) {
+        let task = self.task.and_then(|id| self.world.tasks.get(&id));
+        let Some(task) = task.filter(|_| self.view == View::Review) else {
+            return;
+        };
+        let (id, last) = (task.id, self.world.claims(task.id).len());
+        if !self.world.edited(task) {
+            return;
+        }
+        if self.claim != last {
+            // First to where they are read.
+            self.pick_claim(last, cx);
+            return cx.notify();
+        }
+        let files = self.files_of_change(id);
+        let here = self.line.zip(self.change_lines()).and_then(|(at, lines)| {
+            let above = lines.get(..=at)?.iter();
+            above
+                .filter(|l| l.tone == Tone::File)
+                .count()
+                .checked_sub(1)
+        });
+        let next = || (0..files.len()).find(|i| !self.read.contains(&(id, files[*i].mark)));
+        if let Some(at) = here.or_else(next) {
+            self.read_file(id, at, cx);
+        }
+    }
+
+    /// The files of a change. A press goes to the one, and the ring marks it as read.
+    fn index(&mut self, task: Id, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let files = self.files_of_change(task);
         let tall = (files.len() as f32 * 24. + 8.).min(128.);
-        let rows = files.into_iter().map(|(at, name, added, removed)| {
+        let rows = files.iter().enumerate().map(|(i, file)| {
+            let (name, added, removed) = (file.name.clone(), file.added, file.removed);
+            let read = self.read.contains(&(task, file.mark));
             let row = div()
-                .id(("to-file", at))
+                .id(("to-file", i))
                 .named(
                     format!("Go to {name}, {added} added, {removed} removed"),
                     &p,
                 )
                 .flex()
-                .flex_none()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap(px(8.))
-                .px(px(20.))
+                .pr(px(20.))
                 .h(px(24.))
                 .text_size(px(12.))
                 .cursor_pointer()
                 .hover(|s| s.bg(p.hover))
-                .child(div().flex_1().min_w_0().truncate().child(name))
+                .when(read, |d| d.text_color(p.muted))
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                 .child(div().text_color(p.good).child(format!("+{added}")))
                 .child(div().text_color(p.bad).child(format!("\u{2212}{removed}")))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.page_scroll.scroll_to_item(at, ScrollStrategy::Top);
+                    let lines = this.lay_out(task).unwrap_or_default();
+                    let mut heads = (0..lines.len()).filter(|i| lines[*i].tone == Tone::File);
+                    if let Some(at) = heads.nth(i) {
+                        this.page_scroll.scroll_to_item(at, ScrollStrategy::Top);
+                    }
                     cx.notify();
                 }));
-            in_sight(row)
+            let state = if read { "read" } else { "not read yet" };
+            let mark = div()
+                .id(("read-file", i))
+                .named(format!("{name}, {state}"), &p)
+                .role(Role::CheckBox)
+                .aria_toggled(read.into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(px(24.))
+                .h(px(24.))
+                .ml(px(15.))
+                .mr(px(4.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .child(match read {
+                    true => icon("proven", 14., p.muted),
+                    false => icon("ring", 14., p.muted),
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.read_file(task, i, cx)));
+            div()
+                .flex()
+                .flex_none()
+                .child(in_sight(mark))
+                .child(in_sight(row))
         });
         div()
             .flex_none()
@@ -747,6 +936,7 @@ fn page(
                     .named(
                         match whole.is_code() {
                             true => format!("Comment on: {}", whole.code()),
+                            false if l.folded => format!("Show {} again", l.text),
                             false => format!("Open {}", l.text),
                         },
                         &p,
@@ -808,6 +998,7 @@ fn line(l: &Line, marked: bool, p: &Palette) -> Div {
         })
         .when(!numbered, |d| d.px(px(20.)))
         .when(l.tone == Tone::File, |d| d.font_weight(FontWeight::MEDIUM))
+        .when(l.folded, |d| d.text_color(p.muted))
         .map(|d| match l.text.split_at_checked(1) {
             // The sign stands apart from the code.
             Some((sign, code)) if numbered => d
@@ -885,20 +1076,25 @@ fn wrap_code(line: Line, wide: usize) -> Vec<Line> {
 
 fn diff_lines(text: &str, wide: usize) -> Vec<Line> {
     let mut number = 1;
+    // What is above the first hunk of a file is not code.
+    let mut above = true;
     let mut out = Vec::new();
     for line in text.lines() {
         let (text, tone, at) = if let Some(file) = line.strip_prefix("diff --git a/") {
+            above = true;
             (
                 file.split(" b/").next().unwrap_or(file).to_string(),
                 Tone::File,
                 None,
             )
-        } else if ["--- ", "+++ ", "index ", "new file", "deleted file"]
-            .iter()
-            .any(|s| line.starts_with(s))
+        } else if above
+            && ["--- ", "+++ ", "index ", "new file", "deleted file"]
+                .iter()
+                .any(|s| line.starts_with(s))
         {
             continue;
         } else if let Some(hunk) = line.strip_prefix("@@ ") {
+            above = false;
             let start = hunk
                 .split('+')
                 .nth(1)
@@ -980,6 +1176,17 @@ mod tests {
         assert_eq!(squeeze("a.py ....      [ 66%]", 18), "a.py ....   [ 66%]");
         assert_eq!(squeeze("fits ======", 11), "fits ======");
         assert_eq!(squeeze("words that do not fit", 5), "words that do not fit");
+    }
+
+    #[test]
+    fn code_that_looks_like_a_heading_is_shown() {
+        let text = "diff --git a/a.sql b/a.sql\n--- a/a.sql\n+++ b/a.sql\n@@ -1,2 +1,1 @@\n--- a comment\n x\n+++ y\n";
+        let lines = diff_lines(text, 80);
+        let shown: Vec<_> = lines.iter().map(|l| &*l.text).collect();
+        assert_eq!(shown, ["a.sql", "--- a comment", " x", "+++ y"]);
+        let files = files_in(text);
+        assert_eq!((files[0].added, files[0].removed), (1, 1));
+        assert_ne!(files[0].mark, files_in(&text.replace("y", "z"))[0].mark);
     }
 
     #[test]

@@ -110,8 +110,9 @@ impl Alibi {
             }
         });
         // The box takes room from the page, so the line is brought back into sight.
-        if let Some(lines) = self.lines.get(&format!("diff {task}")) {
-            let line = (0..lines.len()).find(|i| spot_at(lines, *i).as_ref() == Some(&at));
+        self.unfold(task, &at.file);
+        if let Some(lines) = self.lay_out(task) {
+            let line = (0..lines.len()).find(|i| spot_at(&lines, *i).as_ref() == Some(&at));
             if let Some(line) = line {
                 self.page_scroll
                     .scroll_to_item(line, ScrollStrategy::Center);
@@ -190,7 +191,7 @@ impl Alibi {
     // ---- with the keyboard
 
     /// The lines of the change on the page.
-    fn change_lines(&self) -> Option<Rc<[Line]>> {
+    pub fn change_lines(&self) -> Option<Rc<[Line]>> {
         let lines = self.lines.get(&format!("diff {}", self.task?))?;
         Some(lines.clone())
     }

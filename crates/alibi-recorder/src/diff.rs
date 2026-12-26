@@ -49,14 +49,16 @@ impl Diff {
     /// these may ask for less, so a pass means less until somebody reads them.
     pub fn rewritten_tests(&self) -> Vec<&str> {
         let mut path = "";
+        // Only what is above the first hunk is not code. A line of SQL can start with "-- ".
+        let mut code = false;
         let mut found = Vec::new();
         for line in self.text.lines() {
             if let Some(names) = line.strip_prefix("diff --git a/") {
                 path = names.split(" b/").next().unwrap_or_default();
-            } else if line.starts_with('-')
-                && !line.starts_with("--- ")
-                && is_test(path)
-                && found.last() != Some(&path)
+                code = false;
+            } else if line.starts_with("@@ ") {
+                code = true;
+            } else if code && line.starts_with('-') && is_test(path) && found.last() != Some(&path)
             {
                 found.push(path);
             }
@@ -77,6 +79,7 @@ mod tests {
         add(&mut diff, "test/more.js", Some(b"a\n"), b"a\nb\n");
         add(&mut diff, "src/total.test.js", Some(b"a\nb\n"), b"a\nc\n");
         add(&mut diff, "src/latest.js", Some(b"a\n"), b"b\n");
-        assert_eq!(diff.rewritten_tests(), ["src/total.test.js"]);
+        add(&mut diff, "tests/a.sql", Some(b"-- keep\nx\n"), b"x\n");
+        assert_eq!(diff.rewritten_tests(), ["src/total.test.js", "tests/a.sql"]);
     }
 }
