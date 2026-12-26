@@ -350,8 +350,9 @@ pub mod with_windows {
     }
 
     pub fn is_on() -> bool {
-        let mut size = 0;
-        // SAFETY: only asks whether the value is there.
+        let mut text = [0_u16; 1024];
+        let mut size = size_of_val(&text) as u32;
+        // SAFETY: writes at most `size` bytes in `text`, which outlives the call.
         let found = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -359,11 +360,13 @@ pub mod with_windows {
                 NAME,
                 RRF_RT_REG_SZ,
                 None,
-                None,
+                Some(text.as_mut_ptr().cast()),
                 Some(&mut size),
             )
         };
-        found.is_ok()
+        let end = text.iter().position(|c| *c == 0).unwrap_or(0);
+        // An Alibi that was somewhere else is not this one.
+        found.is_ok() && command().as_deref() == Some(&*String::from_utf16_lossy(&text[..end]))
     }
 
     pub fn set(on: bool) -> Result<(), String> {

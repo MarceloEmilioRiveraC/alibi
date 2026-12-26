@@ -120,9 +120,24 @@ impl Alibi {
             Ok(id) => {
                 self.settings.used(&self.origin(&start.folder));
                 self.settings.save(&self.data);
-                self.overlay = None;
+                // The sheet it was asked in is done. Anything else that is open stays.
+                if matches!(self.overlay, Some(crate::overlay::Overlay::New { .. }))
+                    && self.starting.is_none()
+                {
+                    self.overlay = None;
+                }
                 self.filter = Filter::All;
-                self.open_session_of(id, window, cx);
+                if self.is_composing() {
+                    let name = self
+                        .world
+                        .agents
+                        .get(&id)
+                        .map_or("The session", |a| &a.name);
+                    let said = format!("\u{201c}{name}\u{201d} is open. It is in the list.");
+                    self.did(crate::menu::Undo::Said(said));
+                } else {
+                    self.open_session_of(id, window, cx);
+                }
             }
             Err(problem) => self.problem = Some(problem),
         }
@@ -446,6 +461,8 @@ impl Alibi {
             }
             Answer::Diff(task, diff) => {
                 self.diffs.insert(task, diff.into());
+                // They were laid out from the one before.
+                self.lines.remove(&format!("diff {task}"));
             }
             Answer::RerunDone(task) => {
                 self.rerunning.remove(&task);

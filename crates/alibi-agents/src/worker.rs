@@ -144,6 +144,12 @@ pub fn place(project: &Path, worktrees: &Path, name: &str) -> Result<Place, Stri
         let why = String::from_utf8_lossy(&made.stderr);
         return Err(format!("git could not make a worktree: {}", why.trim()));
     }
+    // Only to show it with its project, so it can also be without it.
+    let deep = Path::new(&inside).components().count();
+    if let Some(root) = project.ancestors().nth(deep) {
+        let note = worktrees.join(format!("{slug}.from"));
+        let _ = std::fs::write(note, root.display().to_string());
+    }
     carry_over(project, &folder);
     Ok(Place {
         // A session opened in a part of the project stays in that part.

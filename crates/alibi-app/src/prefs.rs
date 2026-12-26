@@ -121,8 +121,9 @@ impl Alibi {
         });
         let heard = cx.subscribe(&words, |this, words, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                let text = words.read(cx).value().to_string();
-                this.change(|s| s.instructions = text, cx);
+                this.settings.instructions = words.read(cx).value().to_string();
+            } else if matches!(event, InputEvent::Blur) {
+                this.change(|_| {}, cx);
             }
         });
         // Before any shortcut gets it, because it may be the one of something else.

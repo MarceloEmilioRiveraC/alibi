@@ -77,6 +77,9 @@ fn fixed() -> Vec<KeyBinding> {
         KeyBinding::new("shift-tab", PreviousControl, Some("Menu")),
         KeyBinding::new("escape", Leave, Some("Menu")),
         KeyBinding::new("escape", Leave, Some("Filtering")),
+        KeyBinding::new("escape", Cancel, Some("Commenting")),
+        KeyBinding::new("tab", NextControl, Some("Commenting")),
+        KeyBinding::new("shift-tab", PreviousControl, Some("Commenting")),
     ]
 }
 
@@ -174,7 +177,20 @@ pub fn choose(name: &str, stroke: &Keystroke, mine: &Keys) -> Result<String, Str
         return Err("Windows keeps the keys that go with its own".into());
     }
     let moves = [
-        "tab", "enter", "escape", "space", "up", "down", "left", "right",
+        "tab",
+        "enter",
+        "escape",
+        "space",
+        "up",
+        "down",
+        "left",
+        "right",
+        "backspace",
+        "delete",
+        "home",
+        "end",
+        "pageup",
+        "pagedown",
     ];
     let plain = !held.control && !held.alt;
     if plain && moves.contains(&stroke.key.as_str()) {
@@ -252,6 +268,7 @@ mod tests {
         // A terminal would never get its Ctrl+C.
         assert!(try_out("work", "ctrl-c", &mine).is_err());
         assert!(try_out("accept", "ctrl-c", &mine).is_err());
+        assert!(try_out("work", "backspace", &mine).is_err());
         assert!(try_out("accept", "ctrl-g", &mine).is_ok());
         assert!(try_out("work", "w", &mine).is_err());
         assert!(try_out("work", "ctrl-shift-w", &mine).is_ok());

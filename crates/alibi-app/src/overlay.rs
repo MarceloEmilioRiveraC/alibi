@@ -10,6 +10,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use serde::{Deserialize, Serialize};
 
 use crate::app::{Alibi, View};
 use crate::keys::hint;
@@ -87,7 +88,7 @@ pub const LEADERS: [(&str, &str); 3] = [
 ];
 
 /// Something written and not sent yet.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Draft {
     /// To send the work of a task back, or to answer what it asks.
     Note(Id, bool),
@@ -142,7 +143,9 @@ impl Alibi {
                 name.read(cx).value().trim().is_empty() && task.read(cx).value().trim().is_empty();
             self.kept_new = self.overlay.take().filter(|_| !blank);
         }
-        self.overlay = None;
+        if let Some(Overlay::Settings(_)) = self.overlay.take() {
+            self.change(|_| {}, cx);
+        }
         self.put_aside(cx);
         self.take_keys(window, cx);
         cx.notify();
@@ -158,14 +161,18 @@ impl Alibi {
         }
         if let (Some(note), Some(task)) = (self.note.take(), self.task) {
             let text = note.read(cx).value().to_string();
-            self.drafts
-                .insert(Draft::Note(task, self.note_answers), text);
+            // What Alibi wrote itself is written again the next time, as things are then.
+            if self.note_made.take().as_ref() != Some(&text) {
+                self.drafts
+                    .insert(Draft::Note(task, self.note_answers), text);
+            }
         }
         if let Some((agent, letter)) = self.letter.take() {
             let text = letter.read(cx).value().to_string();
             self.drafts.insert(Draft::Letter(agent), text);
         }
         self.drafts.retain(|_, text| !text.trim().is_empty());
+        self.keep_words(cx);
     }
 
     // ---- find or run
@@ -391,7 +398,12 @@ impl Alibi {
             self.overlay = Some(kept);
             return cx.notify();
         }
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("What is it for? Optional"));
+        let (called, asked) = self.kept_words.take().unwrap_or_default();
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("What is it for? Optional")
+                .default_value(called)
+        });
         name.update(cx, |n, cx| n.focus(window, cx));
         let heard = cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -414,6 +426,7 @@ impl Alibi {
                 TextareaState::new(window, cx)
                     .rows(4)
                     .placeholder("What has to be true when it is done?")
+                    .default_value(asked)
             }),
             _heard: heard,
         });
@@ -477,7 +490,7 @@ impl Alibi {
             self.settings.save(&self.data);
             let effort = if local { String::new() } else { effort };
             self.start_lead(folder, name, task, local, effort, own_copy);
-            self.overlay = None;
+            self.starting = self.overlay.take();
             return self.close_overlay(window, cx);
         }
         let start = Start {
@@ -491,27 +504,46 @@ impl Alibi {
         if !own_copy {
             return self.start_session(start, window, cx);
         }
+        self.problem = None;
         // Git may take a while with a big project.
         let worktrees = self.data.join("worktrees");
         let (from, name) = (start.folder.clone(), start.name.clone());
         let copy =
             cx.background_spawn(async move { crate::crew::own_place(&from, &worktrees, &name) });
-        self.overlay = None;
+        self.starting = self.overlay.take();
         self.close_overlay(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let copy = copy.await;
-            let _ = this.update_in(cx, |this, window, cx| match copy {
-                Ok(copy) => {
-                    let folder = copy.folder;
-                    this.start_session(Start { folder, ..start }, window, cx)
+            let _ = this.update_in(cx, |this, window, cx| {
+                match copy {
+                    Ok(copy) => {
+                        let folder = copy.folder;
+                        this.start_session(Start { folder, ..start }, window, cx)
+                    }
+                    Err(why) => this.problem = Some(why),
                 }
-                Err(why) => {
-                    this.problem = Some(why);
-                    cx.notify();
-                }
+                this.arrived(cx);
             });
         })
         .detach();
+    }
+
+    /// The session that was on its way is there, or there is a problem and its sheet comes back.
+    pub fn arrived(&mut self, cx: &mut Context<Self>) {
+        let sheet = self.starting.take();
+        if self.problem.is_some() && self.kept_new.is_none() {
+            self.kept_new = sheet;
+        }
+        self.keep_words(cx);
+        cx.notify();
+    }
+
+    /// Whether the user is in the middle of something that must not lose the keyboard.
+    pub fn is_composing(&self) -> bool {
+        self.overlay.is_some()
+            || self.note.is_some()
+            || self.letter.is_some()
+            || self.remarking.is_some()
     }
 
     // ---- send back
@@ -526,11 +558,10 @@ impl Alibi {
             Verdict::Proven => String::new(),
             _ => returned(&self.world, task),
         };
-        let text = self
-            .drafts
-            .remove(&Draft::Note(task.id, false))
-            .unwrap_or(text);
-        self.write_note(text, false, window, cx);
+        let draft = self.drafts.remove(&Draft::Note(task.id, false));
+        let made = draft.is_none().then(|| text.clone());
+        self.write_note(draft.unwrap_or(text), false, window, cx);
+        self.note_made = made;
     }
 
     /// The answer to what the agent asked, in the user's own words.
@@ -587,7 +618,8 @@ impl Alibi {
         let (Some(note), Some(id)) = (self.note.clone(), self.task) else {
             return;
         };
-        let mut text = note.read(cx).value().trim().to_string();
+        let words = note.read(cx).value().trim().to_string();
+        let mut text = words.clone();
         if let Some(task) = self.world.tasks.get(&id).filter(|_| !self.note_answers) {
             text = self.whole_note(task, &text);
         }
@@ -597,6 +629,11 @@ impl Alibi {
         self.note = None;
         if self.note_answers {
             self.reply(id, text, window, cx);
+            // It did not arrive, so it waits for the next try.
+            if self.problem.is_some() {
+                self.drafts.insert(Draft::Note(id, true), words);
+            }
+            self.keep_words(cx);
             return self.take_keys(window, cx);
         }
         let Some(agent) = self.world.tasks.get(&id).map(|t| t.agent_id) else {
@@ -604,22 +641,24 @@ impl Alibi {
         };
         self.problem = None;
         let told = self.is_demo() || self.tell(agent, text.clone(), cx);
-        // It is with the agent again, so it leaves the queue until it comes back.
-        if told || self.problem.is_none() {
-            self.remarks.remove(&id);
+        if !told && self.problem.is_none() {
+            self.resume(self.lead_of(agent), Some(text), window, cx);
         }
-        if told {
-            self.accept(cx);
-            self.did(Undo::Sent(agent));
-        } else if self.problem.is_none() {
-            let lead = self.lead_of(agent);
-            self.resume(lead, Some(text), window, cx);
-            if self.problem.is_none() {
+        // It is with the agent again, so it leaves the queue until it comes back.
+        if self.problem.is_some() {
+            self.drafts.insert(Draft::Note(id, false), words);
+        } else {
+            self.remarks.remove(&id);
+            if told {
+                self.accept(cx);
+                self.did(Undo::Sent(agent));
+            } else {
                 self.mark_reviewed(id);
                 self.task = None;
                 self.claim = 0;
             }
         }
+        self.keep_words(cx);
         self.take_keys(window, cx);
         cx.notify();
     }

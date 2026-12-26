@@ -69,25 +69,25 @@ impl Store {
             .collect())
     }
 
-    /// A recording is only to look at the result: it goes when the work is accepted, or after a
-    /// week.
+    /// A recording is only to look at the result: it goes some time after the work is accepted, so
+    /// that an accept can be taken back, or after a week.
     pub fn forget_recordings(&self) -> Result<()> {
         let over = "kind = 'recording' AND blob IS NOT NULL
              AND (created_at < ?1 OR claim_id IN (SELECT c.id FROM claims c
-                  JOIN tasks t ON t.id = c.task_id WHERE t.reviewed_at IS NOT NULL))";
-        let week = now() - 7 * 86_400_000;
+                  JOIN tasks t ON t.id = c.task_id WHERE t.reviewed_at < ?2))";
+        let (week, hour) = (now() - 7 * 86_400_000, now() - 3_600_000);
         let mut statement = self
             .conn
             .prepare(&format!("SELECT DISTINCT blob FROM evidence WHERE {over}"))?;
         let blobs: Vec<String> = statement
-            .query_map(params![week], |r| r.get(0))?
+            .query_map(params![week, hour], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?;
         if blobs.is_empty() {
             return Ok(());
         }
         self.conn.execute(
             &format!("UPDATE evidence SET blob = NULL WHERE {over}"),
-            params![week],
+            params![week, hour],
         )?;
         let refs = self.blob_refs()?;
         for blob in blobs.iter().filter(|b| !refs.contains_key(*b)) {

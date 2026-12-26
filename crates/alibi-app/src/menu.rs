@@ -43,6 +43,8 @@ pub enum Undo {
     Unsaid(Id, Remark),
     /// Accepting this needs a second word, for this reason.
     Sure(Id, String),
+    /// Something that is only worth saying.
+    Said(String),
 }
 
 impl Undo {
@@ -74,10 +76,10 @@ impl Alibi {
 
     /// Whether the user was already told why this should not be accepted without a thought. Two
     /// presses in one breath are one.
-    pub fn is_sure(&self, task: Id) -> bool {
+    pub fn is_sure(&self, task: Id, why: &str) -> bool {
         let said = self.undo.as_ref();
         said.is_some_and(|(undo, at)| {
-            matches!(undo, Undo::Sure(id, _) if *id == task)
+            matches!(undo, Undo::Sure(id, told) if *id == task && told == why)
                 && (300..REGRET).contains(&(now() - at))
         })
     }
@@ -136,27 +138,39 @@ impl Alibi {
     }
 
     pub fn take_back(&mut self, cx: &mut Context<Self>) {
+        // What was just said cannot be taken back, and the user does not mean something older.
+        if let Some((last, at)) = &self.undo
+            && !last.can()
+            && !matches!(last, Undo::Said(_))
+            && now() - at < REGRET
+        {
+            return;
+        }
         self.undo = None;
-        match self.done.pop() {
-            Some(Undo::Archived(id)) => self.change(
-                |s| {
-                    s.arranged.archived.remove(&id);
-                },
-                cx,
-            ),
-            Some(Undo::Accepted(id)) => {
-                if let Some(mut task) = self.world.tasks.get(&id).cloned() {
-                    task.reviewed_at = None;
-                    self.record(vec![Change::Task(task)]);
-                    self.open_task(id, cx);
-                }
+        let what = match self.done.pop() {
+            Some(Undo::Archived(id)) => {
+                self.change(|s| _ = s.arranged.archived.remove(&id), cx);
+                let name = self.world.agents.get(&id).map(|a| a.name.clone());
+                name.map(|name| format!("\u{201c}{name}\u{201d} is in the list again."))
             }
+            Some(Undo::Accepted(id)) => self.world.tasks.get(&id).cloned().map(|mut task| {
+                let what = format!("\u{201c}{}\u{201d} is not accepted any more.", task.title);
+                task.reviewed_at = None;
+                self.record(vec![Change::Task(task)]);
+                self.open_task(id, cx);
+                what
+            }),
             Some(Undo::Unsaid(task, remark)) => {
                 self.remarks.entry(task).or_default().push(remark);
+                self.keep_words(cx);
+                Some("The comment is there again.".to_string())
             }
-            _ => {}
-        }
+            _ => None,
+        };
         self.stamped = None;
+        if let Some(what) = what {
+            self.did(Undo::Said(what));
+        }
         cx.notify();
     }
 
@@ -177,6 +191,7 @@ impl Alibi {
                     hint("accept")
                 )
             }
+            Undo::Said(what) => what.clone(),
             Undo::Copied => "Copied. Paste it in a pull request or a message.".to_string(),
             Undo::Sent(agent) => {
                 let name = self

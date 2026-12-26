@@ -183,6 +183,13 @@ impl Alibi {
         let from = || {
             let inside = folder.strip_prefix(&copies).ok()?;
             let slug = inside.components().next()?;
+            // Alibi writes down where it came from. Git only knows its main folder.
+            let mut note = slug.as_os_str().to_os_string();
+            note.push(".from");
+            if let Ok(root) = std::fs::read_to_string(copies.join(note)) {
+                let part = inside.strip_prefix(slug).ok()?;
+                return Some(PathBuf::from(root).join(part).components().collect());
+            }
             let copy = copies.join(slug);
             // `gitdir: C:/project/.git/worktrees/name`
             let link = std::fs::read_to_string(copy.join(".git")).ok()?;
@@ -221,23 +228,24 @@ impl Alibi {
         let worktrees = own_copy.then(|| self.data.join("worktrees"));
         let instructions = self.settings.instructions.trim().to_string();
         std::thread::spawn(move || {
-            let brain = local.then(|| local_model(model.as_deref())).transpose();
-            let place = match &worktrees {
-                Some(worktrees) => own_place(&folder, worktrees, &name),
-                None => Ok(Place {
-                    folder: folder.clone(),
-                    branch: None,
-                }),
+            let find = || {
+                // Without a model there is nothing to make a copy for.
+                let brain = local.then(|| local_model(model.as_deref())).transpose()?;
+                let place = match &worktrees {
+                    Some(worktrees) => own_place(&folder, worktrees, &name)?,
+                    None => Place {
+                        folder: folder.clone(),
+                        branch: None,
+                    },
+                };
+                Ok((place, brain))
             };
-            let ready = brain.and_then(|brain| Ok((place?, brain)));
+            let ready = find();
             let by = known.map_or(By::User, By::Visitor);
             let _ = out.send(Order {
                 by,
                 name,
-                task: match instructions.is_empty() {
-                    true => format!("{task}\n\n{LEADING}"),
-                    false => format!("{instructions}\n\n{task}\n\n{LEADING}"),
-                },
+                task: with_instructions(format!("{task}\n\n{LEADING}"), &instructions),
                 effort,
                 ready,
             });
@@ -269,7 +277,8 @@ impl Alibi {
                 let Some(folder) = self.world.agents.get(&lead).map(|a| a.cwd.clone()) else {
                     return asked.answer(Err("Alibi does not know this session".into()));
                 };
-                let (name, task) = (name.trim().to_string(), task.clone());
+                let task = with_instructions(task.clone(), &self.settings.instructions);
+                let name = name.trim().to_string();
                 let (local, model) = (*local, model.clone());
                 let worktrees = (!share_folder).then(|| self.data.join("worktrees"));
                 let out = self.crew.orders.0.clone();
@@ -433,6 +442,10 @@ impl Alibi {
                     self.others.coming.remove(&id);
                 }
                 self.problem = Some(e);
+                if let By::User = by {
+                    // Its sheet comes back with the next New session.
+                    self.kept_new = self.kept_new.take().or(self.starting.take());
+                }
                 return None;
             }
         };
@@ -491,9 +504,12 @@ impl Alibi {
                 agent.id
             )));
         } else if matches!(by, By::User) {
+            self.starting = None;
             // The user has just asked for it, so this is what they want to see.
-            self.work = Some(agent.id);
-            self.view = View::Work;
+            if !self.is_composing() {
+                self.work = Some(agent.id);
+                self.view = View::Work;
+            }
         }
         let tools = McpServer::start(role(parent_id)).ok();
         let ending = tools.as_ref().filter(|_| self.settings.ask_report);
@@ -826,6 +842,7 @@ impl Alibi {
     // ---- writing to a worker
 
     pub fn write_to(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_aside(cx);
         let letter = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(4)
@@ -859,14 +876,24 @@ impl Alibi {
         }
         self.letter = None;
         if !self.is_demo()
-            && let Err(e) = self.tell_worker(id, text)
+            && let Err(e) = self.tell_worker(id, text.clone())
         {
             self.problem = Some(e);
+            self.drafts.insert(Draft::Letter(id), text);
         }
+        self.keep_words(cx);
         self.take_keys(window, cx);
         cx.notify();
     }
 }
+/// The task goes first, because the work is called like its first line.
+fn with_instructions(task: String, instructions: &str) -> String {
+    match instructions.trim() {
+        "" => task,
+        said => format!("{task}\n\nWhat the user asks of every agent:\n{said}"),
+    }
+}
+
 /// A copy of the project for one session. The user asked for it, so when it cannot be, they hear why.
 pub fn own_place(project: &Path, worktrees: &Path, name: &str) -> Result<Place, String> {
     let name = if name.trim().is_empty() {

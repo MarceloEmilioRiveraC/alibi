@@ -8,6 +8,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Position};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use serde::{Deserialize, Serialize};
+
 use crate::app::Alibi;
 use crate::menu::Undo;
 use crate::overlay::Draft;
@@ -17,11 +19,14 @@ use crate::theme::*;
 use crate::ui::*;
 
 /// Where in a change: the file, its line if it is still there, and the code.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Spot {
     pub file: String,
     pub number: Option<u32>,
     pub code: String,
+    /// Which one, of removed lines that are alike.
+    #[serde(default)]
+    pub nth: usize,
 }
 
 impl Spot {
@@ -33,7 +38,7 @@ impl Spot {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Remark {
     pub at: Spot,
     pub text: String,
@@ -50,11 +55,16 @@ pub struct Writing {
 /// The place of a line of a change, if it has code.
 pub fn spot_at(lines: &[Line], at: usize) -> Option<Spot> {
     let line = lines.get(at).filter(|l| l.is_code())?;
-    let file = lines[..at].iter().rev().find_map(Line::file)?;
+    let head = (0..at).rev().find(|i| lines[*i].file().is_some())?;
+    let alike = |l: &&Line| l.is_code() && l.number.is_none() && l.code() == line.code();
     Some(Spot {
-        file: file.into(),
+        file: lines[head].file()?.into(),
         number: line.number,
         code: line.code().into(),
+        nth: match line.number {
+            Some(_) => 0,
+            None => lines[head..at].iter().filter(alike).count(),
+        },
     })
 }
 
@@ -122,6 +132,7 @@ impl Alibi {
         };
         let text = writing.text.read(cx).value().to_string();
         self.say_of(writing.task, writing.at, text);
+        self.keep_words(cx);
         self.take_keys(window, cx);
         cx.notify();
     }
@@ -169,6 +180,11 @@ impl Alibi {
                 self.say_of(task, at, text);
             }
         }
+    }
+
+    pub fn is_remarking(&self, window: &Window, cx: &App) -> bool {
+        let field = self.remarking.as_ref();
+        field.is_some_and(|w| w.text.focus_handle(cx).is_focused(window))
     }
 
     // ---- with the keyboard
@@ -251,7 +267,11 @@ impl Alibi {
                 r.at.file == file && r.at.number == line.number && r.at.code == line.code()
             };
             if line.is_code() && all.iter().any(same) {
-                at.insert(i);
+                // Of removed lines that are alike, only the one that was meant.
+                let exact = spot_at(lines, i);
+                if all.iter().any(|r| Some(&r.at) == exact.as_ref()) {
+                    at.insert(i);
+                }
             }
         }
         at.into()
@@ -301,6 +321,7 @@ impl Alibi {
                             {
                                 let gone = all.remove(i);
                                 this.did(Undo::Unsaid(task, gone));
+                                this.keep_words(cx);
                             }
                             cx.notify();
                         })),
@@ -417,6 +438,7 @@ mod tests {
             file: "src/a.ts".into(),
             number,
             code: "  let a = 1".into(),
+            nth: 0,
         };
         let all = [(Some(4), "Why one?"), (None, "Keep it")].map(|(n, text)| Remark {
             at: at(n),

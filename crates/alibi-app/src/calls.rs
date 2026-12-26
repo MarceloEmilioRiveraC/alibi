@@ -173,7 +173,9 @@ impl Alibi {
     /// The user closes the window. Agents that work are not stopped without a word.
     pub fn closes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.keep_place(window);
-        if self.calls.tray.is_some() && self.settings.closing == Closing::Stay {
+        // Other programs come in through it too, so it stays for them.
+        let needed = self.has_company() || self.others.is_on();
+        if needed && self.calls.tray.is_some() && self.settings.closing == Closing::Stay {
             self.hide(window);
             return false;
         }
@@ -183,6 +185,10 @@ impl Alibi {
     /// Whether it can end now, or asks first. `for_good` is when the user said to end, and not
     /// only to close the window.
     fn may_close(&mut self, for_good: bool, cx: &mut Context<Self>) -> bool {
+        if let Some(Overlay::New { .. }) = &self.overlay {
+            self.kept_new = self.overlay.take();
+        }
+        self.put_aside(cx);
         let sure = self.calls.leaving || !for_good && self.settings.closing == Closing::Leave;
         if sure || !self.has_company() {
             return true;

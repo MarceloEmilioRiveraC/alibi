@@ -39,6 +39,10 @@ public static class Win {
   public static void Key(IntPtr h, int vk) {
     PostMessage(h, 0x100, (IntPtr)vk, (IntPtr)1); PostMessage(h, 0x101, (IntPtr)vk, (IntPtr)0xC0000001);
   }
+  public static void Hold(IntPtr h, int vk, int times) {
+    for (int i = 0; i < times; i++) { PostMessage(h, 0x100, (IntPtr)vk, (IntPtr)(i == 0 ? 1 : 0x40000001)); System.Threading.Thread.Sleep(100); }
+    PostMessage(h, 0x101, (IntPtr)vk, (IntPtr)0xC0000001);
+  }
   public static void Char(IntPtr h, char c) { PostMessage(h, 0x102, (IntPtr)c, (IntPtr)1); }
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p);
@@ -95,8 +99,10 @@ try {
         '{0} things, {1} can be pressed, {2} of those without a name' -f @($found).Count, @($press).Count, @($press | Where-Object { -not $_.Name }).Count
         if ($rest) { $found | ForEach-Object { '  {0}: {1}' -f ($_.ControlType.ProgrammaticName -replace 'ControlType.'), $_.Name } }
       }
-      'text' { foreach ($c in $rest.ToCharArray()) { [Win]::Char($h, $c) } }
+      # Real keys where there is one without Shift, so that a shortcut in the way is seen.
+      'text' { foreach ($c in $rest.ToCharArray()) { if ($c -cmatch '[a-z0-9 ]') { [Win]::Key($h, [int][char]([string]$c).ToUpper()[0]) } else { [Win]::Char($h, $c) } } }
       'key' { if ($keys[$rest]) { [Win]::Key($h, $keys[$rest]) } else { [Win]::Key($h, [int][char]$rest.ToUpper()[0]) } }
+      'hold' { [Win]::Hold($h, [int][char]$rest.ToUpper()[0], 20) }
       'rclick' { $x, $y = $rest -split ' '; foreach ($m in 0x200, 0x204, 0x205) { [Win]::Mouse($h, $m, [int]$x, [int]$y, 0) } }
       'drag' {
         $a, $b, $x, $y = [int[]]($rest -split ' '); [Win]::Mouse($h, 0x200, $a, $b, 0); [Win]::Mouse($h, 0x201, $a, $b, 1)

@@ -273,15 +273,18 @@ fn a_recording_goes_when_the_work_is_accepted_and_the_rest_stays() {
     store.prune(0, u64::MAX).unwrap();
     assert!(store.blob(&film).is_ok(), "nobody has seen it yet");
 
-    let accepted = Task {
+    let accepted = |at| Task {
         id: 101,
         agent_id: 100,
         title: "fix it".into(),
         created_at: 11,
         finished_at: Some(19),
-        reviewed_at: Some(20),
+        reviewed_at: Some(at),
     };
-    store.record_all(&[Change::Task(accepted)]).unwrap();
+    store.record_all(&[Change::Task(accepted(now()))]).unwrap();
+    store.prune(0, u64::MAX).unwrap();
+    assert!(store.blob(&film).is_ok(), "it can still be taken back");
+    store.record_all(&[Change::Task(accepted(20))]).unwrap();
     store.prune(0, u64::MAX).unwrap();
     assert!(store.blob(&film).is_err());
     let left = std::fs::read_dir(dir.path().join("blobs")).unwrap().count();

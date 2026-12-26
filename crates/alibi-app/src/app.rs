@@ -19,6 +19,7 @@ use crate::Options;
 use crate::agents::Filter;
 use crate::calls::Calls;
 use crate::crew::Crew;
+use crate::kept::Words;
 use crate::live::{Found, Live, Missing, Start};
 use crate::menu::{Menu, Undo};
 use crate::motion::{Places, arrive, stamp, tap};
@@ -161,6 +162,16 @@ pub struct Alibi {
     pub done: Vec<Undo>,
     /// A New session sheet that was closed with something written in it.
     pub kept_new: Option<Overlay>,
+    /// The sheet of a session that is on its way, in case it does not arrive.
+    pub starting: Option<Overlay>,
+    /// The name and the task of a sheet from the last time Alibi was open.
+    pub kept_words: Option<(String, String)>,
+    /// What is written down of all that waits to be sent.
+    pub words: Words,
+    /// Whether the key of the last accept went up again.
+    pub let_go: bool,
+    /// What Alibi itself wrote in the note that is open.
+    pub note_made: Option<String>,
     /// The line of the open change that the keyboard is on.
     pub line: Option<usize>,
     pub page_scroll: UniformListScrollHandle,
@@ -279,6 +290,10 @@ impl Alibi {
         })
         .detach();
         let (others, shut) = Others::load(&options.data, options.demo > 0);
+        let words = match options.demo {
+            0 => Words::load(&options.data),
+            _ => Words::default(),
+        };
         let mut this = Self {
             run: 0,
             calls: Calls::new(options.tray, options.quiet),
@@ -311,13 +326,18 @@ impl Alibi {
             now_all: Now::default(),
             note: None,
             note_answers: false,
-            drafts: HashMap::new(),
+            drafts: words.drafts.iter().cloned().collect(),
             done: Vec::new(),
             kept_new: None,
+            starting: None,
+            kept_words: words.new.clone(),
+            let_go: true,
+            note_made: None,
             line: None,
             page_scroll: UniformListScrollHandle::new(),
             to_answer: cx.focus_handle(),
-            remarks: HashMap::new(),
+            remarks: words.remarks.iter().cloned().collect(),
+            words,
             remarking: None,
             crew: Crew::default(),
             places: Places::default(),
@@ -545,7 +565,7 @@ impl Alibi {
         let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)) else {
             return;
         };
-        if let Some(why) = self.doubts(task).filter(|_| !self.is_sure(task.id)) {
+        if let Some(why) = self.doubts(task).filter(|why| !self.is_sure(task.id, why)) {
             self.did(Undo::Sure(task.id, why));
             return cx.notify();
         }
@@ -740,6 +760,8 @@ impl Render for Alibi {
             (Some(Overlay::Find { .. }), _) => "Alibi Open Finding",
             (Some(_), _) | (_, true) => "Alibi Open",
             _ if self.is_filtering(window, cx) => "Alibi Filtering",
+            // A letter written in a comment is not a shortcut.
+            _ if self.is_remarking(window, cx) => "Alibi Commenting",
             _ if self.menu.is_some() || self.is_typing(window, cx) => "Alibi",
             _ => "Alibi Browse",
         };
@@ -822,9 +844,13 @@ impl Render for Alibi {
             .on_action(cx.listener(|this, _: &NextClaim, _, cx| this.step(1, false, cx)))
             .on_action(cx.listener(|this, _: &PreviousClaim, _, cx| this.step(-1, false, cx)))
             .on_action(cx.listener(|this, _: &Accept, _, cx| {
-                tap("accept", cx);
-                this.stamp(cx);
+                // Holding the key down is one word, not many.
+                if std::mem::take(&mut this.let_go) {
+                    tap("accept", cx);
+                    this.stamp(cx);
+                }
             }))
+            .on_key_up(cx.listener(|this, _: &KeyUpEvent, _, _| this.let_go = true))
             .on_action(cx.listener(|this, _: &Comment, window, cx| {
                 this.comment_here(window, cx);
             }))

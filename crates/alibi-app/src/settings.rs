@@ -107,6 +107,9 @@ pub struct Settings {
     pub keys: Keys,
     /// Folders used before, the last one first.
     pub recent: Vec<PathBuf>,
+    /// What another version of Alibi knows and this one does not. It stays in the file.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
 }
 
 impl Default for Settings {
@@ -143,8 +146,25 @@ impl Default for Settings {
             opens: View::Work,
             keys: Keys::new(),
             recent: Vec::new(),
+            other: Map::new(),
         }
     }
+}
+
+/// Takes one value after another, and tells the names of those that do not fit.
+fn gather<T: Default + Serialize + serde::de::DeserializeOwned>(
+    read: Map<String, Value>,
+) -> (T, Vec<String>) {
+    let (mut chosen, mut wrong) = (T::default(), Vec::new());
+    for (name, value) in read {
+        let mut all = serde_json::to_value(&chosen).unwrap_or_default();
+        all[&name] = value;
+        match serde_json::from_value(all) {
+            Ok(better) => chosen = better,
+            Err(_) => wrong.push(name),
+        }
+    }
+    (chosen, wrong)
 }
 
 impl Settings {
@@ -152,15 +172,22 @@ impl Settings {
     /// One bad value does not take the others with it.
     pub fn load(dir: &Path) -> (Self, Option<String>) {
         let file = dir.join(FILE);
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            return (Self::default(), None);
+        let text = match std::fs::read(&file) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) => {
+                let why =
+                    format!("settings.json could not be opened ({e}), so this is the usual setup.");
+                return (Self::default(), Some(why));
+            }
         };
+        // The next save writes over it, and with it over every name and pin.
+        let kept = dir.join("settings.unread.json");
+        let keep = || _ = std::fs::copy(&file, &kept);
         let read = match serde_json::from_str::<Map<String, Value>>(&text) {
             Ok(read) => read,
             Err(e) => {
-                // The next save would write over it, and with it over every name and pin.
-                let kept = dir.join("settings.unread.json");
-                let _ = std::fs::write(&kept, text);
+                keep();
                 let why = format!(
                     "settings.json could not be read ({e}), so this is the usual setup. Your file is kept in {}.",
                     kept.display()
@@ -168,19 +195,26 @@ impl Settings {
                 return (Self::default(), Some(why));
             }
         };
-        let mut chosen = Self::default();
-        let mut wrong = Vec::new();
-        for (name, value) in read {
-            let mut all = serde_json::to_value(&chosen).unwrap_or_default();
-            all[&name] = value;
-            match serde_json::from_value(all) {
-                Ok(better) => chosen = better,
-                Err(_) => wrong.push(name),
-            }
+        let arranged = read.get("arranged").cloned();
+        let (mut chosen, mut wrong) = gather::<Self>(read);
+        // The names and the pins are the work of the user, so one of them does not cost the others.
+        if let Some(Value::Object(arranged)) =
+            arranged.filter(|_| wrong.contains(&"arranged".into()))
+        {
+            let names;
+            (chosen.arranged, names) = gather(arranged);
+            wrong.retain(|name| name != "arranged");
+            wrong.extend(names);
+        }
+        if !wrong.is_empty() {
+            keep();
         }
         let problem = (!wrong.is_empty()).then(|| {
             let names = wrong.join(", ");
-            format!("settings.json has a value that could not be used: {names}.")
+            format!(
+                "settings.json has a value that could not be used: {names}. Your file is kept in {}.",
+                kept.display()
+            )
         });
         (chosen, problem)
     }
@@ -227,6 +261,23 @@ mod tests {
         let (read, problem) = Settings::load(&dir);
         assert_eq!((read.size, read.arranged.names[&7].as_str()), (1., "Cart"));
         assert!(problem.unwrap().contains("size"));
+
+        // Another version knows more ways to group, and something this one never heard of.
+        let newer =
+            good.replace("\"by\": \"", "\"by\": \"moon_")
+                .replacen('{', "{\"moon\": [1],", 1);
+        std::fs::write(dir.join(FILE), &newer).unwrap();
+        let (read, problem) = Settings::load(&dir);
+        assert_eq!(
+            (read.size, read.arranged.names[&7].as_str()),
+            (1.15, "Cart")
+        );
+        assert!(problem.unwrap().contains(": by."));
+        let kept = std::fs::read_to_string(dir.join("settings.unread.json")).unwrap();
+        assert_eq!(kept, newer);
+        read.save(&dir);
+        let saved = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(saved.contains("\"moon\""), "{saved}");
 
         std::fs::write(dir.join(FILE), &good[..good.len() - 9]).unwrap();
         assert!(Settings::load(&dir).1.is_some());

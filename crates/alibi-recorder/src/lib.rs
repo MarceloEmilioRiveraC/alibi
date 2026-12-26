@@ -246,7 +246,8 @@ impl Recorder {
 
     /// Takes the fingerprint again, for changes made outside the agents.
     pub fn look(&self, root: &str) {
-        self.send(Job::Look(root.into()));
+        // It happens by itself every few seconds, so nobody hurries for its answer.
+        let _ = self.jobs.send(Job::Look(root.into()));
     }
 
     /// Uses the pages in a hidden browser and keeps the recording as evidence.

@@ -98,6 +98,27 @@ pub struct Session {
     master: Box<dyn MasterPty + Send>,
 }
 
+/// `cmd.exe` ends a line at a line break and gives a meaning to some signs, even inside quotes.
+/// Words for an agent say the same without them. The path of a file stays as it is.
+fn for_cmd(arg: &str) -> String {
+    if Path::new(arg).is_absolute() {
+        return arg.into();
+    }
+    let plain = arg.chars().map(|c| match c {
+        '\n' | '\r' => ' ',
+        '"' => '\'',
+        '%' => '\u{ff05}',
+        '&' => '\u{ff06}',
+        '<' => '\u{ff1c}',
+        '>' => '\u{ff1e}',
+        '^' => '\u{ff3e}',
+        '|' => '\u{ff5c}',
+        '!' => '\u{ff01}',
+        c => c,
+    });
+    plain.collect()
+}
+
 impl Session {
     pub fn start(program: &str, args: &[String], cwd: &Path, size: Size) -> Result<Self, String> {
         let err = |e: &dyn std::fmt::Display| format!("could not start {program}: {e}");
@@ -108,10 +129,14 @@ impl Session {
         let script = found
             .extension()
             .is_some_and(|e| !e.eq_ignore_ascii_case("exe"));
+        let plain: Vec<String>;
+        let mut args = args;
         let mut command = if script {
             let mut shell = CommandBuilder::new("cmd.exe");
             shell.args(["/d", "/c"]);
             shell.arg(&found);
+            plain = args.iter().map(|a| for_cmd(a)).collect();
+            args = &plain;
             shell
         } else {
             CommandBuilder::new(&found)

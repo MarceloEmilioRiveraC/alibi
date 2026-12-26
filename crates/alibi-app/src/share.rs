@@ -86,7 +86,10 @@ pub fn proof_text(world: &World, task: &Task, diff: Option<&Diff>) -> String {
             let what = match e.kind {
                 EvidenceKind::Command if !e.subject.is_empty() => {
                     // The summary often begins with the command itself.
-                    let result = e.summary.split_once(": ").map_or(&*e.summary, |(_, r)| r);
+                    let result = match e.summary.split_once(": ") {
+                        Some((of, result)) if e.subject.starts_with(of) => result,
+                        _ => &e.summary,
+                    };
                     format!("{}: {}", code(&e.subject), plain(result))
                 }
                 _ => plain(&e.summary),
@@ -105,17 +108,21 @@ pub fn proof_text(world: &World, task: &Task, diff: Option<&Diff>) -> String {
             out += &format!("It also rewrote the test {}.\n", code(test));
         }
     }
+    if diff.is_none() && world.edited(task) {
+        out += "\nIt also changed files. They were not read yet when this was copied.\n";
+    }
     if let Some(report) = world.report(task.id) {
-        for (title, points) in [
-            ("What works now", &report.done),
+        let parts = [
+            ("Works now", &report.done),
             ("Left for a person", &report.yours),
             ("Missing or not checked", &report.missing),
-        ] {
-            if !points.is_empty() {
-                out += &format!("\n**{title}**\n");
-                for point in points {
-                    out += &format!("- {}\n", plain(point));
-                }
+        ];
+        if parts.iter().any(|(_, points)| !points.is_empty()) {
+            out += "\n**In the words of the agent, which nobody checked**\n";
+        }
+        for (title, points) in parts {
+            for point in points {
+                out += &format!("- {title}: {}\n", plain(point));
             }
         }
     }

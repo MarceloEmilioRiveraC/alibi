@@ -261,6 +261,13 @@ fn a_copy_of_the_project_brings_what_the_project_says() {
     assert!(own.branch.unwrap().starts_with("alibi/fix-the-cart-"));
     assert!(own.folder.ends_with("app"), "{:?}", own.folder);
     let there = |file: &str| std::fs::read_to_string(own.folder.join(file)).ok();
+    // Alibi shows a copy with the project it came from.
+    let slug = own.folder.parent().unwrap().file_name().unwrap();
+    let from = copies.join(format!("{}.from", slug.display()));
+    assert_eq!(
+        std::fs::read_to_string(from).unwrap(),
+        project.display().to_string()
+    );
     assert_eq!(there("main.txt").as_deref(), Some("code"));
     assert_eq!(there("local/settings.txt").as_deref(), Some("mine"));
     assert_eq!((there("big.log"), there("new.txt")), (None, None));
@@ -269,6 +276,7 @@ fn a_copy_of_the_project_brings_what_the_project_says() {
     let ignored = project.join("app/local");
     let shared = alibi_agents::place(&ignored, &copies, "Ignored").unwrap();
     assert_eq!((shared.folder, shared.branch), (ignored, None));
-    assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 1);
+    let made = std::fs::read_dir(&copies).unwrap().flatten();
+    assert_eq!(made.filter(|f| f.path().is_dir()).count(), 1);
     let _ = std::fs::remove_dir_all(&root);
 }
