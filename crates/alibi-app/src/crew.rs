@@ -81,6 +81,8 @@ struct Order {
 enum By {
     Agent(Id, Asked),
     User,
+    /// Somebody who came in through the door, with the id it was told.
+    Visitor(Id),
 }
 
 struct Waiting {
@@ -125,6 +127,11 @@ impl Crew {
             .is_some_and(|m| m.running.is_none() && !m.told.is_empty())
     }
 
+    /// Whether it is at hand, working or not.
+    pub fn knows(&self, worker: Id) -> bool {
+        self.members.contains_key(&worker)
+    }
+
     /// Its last report, in its own words.
     pub fn said(&self, worker: Id) -> Option<&str> {
         let said = self.members.get(&worker)?.said.as_str();
@@ -159,6 +166,19 @@ impl Alibi {
         local: bool,
         model: Option<String>,
     ) {
+        self.start_lead_as(None, folder, name, task, local, model);
+    }
+
+    /// With an id that is already known, it starts without changing what the user looks at.
+    pub fn start_lead_as(
+        &mut self,
+        known: Option<Id>,
+        folder: PathBuf,
+        name: String,
+        task: String,
+        local: bool,
+        model: Option<String>,
+    ) {
         let out = self.crew.orders.0.clone();
         std::thread::spawn(move || {
             let brain = local.then(|| local_model(model.as_deref())).transpose();
@@ -167,7 +187,7 @@ impl Alibi {
                 branch: None,
             };
             let ready = brain.map(|brain| (place, brain));
-            let by = By::User;
+            let by = known.map_or(By::User, By::Visitor);
             let _ = out.send(Order {
                 by,
                 name,
@@ -359,7 +379,7 @@ impl Alibi {
                 asked.answer(Err(e));
                 return None;
             }
-            (Err(e), By::User) => {
+            (Err(e), By::User | By::Visitor(_)) => {
                 self.problem = Some(e);
                 return None;
             }
@@ -375,7 +395,7 @@ impl Alibi {
                 };
                 (Some(*lead), self.world.agents.get(lead)?.project_id, wanted)
             }
-            By::User => {
+            By::User | By::Visitor(_) => {
                 let project = self.project_at(&place.folder);
                 let id = project.id;
                 changes.push(Change::Project(project));
@@ -389,7 +409,10 @@ impl Alibi {
             (true, None) => folder_name(&place.folder),
         };
         let agent = Agent {
-            id: new_id(),
+            id: match &by {
+                By::Visitor(id) => *id,
+                _ => new_id(),
+            },
             project_id,
             parent_id,
             name,
@@ -411,7 +434,7 @@ impl Alibi {
                 "Worker {} has the task, {branch}, in {folder}. Read its outcome with worker_result.",
                 agent.id
             )));
-        } else {
+        } else if matches!(by, By::User) {
             // The user has just asked for it, so this is what they want to see.
             self.work = Some(agent.id);
             self.view = View::Work;
@@ -604,6 +627,24 @@ impl Alibi {
         let Some(task) = self.task_of(id) else {
             return parts.join("\n\n");
         };
+        parts.push(self.what_alibi_saw(task));
+        let files = self.files_changed(task);
+        if !files.is_empty() {
+            let place = &self.crew.members[&id].place;
+            let folder = place.folder.display();
+            let place = match &place.branch {
+                Some(branch) => {
+                    format!("in the git worktree {folder} (branch {branch}), not committed")
+                }
+                None => format!("in {folder}"),
+            };
+            parts.push(format!("Files it changed, {place}:\n{}", files.join("\n")));
+        }
+        parts.join("\n\n")
+    }
+
+    /// Each claim of a task and what became of it.
+    pub fn what_alibi_saw(&self, task: &Task) -> String {
         let claims: Vec<String> = self
             .world
             .claims(task.id)
@@ -624,11 +665,14 @@ impl Alibi {
                 format!("- {}: {how}{by}", claim.text)
             })
             .collect();
-        parts.push(if claims.is_empty() {
+        if claims.is_empty() {
             "Alibi saw no check, so nothing it says is proven.".into()
         } else {
             format!("What Alibi saw:\n{}", claims.join("\n"))
-        });
+        }
+    }
+
+    pub fn files_changed(&self, task: &Task) -> Vec<String> {
         let mut files: Vec<String> = self
             .world
             .task_events(task)
@@ -638,18 +682,7 @@ impl Alibi {
             .collect();
         files.sort_unstable();
         files.dedup();
-        if !files.is_empty() {
-            let place = &self.crew.members[&id].place;
-            let folder = place.folder.display();
-            let place = match &place.branch {
-                Some(branch) => {
-                    format!("in the git worktree {folder} (branch {branch}), not committed")
-                }
-                None => format!("in {folder}"),
-            };
-            parts.push(format!("Files it changed, {place}:\n{}", files.join("\n")));
-        }
-        parts.join("\n\n")
+        files
     }
 
     /// Queues something for a worker to read, also one from an earlier day.

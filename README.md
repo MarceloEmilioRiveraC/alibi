@@ -27,10 +27,13 @@ sentence: **who saw it?**
 
 You accept the work, run its checks again, or send it back with the reasons already written.
 
-<img src="docs/media/work.png" alt="Alibi's Work tab: three pieces of work with the step each one is on, and how many agents are working, finished or waiting" width="960">
+<img src="docs/media/work.png" alt="Alibi's Work tab: on the left every session grouped by project, and on the right a thread for each agent, coloured by what it was doing" width="960">
 
-- **Where everything is.** Each piece of work shows its plan, the step it is on and which agents
-  are busy with that step. What waits for you comes first.
+- **Where everything is.** Sessions are grouped by project, with the agents each one started
+  inside it, and what waits for you first. Pin, rename, archive or filter them, or press `N` to go
+  to the next one that needs you.
+- **Work you can see.** Every agent is a thread that grows while it works, coloured by what it was
+  doing. When it ends you get its picture, what it says works and what is left for you.
 - **The result, not the process.** Work ends with a few points: what works now, what is left for
   you, what was not checked. If a page changed, Alibi opens it in a hidden browser, uses it as the
   agent asked and films it. If there is a decision to make, you get the options with the one the
@@ -45,7 +48,10 @@ You accept the work, run its checks again, or send it back with the reasons alre
   like anyone else's.
 - **Your services.** Which of the project's servers are up, on which port, and how fast they answer.
 - **A timeline** you can play back, to see who did what and when.
-- **Yours to arrange.** Four themes, four sets of colours, motion on or off.
+- **Other agents can look in.** A session in another app can ask Alibi what is going on, if you
+  let it. See *Other agents* below.
+- **Yours to arrange.** Six looks, or one of your own in a small file you can share. Text size,
+  room between lines, motion, and your wallpaper or a picture behind the window.
 
 Evidence shows that something happened. It does not show that a test is a good one: an agent can
 write a test that proves nothing. When an agent also rewrote a test, Alibi says so and tells you to
@@ -65,6 +71,24 @@ SHA-256 so you can check it, and you can also build it yourself (below).
 To look around first, `alibi.exe --demo 30` opens a made-up project with 30 agents at work.
 
 If you want Codex or a local model to lead, Claude Code is not needed. See *Workers* below.
+
+### Other agents
+
+Claude Code, Codex or any program that speaks MCP can come into Alibi, on this computer only.
+It is off until you turn it on in Settings, *Other agents*. There you can add Alibi to Claude Code
+or Codex with a button, and choose what each program may do:
+
+| Level | What it can do |
+|---|---|
+| **Look** (every new one starts here) | Read plans, steps, verdicts, reports and pictures |
+| **Ask** | Also write to an agent, which is told who the message comes from |
+| **Work** | Also start sessions in the folders you choose, and stop the ones it started |
+
+No level can accept work, answer a permission or change a setting. A program tells its own name, so
+the levels keep honest programs in their place. They do not stop a malicious one that already runs
+with your Windows account.
+
+For a script, `alibi.exe status --json` prints what is going on.
 
 ### Workers
 
@@ -99,7 +123,8 @@ page. They get the same tools from Alibi, plus one to write down their plan.
   look at, and does not count as proof. What the page shows is in the film, so do not point it
   at real customer data. A film is deleted when you accept the work, or after 7 days.
 
-Everything stays in `%LOCALAPPDATA%\Alibi`. There is no account, no cloud and no telemetry. Values
+Everything stays in `%LOCALAPPDATA%\Alibi`. There is no account, no cloud and no telemetry. If you
+let another agent in, what it reads goes wherever that agent sends its conversation. Values
 that look like secrets are removed before anything is written. Finished work is forgotten after 30
 days, or whenever you choose.
 
@@ -111,7 +136,9 @@ days, or whenever you choose.
 | `R` | Run the checks again | `Ctrl K` | Find or run anything |
 | `S` | Send back | `Ctrl N` | New session |
 | `J` `K` | Next and previous work | `Ctrl ,` | Settings |
-| `↑` `↓` | Next and previous claim | `Ctrl Shift T` | Next theme |
+| `↑` `↓` | Next and previous claim | `Ctrl Shift T` | Next look |
+| `N` | Next one that needs you | `Ctrl Z` | Take back an archive or an accept |
+| `Tab` | Next control | `Esc` | Close what is open |
 
 Inside a terminal the keys belong to the agent, so find and new session are `Ctrl Shift K` and
 `Ctrl Shift N` there.

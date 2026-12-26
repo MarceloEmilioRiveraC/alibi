@@ -11,6 +11,7 @@ mod how;
 mod live;
 mod menu;
 mod motion;
+mod others;
 mod overlay;
 mod player;
 mod proof;
@@ -58,7 +59,7 @@ pub struct Options {
 }
 
 /// `%LOCALAPPDATA%\Alibi`, never inside a project.
-fn data_folder() -> std::path::PathBuf {
+pub fn data_folder() -> std::path::PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, Into::into);
     std::path::Path::new(&base).join("Alibi")
 }
@@ -183,7 +184,55 @@ fn put_away(window: Option<windows::Win32::Foundation::HWND>, size: (f32, f32), 
     }
 }
 
+/// A picture for a model to look at: smaller, and always the same kind of file.
+fn shrink(file: Vec<u8>) -> Option<(Vec<u8>, &'static str)> {
+    let picture = image::load_from_memory(&file).ok()?;
+    let picture = match picture.width().max(picture.height()) > 1400 {
+        true => picture.thumbnail(1400, 1400),
+        false => picture,
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    let picture = picture.into_rgb8();
+    picture.write_to(&mut out, image::ImageFormat::Jpeg).ok()?;
+    Some((out.into_inner(), "image/jpeg"))
+}
+
+/// `alibi mcp` and `alibi status`, which open no window. Returns whether it was one of them.
+fn without_window() -> bool {
+    use alibi_agents::door::{Call, ask_once, offer_tools};
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let what = args.first().map(String::as_str);
+    if !matches!(what, Some("mcp" | "status")) {
+        return false;
+    }
+    let place = args.iter().position(|a| a == "--data");
+    let place = place.and_then(|at| args.get(at + 1));
+    let data = place.map_or_else(data_folder, |p| {
+        std::path::Path::new(p).components().collect()
+    });
+    let outcome = if what == Some("mcp") {
+        offer_tools(&data, shrink)
+    } else {
+        // SAFETY: it only gives this process the console it was called from, if there is one.
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+        let call = match args.iter().any(|a| a == "--json") {
+            true => Call::Status,
+            false => Call::Overview,
+        };
+        ask_once(&data, "alibi status", call).map(|reply| println!("{}", reply.text))
+    };
+    if let Err(why) = outcome {
+        eprintln!("{why}");
+        std::process::exit(1);
+    }
+    true
+}
+
 fn main() {
+    if without_window() {
+        return;
+    }
     let options = options();
     let _lock = (options.demo == 0).then(|| only_one(&options.data));
     gpui_kit::application()

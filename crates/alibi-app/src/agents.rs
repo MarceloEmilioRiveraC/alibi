@@ -150,6 +150,8 @@ impl Alibi {
                                     .count();
                                 div()
                                     .id(f.label())
+                                    .named(format!("{} {total}", f.label()), &p)
+                                    .aria_selected(on)
                                     .flex()
                                     .gap(px(6.))
                                     .px(px(11.))
@@ -359,6 +361,8 @@ impl Alibi {
                         .child(
                             div()
                                 .id(("agent", id as u64))
+                                .named(format!("{}, {}", a.name, state_word(a.state)), &p)
+                                .aria_selected(on)
                                 .flex()
                                 .items_center()
                                 .gap(px(12.))

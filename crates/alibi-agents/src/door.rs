@@ -14,9 +14,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::service::RequestContext;
-use rmcp::{
-    RoleServer, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router,
-};
+use rmcp::{RoleServer, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{
@@ -339,10 +337,14 @@ async fn visit(data: &Path, client: String, call: Call) -> Outcome {
     let mut text = serde_json::to_string(&Request { client, call }).map_err(|e| e.to_string())?;
     text.push('\n');
     let lost = |_| "Alibi closed before it answered".to_string();
-    pipe.get_mut().write_all(text.as_bytes()).await.map_err(lost)?;
+    pipe.get_mut()
+        .write_all(text.as_bytes())
+        .await
+        .map_err(lost)?;
     let mut answer = String::new();
     let read = timeout(ANSWERED_BY, pipe.read_line(&mut answer)).await;
-    read.map_err(|_| "Alibi took too long".to_string())?.map_err(lost)?;
+    read.map_err(|_| "Alibi took too long".to_string())?
+        .map_err(lost)?;
     serde_json::from_str(&answer).map_err(|_| "Alibi closed before it answered".to_string())?
 }
 
@@ -521,7 +523,11 @@ impl Visitor {
 }
 
 impl Visitor {
-    async fn go(&self, cx: &RequestContext<RoleServer>, call: Result<Call, String>) -> CallToolResult {
+    async fn go(
+        &self,
+        cx: &RequestContext<RoleServer>,
+        call: Result<Call, String>,
+    ) -> CallToolResult {
         let client = cx.client_info().map(|i| i.name).unwrap_or_default();
         let outcome = match call {
             Ok(call) => visit(&self.data, client, call).await,

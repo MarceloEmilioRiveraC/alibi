@@ -169,6 +169,7 @@ impl Alibi {
         let id = a.id;
         div()
             .id(("earlier", id as u64))
+            .named(a.name.clone(), &p)
             .flex()
             .justify_between()
             .mx(px(-12.))
@@ -455,6 +456,7 @@ impl Alibi {
         let plan = self.world.plan(id);
         div()
             .id(("worker", id as u64))
+            .named(format!("{}, {doing}", a.name), &p)
             .flex()
             .items_center()
             .gap(px(10.))

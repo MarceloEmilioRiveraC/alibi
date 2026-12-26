@@ -71,6 +71,7 @@ impl Alibi {
                 let label = option.label.clone();
                 let edge = if best { p.text } else { p.line };
                 Key::new(("option", (id as u64) << 3 | i as u64), p.line)
+                    .named(format!("{}. {}", option.label, option.why), &p)
                     .flex()
                     .flex_1()
                     .min_w(px(150.))
@@ -122,6 +123,7 @@ impl Alibi {
         .child(
             div()
                 .id(("other", id as u64))
+                .named("Write an answer", &p)
                 .mt(px(10.))
                 .cursor_pointer()
                 .text_color(p.muted)

@@ -19,6 +19,7 @@ use crate::crew::Crew;
 use crate::live::{Found, Live, Missing, Start};
 use crate::menu::{Menu, Undo};
 use crate::motion::{Places, arrive, stamp, tap};
+use crate::others::Others;
 use crate::overlay::Overlay;
 use crate::player::Player;
 use crate::settings::Settings;
@@ -186,6 +187,8 @@ pub struct Alibi {
     /// Something the user is writing to a worker.
     pub letter: Option<(Id, Entity<TextareaState>)>,
     pub problem: Option<String>,
+    /// Agents of other programs that come to look or to ask.
+    pub others: Others,
     /// The picture behind the window and where it came from.
     pub backdrop: Option<(PathBuf, Arc<RenderImage>)>,
     demo: Option<Simulator>,
@@ -225,7 +228,7 @@ impl Alibi {
                     .await;
                 turn += 1;
                 let alive = this.update_in(cx, |this, window, cx| {
-                    let news = this.listen(window);
+                    let news = this.listen(window) | this.answer_door(cx);
                     if let Some(start) = this.opening.take_if(|_| this.ready) {
                         this.start_session(start, window, cx);
                     }
@@ -251,6 +254,10 @@ impl Alibi {
                         .unwrap_or_default();
                     let moved = news || !changes.is_empty();
                     this.apply(changes);
+                    if moved {
+                        this.count_news();
+                    }
+                    this.deliver(cx);
                     // With nothing new, one frame a second keeps "12 s ago" honest.
                     if moved || this.timeline.playing || turn.is_multiple_of(20) {
                         cx.notify();
@@ -262,6 +269,7 @@ impl Alibi {
             }
         })
         .detach();
+        let (others, shut) = Others::load(&options.data, options.demo > 0);
         let mut this = Self {
             run: 0,
             settings,
@@ -295,7 +303,8 @@ impl Alibi {
             stamped: None,
             gap: None,
             letter: None,
-            problem: options.problem.clone(),
+            problem: options.problem.clone().or(shut),
+            others,
             backdrop: None,
             work: options
                 .work
@@ -340,6 +349,7 @@ impl Alibi {
             "find" => this.find_or_run(window, cx),
             "settings" => this.open_settings(cx),
             "yours" => this.open_yours(cx),
+            "others" => this.open_others(cx),
             "how" => this.open_how(cx),
             "back" => this.write_back(window, cx),
             "new" => this.new_session(window, cx),

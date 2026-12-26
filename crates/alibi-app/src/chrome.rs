@@ -21,20 +21,23 @@ impl Alibi {
                 .collect(),
             n => format!("{n} projects"),
         };
-        let control = |id: &'static str, area: WindowControlArea, name: &'static str| {
-            let close = area == WindowControlArea::Close;
-            div()
-                .id(id)
-                .window_control_area(area)
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(46.))
-                .h_full()
-                .hover(move |s| s.bg(if close { rgb(0xc42b1c).into() } else { p.hover }))
-                .child(icon(name, 16., p.text))
-        };
+        let control =
+            |id: &'static str, area: WindowControlArea, name: &'static str, label: &'static str| {
+                let close = area == WindowControlArea::Close;
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .window_control_area(area)
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(46.))
+                    .h_full()
+                    .hover(move |s| s.bg(if close { rgb(0xc42b1c).into() } else { p.hover }))
+                    .child(icon(name, 16., p.text))
+            };
         div()
             .flex()
             .flex_none()
@@ -84,6 +87,9 @@ impl Alibi {
                     };
                     div()
                         .id(view.label())
+                        .named(view.label(), &p)
+                        .role(Role::Tab)
+                        .aria_selected(on)
                         .occlude()
                         .flex()
                         .items_center()
@@ -121,6 +127,7 @@ impl Alibi {
             .child(
                 div()
                     .id("search")
+                    .named("Find or run", &p)
                     .occlude()
                     .flex()
                     .items_center()
@@ -142,6 +149,7 @@ impl Alibi {
             .child(
                 div()
                     .id("settings")
+                    .named("Settings", &p)
                     .occlude()
                     .flex()
                     .items_center()
@@ -154,13 +162,18 @@ impl Alibi {
                     .child(icon("gear", 16., p.muted))
                     .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
             )
-            .child(control("min", WindowControlArea::Min, "min"))
+            .child(control("min", WindowControlArea::Min, "min", "Minimize"))
             .child(control(
                 "max",
                 WindowControlArea::Max,
                 if window.is_maximized() { "file" } else { "max" },
+                if window.is_maximized() {
+                    "Restore"
+                } else {
+                    "Maximize"
+                },
             ))
-            .child(control("close", WindowControlArea::Close, "close"))
+            .child(control("close", WindowControlArea::Close, "close", "Close"))
     }
 
     /// Nothing at all while there is nothing to tell.
@@ -174,7 +187,8 @@ impl Alibi {
             .map(|a| self.world.usage(a.id))
             .next();
         let limits = usage.and_then(|u| Some((u.five_hour_percent?, u.seven_day_percent?)));
-        if self.world.servers.is_empty() && limits.is_none() {
+        let visiting = self.others.visiting(self.now);
+        if self.world.servers.is_empty() && limits.is_none() && visiting.is_none() {
             return None;
         }
         let bar = div()
@@ -205,6 +219,15 @@ impl Alibi {
                     .child(detail)
             }))
             .child(div().flex_1())
+            .children(visiting.map(|text| {
+                div()
+                    .id("visiting")
+                    .named(text.clone(), &p)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(p.text))
+                    .child(text)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_others(cx)))
+            }))
             .when_some(limits, |bar, (five, week)| {
                 bar.child(format!("5 hour limit {five:.0}%"))
                     .child(format!("Weekly limit {week:.0}%"))

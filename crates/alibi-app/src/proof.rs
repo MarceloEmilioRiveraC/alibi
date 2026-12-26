@@ -177,6 +177,8 @@ impl Alibi {
                 };
                 div()
                     .id(("run", i))
+                    .named(format!("{}, {}", checked_by(e), ago(e.created_at, now)), &p)
+                    .aria_selected(i == self.run)
                     .flex()
                     .flex_none()
                     .items_center()
@@ -238,6 +240,7 @@ impl Alibi {
                 d.child(
                     div()
                         .id("copy")
+                        .named("Copy", &p)
                         .flex_none()
                         .px(px(7.))
                         .rounded(px(5.))

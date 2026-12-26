@@ -179,6 +179,7 @@ impl Alibi {
 
         let screen = div()
             .id("screen")
+            .named(if playing { "Pause" } else { "Play" }, &p)
             .relative()
             .w_full()
             .aspect_ratio(16. / 10.)
@@ -224,6 +225,7 @@ impl Alibi {
             .child(
                 div()
                     .id("play")
+                    .named(if playing { "Pause" } else { "Play" }, &p)
                     .p(px(6.))
                     .rounded(px(6.))
                     .cursor_pointer()
@@ -246,6 +248,8 @@ impl Alibi {
             };
             div()
                 .id(("film-step", i))
+                .named(s.label.clone(), &p)
+                .aria_selected(i == step)
                 .flex()
                 .gap(px(10.))
                 .px(px(8.))

@@ -96,16 +96,17 @@ impl Alibi {
         Some(div().absolute().inset_0().child(picture).into_any_element())
     }
 
-    /// Asks for one file and hands it over.
-    fn pick_file(
+    /// Asks for one file or folder and hands it over.
+    pub fn pick(
         &self,
+        folder: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let options = PathPromptOptions {
-            files: true,
-            directories: false,
+            files: !folder,
+            directories: folder,
             multiple: false,
             prompt: Some("Choose".into()),
         };
@@ -144,7 +145,7 @@ impl Alibi {
     }
 
     fn bring_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_file(window, cx, |this, path, _, cx| {
+        self.pick(false, window, cx, |this, path, _, cx| {
             let brought = Look::read(&path).and_then(|look| {
                 match names().any(|n| n.eq_ignore_ascii_case(look.name.trim())) {
                     true => Err(format!(
@@ -246,7 +247,7 @@ impl Alibi {
                         this.change(|s| s.behind = to, cx);
                         return this.set_behind(window, cx);
                     }
-                    this.pick_file(window, cx, move |this, path, window, cx| {
+                    this.pick(false, window, cx, move |this, path, window, cx| {
                         let picture = Some(path);
                         this.change(|s| (s.behind, s.picture) = (to, picture), cx);
                         this.set_behind(window, cx);

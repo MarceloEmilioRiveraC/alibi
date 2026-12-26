@@ -187,6 +187,7 @@ impl Alibi {
                                                 .children(rewritten.map(|text| {
                                                     div()
                                                         .id("rewritten")
+                                                        .named(text.clone(), &p)
                                                         .mt(px(4.))
                                                         .cursor_pointer()
                                                         .text_color(p.muted)
@@ -306,6 +307,8 @@ impl Alibi {
         };
         div()
             .id(("claim", index))
+            .named(format!("{}, {}", c.text, verdict_word(v)), &p)
+            .aria_selected(on)
             .flex()
             .gap(px(12.))
             .mx(px(-12.))
@@ -382,6 +385,8 @@ impl Alibi {
             .map(|d| format!("{} added, {} removed", d.added, d.removed));
         div()
             .id("changes")
+            .named("What it changed", &p)
+            .aria_selected(on)
             .flex()
             .items_center()
             .gap(px(12.))
@@ -409,6 +414,7 @@ impl Alibi {
         let agent = task.agent_id;
         div()
             .id("work")
+            .named("How it went", &p)
             .mt(px(26.))
             .cursor_pointer()
             .child(

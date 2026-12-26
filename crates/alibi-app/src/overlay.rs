@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use crate::app::{Alibi, View};
 use crate::live::{Start, folder_name, returned};
-use crate::motion::{drop_in, throw};
+use crate::motion::drop_in;
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
@@ -37,6 +37,7 @@ pub enum Overlay {
     },
     How,
     Yours,
+    Others,
     Rename {
         session: Id,
         name: Entity<InputState>,
@@ -75,6 +76,7 @@ enum Run {
     New,
     Settings,
     Yours,
+    Others,
     How,
     Theme(&'static str),
 }
@@ -159,6 +161,12 @@ impl Alibi {
         }
         items.push(item("gear", "Settings", "Ctrl ,".into(), Run::Settings));
         items.push(item("image", "Make it yours", String::new(), Run::Yours));
+        items.push(item(
+            "open",
+            "Let other agents in",
+            String::new(),
+            Run::Others,
+        ));
         items.push(item("question", "How it works", String::new(), Run::How));
         for name in names() {
             items.push(item(
@@ -219,6 +227,7 @@ impl Alibi {
             Run::New => self.new_session(window, cx),
             Run::Settings => self.open_settings(cx),
             Run::Yours => self.open_yours(cx),
+            Run::Others => self.open_others(cx),
             Run::How => self.open_how(cx),
             Run::Theme(name) => self.set_theme(name, cx),
         }
@@ -512,6 +521,7 @@ impl Alibi {
             Overlay::Settings { sure } => (540., self.draw_settings(*sure, cx).into_any_element()),
             Overlay::How => (640., self.draw_how(cx).into_any_element()),
             Overlay::Yours => (800., self.draw_yours(cx).into_any_element()),
+            Overlay::Others => (780., self.draw_others(cx).into_any_element()),
             Overlay::Rename { name, .. } => (420., self.draw_rename(name, cx).into_any_element()),
         };
         Some(
@@ -534,6 +544,7 @@ impl Alibi {
                 .child(drop_in(
                     div()
                         .id("sheet")
+                        .role(Role::Dialog)
                         .occlude()
                         .flex()
                         .flex_col()
@@ -595,6 +606,9 @@ impl Alibi {
                         |(i, item)| {
                             div()
                                 .id(("found", i))
+                                .named(item.label.clone(), &p)
+                                .tab_stop(false)
+                                .aria_selected(i == at)
                                 .flex()
                                 .items_center()
                                 .gap(px(10.))
@@ -717,6 +731,8 @@ impl Alibi {
                         let f = f.clone();
                         div()
                             .id(("folder", i))
+                            .named(folder_name(&f), &p)
+                            .aria_selected(on)
                             .flex()
                             .items_center()
                             .gap(px(10.))
@@ -840,27 +856,6 @@ impl Alibi {
                 )
                 .child(div().flex_none().child(control))
         };
-        let switch = |id: &'static str, on: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .w(px(38.))
-                .h(px(22.))
-                .p(px(2.))
-                .rounded_full()
-                .cursor_pointer()
-                .bg(if on { p.text } else { p.select })
-                .child(throw(
-                    div()
-                        .size(px(18.))
-                        .rounded_full()
-                        .bg(if on { p.ground } else { p.muted }),
-                    "knob",
-                    on,
-                    px(16.),
-                ))
-        };
         let days = [7, 30, 90, 365];
         div().size_full().child(
             div()
@@ -880,6 +875,13 @@ impl Alibi {
                     .border_t_0(),
                 )
                 .child(row(
+                    "Other agents",
+                    "What a session of another app can see and do here",
+                    button("others", "open", "Open", "", false, &p)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_others(cx)))
+                        .into_any_element(),
+                ))
+                .child(row(
                     "Terminal text",
                     &format!("{} points", s.terminal_text),
                     div()
@@ -898,16 +900,21 @@ impl Alibi {
                 .child(row(
                     "Ask for proof before finishing",
                     "An agent that changed files without checking them is sent back, twice at most",
-                    switch("proof", s.require_proof)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.change(|s| s.require_proof ^= true, cx)
-                        }))
-                        .into_any_element(),
+                    switch(
+                        "proof",
+                        "Ask for proof before finishing",
+                        s.require_proof,
+                        &p,
+                    )
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.change(|s| s.require_proof ^= true, cx)),
+                    )
+                    .into_any_element(),
                 ))
                 .child(row(
                     "Show me the result",
                     "Agents end with a short report, and a recording if a page changed",
-                    switch("report", s.ask_report)
+                    switch("report", "Show me the result", s.ask_report, &p)
                         .on_click(
                             cx.listener(|this, _, _, cx| this.change(|s| s.ask_report ^= true, cx)),
                         )
@@ -916,7 +923,7 @@ impl Alibi {
                 .child(row(
                     "Call me",
                     "Flashes the taskbar when an agent asks or finishes",
-                    switch("call", s.call_me)
+                    switch("call", "Call me", s.call_me, &p)
                         .on_click(
                             cx.listener(|this, _, _, cx| this.change(|s| s.call_me ^= true, cx)),
                         )
@@ -1006,6 +1013,7 @@ impl Alibi {
                 .child(
                     div()
                         .id("problem")
+                        .named(format!("{text}. Close"), &p)
                         .occlude()
                         .flex()
                         .items_center()

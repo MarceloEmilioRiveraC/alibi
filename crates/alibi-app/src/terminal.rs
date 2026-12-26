@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alibi_agents::alacritty_terminal::term::TermMode;
 use alibi_agents::alacritty_terminal::term::cell::Flags;
@@ -39,6 +39,9 @@ pub struct Terminal {
     area: Bounds<Pixels>,
     drag: Option<(usize, usize)>,
     wheel: f32,
+    /// Something typed that was not sent yet, and when the last key was pressed.
+    draft: bool,
+    pressed: Option<Instant>,
 }
 
 impl Terminal {
@@ -68,6 +71,8 @@ impl Terminal {
             area: Bounds::default(),
             drag: None,
             wheel: 0.,
+            draft: false,
+            pressed: None,
         };
         this.set_font_size(font_size, cx);
         this
@@ -158,10 +163,22 @@ impl Terminal {
         true
     }
 
-    fn paste_clipboard(&self, cx: &mut Context<Self>) {
+    /// Whether the user is not in the middle of writing in it.
+    pub fn is_free(&self) -> bool {
+        let quiet = |at: Instant| at.elapsed() > Duration::from_secs(8);
+        !self.draft && self.pressed.is_none_or(quiet)
+    }
+
+    fn touched(&mut self, draft: bool) {
+        self.draft = draft;
+        self.pressed = Some(Instant::now());
+    }
+
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
+        self.touched(true);
         match item.text().filter(|t| !t.is_empty()) {
             Some(text) => self.session.paste(&text),
             // Claude Code reads a copied picture itself when it gets Alt+V.
@@ -190,6 +207,10 @@ impl Terminal {
         if let Some(bytes) = encode(&stroke.key, mods, self.session.mode()) {
             self.session.clear_selection();
             self.session.write(&bytes);
+            // Enter sends what was written, and Ctrl C throws it away.
+            let gone =
+                stroke.key == "enter" && !m.shift && !m.alt || stroke.key == "c" && m.control;
+            self.touched(self.draft && !gone);
             cx.stop_propagation();
         }
     }
@@ -369,6 +390,7 @@ impl EntityInputHandler for Terminal {
     ) {
         self.session.clear_selection();
         self.session.write(text.as_bytes());
+        self.touched(true);
     }
     fn replace_and_mark_text_in_range(
         &mut self,

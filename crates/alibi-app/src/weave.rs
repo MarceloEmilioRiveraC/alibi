@@ -245,8 +245,7 @@ impl Alibi {
                 let name: SharedString = format!("{}: {}", a.name, self.doing_now(a)).into();
                 div()
                     .id(("thread", id as u64))
-                    .role(Role::Button)
-                    .aria_label(name.clone())
+                    .named(name.clone(), &p)
                     .flex()
                     .items_center()
                     .h(px(pitch))

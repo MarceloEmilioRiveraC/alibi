@@ -151,6 +151,8 @@ impl Alibi {
                                 let on = self.timeline.span == minutes * 60_000;
                                 div()
                                     .id(label)
+                                    .named(label, &p)
+                                    .aria_selected(on)
                                     .px(px(10.))
                                     .py(px(4.))
                                     .rounded(px(6.))

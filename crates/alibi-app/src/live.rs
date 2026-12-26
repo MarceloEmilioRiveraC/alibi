@@ -28,6 +28,8 @@ pub struct Live {
     claims: Option<McpServer>,
     translator: Translator,
     closed: bool,
+    /// It said it is running, so whatever it asked before starting is answered.
+    pub ready: bool,
     /// Claims the agent repeated, by the id it was given, and the one that stands for them.
     same: HashMap<Id, Id>,
 }
@@ -102,6 +104,12 @@ pub struct Start {
     pub again: Option<Id>,
 }
 
+impl Live {
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+}
+
 impl Alibi {
     pub fn start_session(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
         match self.try_start(&start, cx) {
@@ -117,7 +125,7 @@ impl Alibi {
         cx.notify();
     }
 
-    fn try_start(&mut self, start: &Start, cx: &mut Context<Self>) -> Result<Id, String> {
+    pub fn try_start(&mut self, start: &Start, cx: &mut Context<Self>) -> Result<Id, String> {
         let root = start.folder.display().to_string();
         if !start.folder.is_dir() {
             return Err(format!("{root} is not a folder"));
@@ -200,6 +208,7 @@ impl Alibi {
             claims,
             translator: Translator::new(agent),
             closed: false,
+            ready: false,
             same: HashMap::new(),
         };
         self.live.insert(id, live);
@@ -207,6 +216,28 @@ impl Alibi {
             recorder.look(&root);
         }
         Ok(id)
+    }
+
+    /// Closes a session, with everything it started.
+    pub fn end_session(&mut self, id: Id, cx: &mut Context<Self>) {
+        if self.live.remove(&id).is_none() {
+            return;
+        }
+        if self.terminal == Some(id) {
+            self.terminal = None;
+        }
+        let children = self.world.children(Some(id)).filter(|c| c.state.is_live());
+        let family = children.map(|c| c.id).filter(|c| !self.crew.is_busy(*c));
+        let at = now();
+        let close = |agent_id| Change::AgentState {
+            agent_id,
+            state: AgentState::Closed,
+            at,
+        };
+        let changes = [id].into_iter().chain(family).map(close).collect();
+        self.record(changes);
+        self.tie_loose_ends();
+        cx.notify();
     }
 
     pub fn project_at(&self, folder: &Path) -> Project {
@@ -235,6 +266,7 @@ impl Alibi {
         let mut ended = false;
         for (id, live) in &mut self.live {
             while let Ok(payload) = live.receiver.events().try_recv() {
+                live.ready |= payload["hook_event_name"] == "SessionStart";
                 heard.push((live.root.clone(), live.translator.translate(&payload)));
             }
             if let Some(claims) = &live.claims {

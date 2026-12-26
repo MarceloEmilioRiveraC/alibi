@@ -129,6 +129,8 @@ impl Alibi {
         let arrow = |id: &'static str, way: isize, any: bool, cx: &mut Context<Self>| {
             div()
                 .id(id)
+                .named(if way < 0 { "Back" } else { "Forward" }, &p)
+                .tab_stop(any)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -184,6 +186,7 @@ impl Alibi {
             .child(
                 div()
                     .id("top")
+                    .named(view.label(), &p)
                     .ml(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.text_color(p.text))
@@ -198,6 +201,7 @@ impl Alibi {
                     d.child(between()).child(
                         div()
                             .id("lead")
+                            .named(name.clone(), &p)
                             .max_w(px(260.))
                             .truncate()
                             .cursor_pointer()
