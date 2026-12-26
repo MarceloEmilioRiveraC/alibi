@@ -307,10 +307,15 @@ async fn attend(pipe: NamedPipeServer, knock: Sender<Knock>, inside: Inside) {
     let place = Place::take(&inside, process);
     let mut pipe = BufReader::new(pipe);
     let mut line = String::new();
+    // One that already has too many is not listened to, so it cannot keep the room of others.
+    let (patience, farewell) = match place {
+        Some(_) => (PATIENCE, Duration::from_secs(5)),
+        None => (Duration::ZERO, Duration::from_millis(200)),
+    };
     let mut said = (&mut pipe).take(LONGEST);
-    let heard = timeout(PATIENCE, said.read_line(&mut line)).await;
+    let heard = timeout(patience, said.read_line(&mut line)).await;
     let outcome = match heard {
-        Ok(Ok(_)) if place.is_none() => {
+        _ if place.is_none() => {
             Err("You have too many questions open here. Wait for their answers.".into())
         }
         Ok(Ok(_)) if line.ends_with('\n') => match serde_json::from_str::<Request>(&line) {
@@ -348,7 +353,7 @@ async fn attend(pipe: NamedPipeServer, knock: Sender<Knock>, inside: Inside) {
         // What was not read yet is lost when this end closes, so it waits for the other one.
         pipe.read(&mut [0; 1]).await
     };
-    let _ = timeout(Duration::from_secs(5), sent).await;
+    let _ = timeout(farewell, sent).await;
 }
 
 /// Goes to the door once, says one thing and brings back the answer.

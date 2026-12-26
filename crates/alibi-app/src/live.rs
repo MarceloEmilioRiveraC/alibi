@@ -758,6 +758,18 @@ impl Alibi {
                 Some("It is asking you something in its terminal. Answer that first.".into());
             return false;
         }
+        // What is written there already would go with it.
+        let written = live
+            .session
+            .box_text()
+            .is_some_and(|t| !t.trim().is_empty());
+        if written || session_id.is_some_and(|id| self.others.typing.contains(&id)) {
+            self.problem = Some(
+                "Something is written in its terminal and not sent. Send it or delete it first."
+                    .into(),
+            );
+            return false;
+        }
         let session = live.session.clone();
         session.paste(&text);
         cx.spawn(async move |_, cx| {

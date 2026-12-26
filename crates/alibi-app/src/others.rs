@@ -118,6 +118,8 @@ pub struct Others {
     letters: Vec<Letter>,
     /// Sessions that were asked for and have not begun.
     pub coming: HashSet<Id>,
+    /// Sessions with a letter written in their box that was not sent yet.
+    pub typing: HashSet<Id>,
     /// The sheet shows every visit and not only the last ones.
     all_visits: bool,
     /// When each session got its last one, which it takes a moment to start on.
@@ -165,14 +167,18 @@ fn chosen(folder: &str, allowed: &[PathBuf]) -> Result<PathBuf, String> {
         _ => None,
     };
     let asked = drive(folder.trim()).ok_or("folder has to be a full path, like C:\\shop")?;
-    let mut drives = allowed.iter().filter_map(|a| drive(&a.to_string_lossy()));
-    if !drives.any(|d| d == asked) {
+    let near = |a: &&PathBuf| drive(&a.to_string_lossy()) == Some(asked);
+    let near: Vec<_> = allowed.iter().filter(near).collect();
+    if near.is_empty() {
         return Err(NOT_CHOSEN.into());
     }
     let real = |path: &Path| path.canonicalize().ok().filter(|p| p.is_dir());
     let folder = real(Path::new(folder.trim())).ok_or("That folder is not there")?;
-    let inside = allowed.iter().filter_map(|a| real(a));
-    if !inside.into_iter().any(|a| folder.starts_with(a)) {
+    if !near
+        .into_iter()
+        .filter_map(|a| real(a))
+        .any(|a| folder.starts_with(a))
+    {
         return Err(NOT_CHOSEN.into());
     }
     let plain = folder.to_string_lossy();
@@ -209,20 +215,23 @@ impl Others {
             return (Self::demo(), None);
         }
         let path = data.join(FILE);
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let read = serde_json::from_str(&text);
+        let read = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Kept::default()),
+            Err(_) => None,
+        };
         let mut this = Self {
             // Never the same number twice, also after closing Alibi.
             counted: now() as u64,
             ..Self::default()
         };
-        if read.is_err() && !text.is_empty() {
+        let Some(kept) = read else {
             let _ = std::fs::rename(&path, path.with_extension("bad"));
             let lost = "What other agents may do could not be read, so none of them can come in. \
                         Settings, Other agents.";
             return (this, Some(lost.into()));
-        }
-        this.kept = read.unwrap_or_default();
+        };
+        this.kept = kept;
         let problem = if this.kept.open {
             this.open(data)
         } else {
@@ -866,6 +875,7 @@ impl Alibi {
         if self.others.letters.is_empty() {
             return;
         }
+        let mut not_now = self.waiting_or_working(self.others.letters.iter().map(|l| l.to));
         for letter in std::mem::take(&mut self.others.letters) {
             let to = letter.to;
             if !self.can_hear(to) {
@@ -874,11 +884,12 @@ impl Alibi {
                 self.save_others();
                 continue;
             }
-            if self.waits_or_works(to) {
+            if not_now.contains(&to) {
                 self.others.letters.push(letter);
                 continue;
             }
             if self.is_worker(to) {
+                not_now.insert(to);
                 self.problem = self
                     .tell_worker(to, letter.text)
                     .err()
@@ -895,25 +906,41 @@ impl Alibi {
             }
             live.session.paste(&letter.text);
             self.others.handed.insert(to, now());
+            self.others.typing.insert(to);
             cx.spawn(async move |this, cx| {
-                let pause = std::time::Duration::from_millis(300);
-                cx.background_executor().timer(pause).await;
-                let _ = this.update(cx, |this, cx| this.send_pasted(&letter, cx));
+                // The program takes its time to show it, more so in a busy computer.
+                for last in (0..30).map(|n| n == 29) {
+                    let pause = std::time::Duration::from_millis(100);
+                    cx.background_executor().timer(pause).await;
+                    let over = this.update(cx, |this, cx| this.send_pasted(&letter, last, cx));
+                    if over.unwrap_or(true) {
+                        break;
+                    }
+                }
             })
             .detach();
         }
     }
 
     /// Presses Enter only if nothing but the letter is in the box, and nothing happened since.
-    fn send_pasted(&mut self, letter: &Letter, cx: &mut Context<Self>) {
-        let rests = !self.waits_or_works(letter.to);
-        let Some(live) = self.live.get(&letter.to).filter(|l| !l.is_closed()) else {
-            return;
+    /// Says whether there is nothing more to wait for.
+    fn send_pasted(&mut self, letter: &Letter, last: bool, cx: &mut Context<Self>) -> bool {
+        let rests = self.waiting_or_working([letter.to]).is_empty();
+        let live = self.live.get(&letter.to).filter(|l| !l.is_closed());
+        let Some(live) = live else {
+            self.others.typing.remove(&letter.to);
+            return true;
         };
+        let quiet = rests && live.terminal.read(cx).is_free();
         let inside = live.session.box_text().unwrap_or_default();
-        if rests && live.terminal.read(cx).is_free() && is_letter(&inside, &letter.text) {
+        let whole = is_letter(&inside, &letter.text);
+        if quiet && !whole && !last {
+            return false;
+        }
+        self.others.typing.remove(&letter.to);
+        if quiet && whole {
             live.session.write(b"\r");
-            return;
+            return true;
         }
         let agent = self.world.agents.get(&letter.to);
         self.problem = Some(format!(
@@ -922,23 +949,26 @@ impl Alibi {
             agent.map(|a| a.name.as_str()).unwrap_or_default(),
         ));
         cx.notify();
+        true
     }
 
-    /// It is busy, or somebody in its family waits for the user.
-    fn waits_or_works(&self, id: Id) -> bool {
-        let standings = self.world.standings();
+    /// Which of these are busy, or have somebody in their family who waits for the user.
+    fn waiting_or_working(&self, ids: impl IntoIterator<Item = Id>) -> HashSet<Id> {
+        let (standings, families) = (self.world.standings(), self.world.families());
         let asks = |id: &Id| standings.get(id) == Some(&Standing::Asks);
-        if standings.get(&id).is_some_and(|s| s.waits()) {
-            return true;
-        }
-        if self.is_worker(id) {
-            return self.crew.is_busy(id);
-        }
-        let state = self.world.agents.get(&id).map(|a| a.state);
         let rests = [AgentState::Starting, AgentState::Done, AgentState::Failed];
-        let families = self.world.families();
-        !state.is_some_and(|s| rests.contains(&s))
-            || families.get(&id).into_iter().flatten().any(asks)
+        let not_now = |id: &Id| {
+            if standings.get(id).is_some_and(|s| s.waits()) {
+                return true;
+            }
+            if self.is_worker(*id) {
+                return self.crew.is_busy(*id);
+            }
+            let state = self.world.agents.get(id).map(|a| a.state);
+            !state.is_some_and(|s| rests.contains(&s))
+                || families.get(id).into_iter().flatten().any(asks)
+        };
+        ids.into_iter().filter(not_now).collect()
     }
 
     // ---- the sheet
@@ -1484,10 +1514,16 @@ mod tests {
     fn a_broken_file_is_kept_and_leaves_the_door_closed() {
         let data = std::env::temp_dir().join(format!("alibi-others-{}", new_id()));
         std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join(FILE), "{\"open\": tr").unwrap();
-        let (others, problem) = Others::load(&data, false);
-        assert!(!others.is_on() && problem.is_some());
-        assert!(data.join("others.bad").exists());
+        assert!(
+            Others::load(&data, false).1.is_none(),
+            "a new one is not broken"
+        );
+        for broken in [&b"{\"open\": tr"[..], b"{\"open\": \xff}", b""] {
+            std::fs::write(data.join(FILE), broken).unwrap();
+            let (others, problem) = Others::load(&data, false);
+            assert!(!others.is_on() && problem.is_some());
+            assert_eq!(std::fs::read(data.join("others.bad")).unwrap(), broken);
+        }
         std::fs::remove_dir_all(data).unwrap();
     }
 

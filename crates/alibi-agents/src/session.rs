@@ -251,11 +251,21 @@ impl Session {
             let row = &grid[Line(line as i32)];
             let cell = |column| &row[Column(column)];
             // An example in grey is not something the user wrote.
-            let written = |column| match cell(column).flags.contains(Flags::DIM) {
-                true => ' ',
-                false => cell(column).c,
-            };
-            (0..term.columns()).map(written).collect::<String>()
+            let grey = |column| cell(column).flags.contains(Flags::DIM);
+            let mut text = String::new();
+            for column in 0..term.columns() {
+                // The cursor can stand on the first letter of the example.
+                let cursor = cell(column).flags.contains(Flags::INVERSE)
+                    && column + 1 < term.columns()
+                    && grey(column + 1);
+                if grey(column) || cursor {
+                    text.push(' ');
+                    continue;
+                }
+                text.push(cell(column).c);
+                text.extend(cell(column).zerowidth().into_iter().flatten());
+            }
+            text
         };
         let rows: Vec<String> = (0..term.screen_lines()).map(row).collect();
         written_in_box(&rows)
