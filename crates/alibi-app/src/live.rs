@@ -30,6 +30,8 @@ pub struct Live {
     closed: bool,
     /// It said it is running, so whatever it asked before starting is answered.
     pub ready: bool,
+    /// It asks something before starting, and that was written down.
+    held: bool,
     /// Claims the agent repeated, by the id it was given, and the one that stands for them.
     same: HashMap<Id, Id>,
 }
@@ -209,6 +211,7 @@ impl Alibi {
             translator: Translator::new(agent),
             closed: false,
             ready: false,
+            held: false,
             same: HashMap::new(),
         };
         self.live.insert(id, live);
@@ -268,6 +271,12 @@ impl Alibi {
             while let Ok(payload) = live.receiver.events().try_recv() {
                 live.ready |= payload["hook_event_name"] == "SessionStart";
                 heard.push((live.root.clone(), live.translator.translate(&payload)));
+            }
+            let mute = !live.ready && !live.held && !live.closed;
+            if mute && crate::others::shows_a_choice(&live.session.screen()) {
+                live.held = true;
+                let question = "It asks something before it starts. Answer in its terminal";
+                heard.push((live.root.clone(), live.translator.held(question)));
             }
             if let Some(claims) = &live.claims {
                 asked.extend(claims.asked().try_iter().map(|a| (*id, a)));

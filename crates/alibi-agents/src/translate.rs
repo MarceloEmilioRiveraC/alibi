@@ -251,7 +251,17 @@ impl Translator {
         out.changes
     }
 
+    /// It shows a question before it says anything, like whether to trust the folder.
+    pub fn held(&mut self, question: &str) -> Translation {
+        let mut out = Translation::default();
+        self.ask(None, question.into(), &mut out);
+        out
+    }
+
     fn session_start(&mut self, payload: &Value, out: &mut Translation) {
+        if self.main.agent.state == AgentState::NeedsYou {
+            set_state(&mut self.main.agent, AgentState::Starting, out);
+        }
         let agent = &mut self.main.agent;
         let id = text(payload, "session_id");
         if !id.is_empty() {
@@ -891,6 +901,13 @@ fn exit_code(tool: &str, response: &Value, failed: bool, error: &str) -> Option<
 }
 
 fn title(prompt: &str) -> String {
+    // Who sent it is in the step itself. The title says what it is about.
+    let prompt = match prompt.split_once("through Alibi") {
+        Some((from, rest)) if from.contains(" from the program \"") => {
+            rest.split_once(": ").map_or(prompt, |(_, what)| what)
+        }
+        _ => prompt,
+    };
     let line = prompt.lines().map(str::trim).find(|l| !l.is_empty());
     line.map_or_else(|| "Untitled task".into(), |l| short(l, 80))
 }

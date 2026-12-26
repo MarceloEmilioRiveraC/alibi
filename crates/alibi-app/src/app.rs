@@ -222,6 +222,7 @@ impl Alibi {
         focus.focus(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let mut turn = 0u32;
+            let mut heard = false;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
@@ -229,6 +230,7 @@ impl Alibi {
                 turn += 1;
                 let alive = this.update_in(cx, |this, window, cx| {
                     let news = this.listen(window) | this.answer_door(cx);
+                    heard |= news;
                     if let Some(start) = this.opening.take_if(|_| this.ready) {
                         this.start_session(start, window, cx);
                     }
@@ -254,7 +256,7 @@ impl Alibi {
                         .unwrap_or_default();
                     let moved = news || !changes.is_empty();
                     this.apply(changes);
-                    if moved {
+                    if this.ready && (std::mem::take(&mut heard) || !this.others.counts()) {
                         this.count_news();
                     }
                     this.deliver(cx);

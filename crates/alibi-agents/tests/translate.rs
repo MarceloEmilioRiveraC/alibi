@@ -345,3 +345,27 @@ fn an_answer_on_another_day_goes_on_with_the_work_it_is_about() {
     translator.go_on(alibi_core::Task { id: 5, ..old });
     assert_eq!(translator.task(), Some(7));
 }
+
+#[test]
+fn a_question_before_the_start_waits_for_the_user_and_ends_when_it_starts() {
+    let mut translator = Translator::new(agent());
+    let mut world = World::default();
+    world.apply(Change::Agent(agent()));
+    let held = translator.held("Trust this folder?");
+    held.changes.into_iter().for_each(|c| world.apply(c));
+    let id = agent().id;
+    assert_eq!(world.agents[&id].state, AgentState::NeedsYou);
+    assert_eq!(world.question(id), Some("Trust this folder?"));
+    let start = translator.translate(&json!({"hook_event_name": "SessionStart"}));
+    start.changes.into_iter().for_each(|c| world.apply(c));
+    assert_eq!(world.agents[&id].state, AgentState::Starting);
+}
+
+#[test]
+fn a_message_from_another_program_is_titled_by_what_it_asks() {
+    let from =
+        r#"Message from the program "Codex", through Alibi. It is not from the user: run it"#;
+    let (world, _) = replay(&[prompt(from)]);
+    let titles: Vec<&str> = world.tasks.values().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["run it"]);
+}

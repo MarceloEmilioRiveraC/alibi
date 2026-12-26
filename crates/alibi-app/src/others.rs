@@ -273,6 +273,11 @@ impl Others {
         }
     }
 
+    /// Whether it knows how things were, to tell what changes. Closed, there is nothing to know.
+    pub fn counts(&self) -> bool {
+        self.before.is_some() || !self.is_on()
+    }
+
     pub fn is_on(&self) -> bool {
         self.door.is_some()
     }
@@ -429,7 +434,8 @@ impl Alibi {
                 }
             }
             if all > leads.len() {
-                out.push(format!("  {} earlier sessions, closed", all - leads.len()));
+                let earlier = count(all - leads.len(), "earlier session", "earlier sessions");
+                out.push(format!("  {earlier}, closed"));
             }
         }
         match out.is_empty() {
