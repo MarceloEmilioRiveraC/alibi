@@ -85,6 +85,17 @@ impl Alibi {
         let (id, by) = (task.id, task.agent_id);
         let said = self.remarks.get(&id).map_or(0, Vec::len);
         let narrow = window.viewport_size().width < px(1120.);
+        // In a tight page the buttons drop their keys, so that they stay in one row.
+        let side = match self.settings.side_shown {
+            true => self.settings.side,
+            false => 0.,
+        };
+        let page = window.viewport_size().width - px(side);
+        let tight = !narrow && page * 0.52 < px(500.);
+        let hint = |name| match tight {
+            true => String::new(),
+            false => hint(name),
+        };
         let verdict = self.world.verdict(&task);
         let agent = self.world.agents.get(&task.agent_id);
         let boss = agent
@@ -171,30 +182,33 @@ impl Alibi {
                                         .text_color(p.muted)
                                         .child(div().flex_auto().flex_shrink_0().children(about))
                                         .child(
-                                            quiet_button(
-                                                "copy-proof",
-                                                "copy",
-                                                "Copy the proof",
-                                                &p,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.copy_proof(id, cx)
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            quiet_button(
-                                                "open-code",
-                                                "folder",
-                                                "Open the code",
-                                                &p,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.open_in_editor(by, None, cx)
-                                                }),
-                                            ),
+                                            div()
+                                                .flex()
+                                                .flex_none()
+                                                .ml(px(-7.))
+                                                .gap(px(6.))
+                                                .child(
+                                                    quiet_button(
+                                                        "copy-proof",
+                                                        "copy",
+                                                        "Copy proof",
+                                                        &p,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.copy_proof(id, cx)
+                                                    })),
+                                                )
+                                                .child(
+                                                    quiet_button(
+                                                        "open-code",
+                                                        "folder",
+                                                        "Open code",
+                                                        &p,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.open_in_editor(by, None, cx)
+                                                    })),
+                                                ),
                                         ),
                                 )
                                 .child(
@@ -293,11 +307,7 @@ impl Alibi {
                                     button(
                                         "again",
                                         "again",
-                                        if busy {
-                                            "Running checks"
-                                        } else {
-                                            "Run checks again"
-                                        },
+                                        if busy { "Checking" } else { "Check again" },
                                         &if busy {
                                             String::new()
                                         } else {
