@@ -1,0 +1,219 @@
+//! The parts that touch Windows. Every process and port here is one the test itself opened.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+use alibi_agents::launch::{ClaudeOptions, claude};
+use alibi_agents::{Ask, Declared, McpServer, Receiver, Role, Session, Size, servers};
+
+fn post(url: &str, path: &str, host: &str, body: &str) -> String {
+    let address = url.trim_start_matches("http://");
+    let address = &address[..address.find('/').unwrap()];
+    let mut stream = TcpStream::connect(address).unwrap();
+    let length = body.len();
+    write!(
+        stream,
+        "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+         Accept: application/json, text/event-stream\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+#[test]
+fn the_receiver_takes_only_its_own_path_from_this_machine() {
+    let receiver = Receiver::start().unwrap();
+    let url = receiver.url().to_string();
+    let path = &url[url.find("/hook/").unwrap()..];
+
+    assert!(post(&url, "/hook/guess", "127.0.0.1", "{}").starts_with("HTTP/1.1 404"));
+    assert!(post(&url, path, "evil.example", "{}").starts_with("HTTP/1.1 404"));
+    let answer = post(&url, path, "localhost:80", r#"{"n":1}"#);
+    assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("{}"));
+
+    let got = receiver.events().recv_timeout(Duration::from_secs(2));
+    assert_eq!(got.unwrap()["n"], 1);
+    assert!(receiver.events().try_recv().is_err());
+}
+
+#[test]
+fn every_hook_is_in_the_settings_and_resume_keeps_the_id() {
+    let plan = claude(ClaudeOptions {
+        resume: Some("abc".into()),
+        model: Some("haiku".into()),
+        hook_url: "http://127.0.0.1:1/hook/t".into(),
+        settings_dir: "C:/alibi".into(),
+        mcp_config: None,
+    });
+    assert_eq!(plan.args[..4], ["--resume", "abc", "--model", "haiku"]);
+    assert!(!plan.args.contains(&"--session-id".to_string()));
+    let settings: serde_json::Value = serde_json::from_str(&plan.settings_json).unwrap();
+    assert_eq!(settings["hooks"].as_object().unwrap().len(), 12);
+    assert_eq!(
+        settings["hooks"]["SessionStart"][0]["hooks"][0]["type"],
+        "command"
+    );
+}
+
+fn wait<T>(mut get: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(value) = get() {
+            return value;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "timed out");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn dropping_a_session_kills_what_it_started_and_nothing_else() {
+    let args = ["/d", "/c", "ping -n 60 127.0.0.1"].map(String::from);
+    let size = Size { cols: 80, rows: 20 };
+    let here = std::env::temp_dir();
+    let session = Session::start("cmd", &args, &here, size).unwrap();
+    let bystander = Session::start("cmd", &args, &here, size).unwrap();
+    let ids = wait(|| Some(session.process_ids()).filter(|ids| ids.len() >= 2));
+    let others = wait(|| Some(bystander.process_ids()).filter(|ids| ids.len() >= 2));
+    wait(|| session.screen().contains("127.0.0.1").then_some(()));
+    assert_eq!(session.exit_code(), None);
+
+    drop(session);
+    let alive = |pid: u32| {
+        let filter = format!("PID eq {pid}");
+        let list = std::process::Command::new("tasklist")
+            .args(["/fi", &filter, "/nh"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&list.stdout).contains(&pid.to_string())
+    };
+    wait(|| (!ids.iter().any(|p| alive(*p))).then_some(()));
+    assert!(others.iter().all(|p| alive(*p)));
+}
+
+#[test]
+fn a_port_we_open_is_found_and_answers() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let found = servers::scan(&[std::process::id()]);
+    let ours = found.iter().find(|l| l.port == port).unwrap();
+    assert_eq!(ours.pid, std::process::id());
+    assert!(ours.command_line.as_deref().unwrap().contains("runtime"));
+    assert!(servers::scan(&[]).is_empty());
+
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 512]);
+        let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
+    });
+    assert!(servers::probe(port).is_some());
+}
+
+#[test]
+fn a_claim_declared_over_mcp_arrives() {
+    let mcp = McpServer::start(Role::Claude).unwrap();
+    let url = mcp.url().to_string();
+    let path = &url[url.find("/mcp/").unwrap()..];
+    let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"declare_claim","arguments":{"text":"It builds"}}}"#;
+
+    assert!(post(&url, "/mcp/guess", "127.0.0.1", call).starts_with("HTTP/1.1 404"));
+    let answer = post(&url, path, "127.0.0.1", call);
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let got = mcp.calls().recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(matches!(got, Declared::Claim { text, .. } if text == "It builds"));
+}
+
+#[test]
+fn an_agent_that_finishes_without_proof_is_sent_back() {
+    let receiver = Receiver::start_with(std::sync::Arc::new(|stop: &serde_json::Value| {
+        stop["agent_id"]
+            .is_null()
+            .then(|| "Run the tests".to_string())
+    }))
+    .unwrap();
+    let path = receiver.url().split_once("127.0.0.1").unwrap().1;
+    let path = &path[path.find('/').unwrap()..];
+    let main = post(
+        receiver.url(),
+        path,
+        "127.0.0.1",
+        r#"{"hook_event_name":"Stop"}"#,
+    );
+    assert!(
+        main.contains(r#""decision":"block""#) && main.contains("Run the tests"),
+        "{main}"
+    );
+    let child = r#"{"hook_event_name":"SubagentStop","agent_id":"a"}"#;
+    assert!(post(receiver.url(), path, "127.0.0.1", child).ends_with("{}"));
+    let names: Vec<_> = (0..2)
+        .map(|_| wait(|| receiver.events().try_recv().ok())["hook_event_name"].clone())
+        .collect();
+    assert_eq!(names, ["AlibiReturned", "SubagentStop"]);
+}
+
+fn tool(name: &str, arguments: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{arguments}}}}}"#
+    )
+}
+
+#[test]
+fn a_report_arrives_with_its_question_and_the_recommended_answer() {
+    let mcp = McpServer::start(Role::Worker).unwrap();
+    let url = mcp.url().to_string();
+    let path = &url[url.find("/mcp/").unwrap()..];
+    let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let tools = post(&url, path, "127.0.0.1", list);
+    assert!(tools.contains("finish_report") && tools.contains("show_work"));
+    assert!(
+        !tools.contains("spawn_worker"),
+        "a worker starts no workers"
+    );
+
+    let call = tool(
+        "finish_report",
+        r#"{"done":["The cart adds tax"," "],"question":"Which photos?",
+            "options":[{"label":"Old","why":"All there"},{"label":"New"}],"recommended":"new"}"#,
+    );
+    post(&url, path, "127.0.0.1", &call);
+    let got = mcp.calls().recv_timeout(Duration::from_secs(2)).unwrap();
+    let Declared::Report(report) = got else {
+        panic!("{got:?}")
+    };
+    assert_eq!(report.done, ["The cart adds tax"]);
+    let question = report.question.unwrap();
+    assert_eq!((question.options.len(), question.pick), (2, 1));
+}
+
+#[test]
+fn a_recording_needs_steps_that_can_be_followed_and_one_that_checks() {
+    let mcp = McpServer::start(Role::Worker).unwrap();
+    let url = mcp.url().to_string();
+    let path = url[url.find("/mcp/").unwrap()..].to_string();
+    let show = |steps: &str| tool("show_work", &format!(r#"{{"claim":"c","steps":{steps}}}"#));
+    let refused = post(
+        &url,
+        &path,
+        "127.0.0.1",
+        &show(r#"["open http://localhost:1/"]"#),
+    );
+    assert!(refused.contains("Add a"), "{refused}");
+    let refused = post(
+        &url,
+        &path,
+        "127.0.0.1",
+        &show(r#"["look around","see x"]"#),
+    );
+    assert!(refused.contains("is not a step"), "{refused}");
+
+    let call = show(r#"["open http://localhost:1/","see Cart"]"#);
+    let asker = std::thread::spawn(move || post(&url, &path, "127.0.0.1", &call));
+    let asked = mcp.asked().recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(matches!(&asked.ask, Ask::Show { steps, .. } if steps.len() == 2));
+    asked.answer(Ok("ok: See Cart".into()));
+    assert!(asker.join().unwrap().contains("ok: See Cart"));
+}

@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+alibi-core = { path = "crates/alibi-core" }
+alibi-store = { path = "crates/alibi-store" }
+alibi-agents = { path = "crates/alibi-agents" }
+alibi-evidence = { path = "crates/alibi-evidence" }
+alibi-recorder = { path = "crates/alibi-recorder" }
+alibi-sim = { path = "crates/alibi-sim" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

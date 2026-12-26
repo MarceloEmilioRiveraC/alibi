@@ -1,0 +1,11 @@
+{"type":"thread.started","thread_id":"01a2b031-7933-74c1-9f14-32d90dc7b24f"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Model metadata for `tiny:latest` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"\"C:\\\\tools\\\\pwsh.exe\" -Command 'Get-Content a.js'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"\"C:\\\\tools\\\\pwsh.exe\" -Command 'Get-Content a.js'","aggregated_output":"export const a = 1;\r\n","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"\"C:\\\\tools\\\\pwsh.exe\" -Command \"Set-Content a.js 'export const a = 2;'\"","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"\"C:\\\\tools\\\\pwsh.exe\" -Command \"Set-Content a.js 'export const a = 2;'\"","aggregated_output":"","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_3","type":"command_execution","command":"\"C:\\\\tools\\\\pwsh.exe\" -Command 'node --test'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_3","type":"command_execution","command":"\"C:\\\\tools\\\\pwsh.exe\" -Command 'node --test'","aggregated_output":"✔ a (1.1648ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 130.2636\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"agent_message","text":"Changed a to 2."}}
+{"type":"turn.completed","usage":{"input_tokens":400,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":40,"reasoning_output_tokens":0}}

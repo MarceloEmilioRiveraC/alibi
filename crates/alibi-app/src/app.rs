@@ -1,0 +1,597 @@
+//! The window's state and what each command does to it.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use alibi_core::*;
+use alibi_recorder::{Diff, Recorder};
+use alibi_sim::Simulator;
+use gpui_kit::component::input::TextareaState;
+use gpui_kit::*;
+
+use crate::Options;
+use crate::agents::Filter;
+use crate::crew::Crew;
+use crate::live::{Found, Live, Missing, Start};
+use crate::motion::{Places, arrive, stamp, tap};
+use crate::overlay::Overlay;
+use crate::player::Player;
+use crate::settings::Settings;
+use crate::theme::{BODY, palette};
+use crate::timeline::Timeline;
+use crate::trail::Trail;
+
+actions!(
+    alibi,
+    [
+        NextTask,
+        PreviousTask,
+        NextClaim,
+        PreviousClaim,
+        Accept,
+        SendBack,
+        CheckAgain,
+        GoBack,
+        GoForward,
+        ShowWork,
+        ShowReview,
+        ShowAgents,
+        ShowTimeline,
+        NextTheme,
+        Find,
+        NewSession,
+        OpenSettings,
+        Cancel,
+        FoundNext,
+        FoundPrevious
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("j", NextTask, Some("Browse")),
+        KeyBinding::new("k", PreviousTask, Some("Browse")),
+        KeyBinding::new("down", NextClaim, Some("Browse")),
+        KeyBinding::new("up", PreviousClaim, Some("Browse")),
+        KeyBinding::new("a", Accept, Some("Browse")),
+        KeyBinding::new("s", SendBack, Some("Browse")),
+        KeyBinding::new("r", CheckAgain, Some("Browse")),
+        KeyBinding::new("ctrl-k", Find, Some("Browse")),
+        // Inside a terminal Ctrl+K belongs to the program, so there it takes Shift too.
+        KeyBinding::new("ctrl-shift-k", Find, Some("Alibi")),
+        KeyBinding::new("ctrl-n", NewSession, Some("Browse")),
+        KeyBinding::new("ctrl-shift-n", NewSession, Some("Alibi")),
+        KeyBinding::new("ctrl-,", OpenSettings, Some("Alibi")),
+        KeyBinding::new("escape", Cancel, Some("Browse")),
+        KeyBinding::new("escape", Cancel, Some("Open")),
+        KeyBinding::new("down", FoundNext, Some("Finding > Input")),
+        KeyBinding::new("up", FoundPrevious, Some("Finding > Input")),
+        KeyBinding::new("alt-left", GoBack, Some("Alibi")),
+        KeyBinding::new("alt-right", GoForward, Some("Alibi")),
+        KeyBinding::new("ctrl-1", ShowWork, Some("Alibi")),
+        KeyBinding::new("ctrl-2", ShowReview, Some("Alibi")),
+        KeyBinding::new("ctrl-3", ShowAgents, Some("Alibi")),
+        KeyBinding::new("ctrl-4", ShowTimeline, Some("Alibi")),
+        KeyBinding::new("ctrl-shift-t", NextTheme, Some("Alibi")),
+    ]);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum View {
+    Work,
+    Review,
+    Agents,
+    Timeline,
+}
+
+impl View {
+    pub const ALL: [View; 4] = [View::Work, View::Review, View::Agents, View::Timeline];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            View::Work => "Work",
+            View::Review => "Review",
+            View::Agents => "Agents",
+            View::Timeline => "Timeline",
+        }
+    }
+
+    pub fn named(name: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|v| v.label().eq_ignore_ascii_case(name))
+            .unwrap_or(View::Work)
+    }
+}
+
+pub struct Alibi {
+    pub world: World,
+    pub view: View,
+    /// The session whose work is open. `None` shows all of them.
+    pub work: Option<Id>,
+    pub trail: Trail,
+    pub task: Option<Id>,
+    /// Position in the list of claims of the open task.
+    pub claim: usize,
+    pub focus: FocusHandle,
+    pub now: Millis,
+    /// Which of the times it was checked is on show, the newest being 0.
+    pub run: usize,
+    pub settings: Settings,
+    pub data: PathBuf,
+    pub recorder: Option<Recorder>,
+    /// The saved history has arrived.
+    pub ready: bool,
+    pub live: HashMap<Id, Live>,
+    /// Added to every launch, from Alibi's own command line.
+    pub extra: Vec<String>,
+    /// The session whose terminal is open.
+    pub terminal: Option<Id>,
+    /// The view and terminal that last took the keyboard.
+    pub keys_for: (View, Option<Id>),
+    opening: Option<Start>,
+    pub missing: Arc<Mutex<Missing>>,
+    pub ports: (mpsc::Sender<Vec<Found>>, mpsc::Receiver<Vec<Found>>),
+    pub blobs: HashMap<String, Arc<[u8]>>,
+    pub pictures: HashMap<String, Arc<Image>>,
+    pub lines: HashMap<String, Rc<[crate::proof::Line]>>,
+    pub diffs: HashMap<Id, Rc<Diff>>,
+    /// Outputs and changes already asked for.
+    pub asked: HashSet<String>,
+    pub rerunning: HashSet<Id>,
+    /// The recording on show.
+    pub player: Option<Player>,
+    pub overlay: Option<Overlay>,
+    pub note: Option<Entity<TextareaState>>,
+    /// The note answers the agent's question, and does not send its work back.
+    pub note_answers: bool,
+    pub crew: Crew,
+    pub places: Places,
+    /// The task that was just accepted, and the colour of its verdict.
+    pub stamped: Option<Id>,
+    /// Where it was in the list and how tall, so the rows below can close the gap.
+    pub gap: Option<(usize, Pixels)>,
+    /// Something the user is writing to a worker.
+    pub letter: Option<(Id, Entity<TextareaState>)>,
+    pub problem: Option<String>,
+    demo: Option<Simulator>,
+    pub agent: Option<Id>,
+    pub filter: Filter,
+    /// Agents in the order they are drawn, with their depth.
+    pub rows: Vec<(Id, usize)>,
+    pub agents_scroll: UniformListScrollHandle,
+    pub timeline: Timeline,
+    /// Minutes to add to UTC for the user's clock.
+    pub zone_min: i64,
+}
+
+impl Alibi {
+    pub fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut world = World::default();
+        let sim = (options.demo > 0).then(|| {
+            let mut sim = Simulator::new(7);
+            sim.history(options.demo, now())
+                .into_iter()
+                .for_each(|c| world.apply(c));
+            sim
+        });
+        let settings = options.settings.clone();
+        let recorder = sim.is_none().then(|| {
+            let oldest = now() - Millis::from(settings.keep_days) * 86_400_000;
+            Recorder::start(options.data.clone(), oldest)
+        });
+        let task = world.review_queue().get(options.task).map(|(t, _)| t.id);
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let mut turn = 0u32;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                turn += 1;
+                let alive = this.update_in(cx, |this, window, cx| {
+                    let news = this.listen(window);
+                    if let Some(start) = this.opening.take_if(|_| this.ready) {
+                        this.start_session(start, window, cx);
+                    }
+                    if turn.is_multiple_of(1200) {
+                        this.look_at_all();
+                    }
+                    if turn.is_multiple_of(60) {
+                        this.look_for_servers();
+                        this.look_at_open_task();
+                    }
+                    if !turn.is_multiple_of(5) {
+                        if news {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    let before = std::mem::replace(&mut this.now, now());
+                    this.timeline.advance(this.now - before, this.now);
+                    let changes = this
+                        .demo
+                        .as_mut()
+                        .map(|s| s.tick(now()))
+                        .unwrap_or_default();
+                    let moved = news || !changes.is_empty();
+                    this.apply(changes);
+                    // With nothing new, one frame a second keeps "12 s ago" honest.
+                    if moved || this.timeline.playing || turn.is_multiple_of(20) {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let mut this = Self {
+            run: 0,
+            settings,
+            data: options.data.clone(),
+            recorder,
+            ready: false,
+            live: HashMap::new(),
+            extra: options.extra.clone(),
+            terminal: None,
+            keys_for: (options.view, None),
+            opening: None,
+            missing: Arc::default(),
+            ports: mpsc::channel(),
+            blobs: HashMap::new(),
+            pictures: HashMap::new(),
+            lines: HashMap::new(),
+            diffs: HashMap::new(),
+            asked: HashSet::new(),
+            rerunning: HashSet::new(),
+            player: None,
+            overlay: None,
+            note: None,
+            note_answers: false,
+            crew: Crew::default(),
+            places: Places::default(),
+            stamped: None,
+            gap: None,
+            letter: None,
+            problem: None,
+            work: options
+                .work
+                .checked_sub(1)
+                .and_then(|n| world.children(None).nth(n))
+                .map(|a| a.id),
+            trail: Trail::default(),
+            world,
+            view: options.view,
+            task,
+            claim: options.claim,
+            focus,
+            now: now(),
+            demo: sim,
+            agent: None,
+            filter: Filter::All,
+            rows: Vec::new(),
+            agents_scroll: UniformListScrollHandle::new(),
+            timeline: Timeline::default(),
+            zone_min: zone_minutes(),
+        };
+        if let Some(folder) = options.open.clone() {
+            let start = Start {
+                folder,
+                name: String::new(),
+                model: options.model.clone(),
+                prompt: options.prompt.clone(),
+                again: None,
+            };
+            // Once the history is here, so that the folder keeps its project.
+            this.opening = Some(start);
+        }
+        match options.sheet.as_str() {
+            "find" => this.find_or_run(window, cx),
+            "settings" => this.open_settings(cx),
+            "how" => this.open_how(cx),
+            "back" => this.write_back(window, cx),
+            "new" => this.new_session(window, cx),
+            _ => {}
+        }
+        this
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.demo.is_some()
+    }
+
+    /// The user may edit files too, so the open task is checked against the folder now and then.
+    fn look_at_open_task(&self) {
+        let agent = self
+            .task
+            .and_then(|t| self.world.tasks.get(&t))
+            .and_then(|t| self.world.agents.get(&t.agent_id));
+        if let (Some(recorder), Some(agent)) = (&self.recorder, agent) {
+            recorder.look(&agent.cwd);
+        }
+    }
+
+    pub fn pick_claim(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.claim = index;
+        self.run = 0;
+        cx.notify();
+    }
+
+    /// Paths as seen from their project, which is how people name them.
+    pub fn short_path(&self, text: &str) -> String {
+        let mut text = text.to_string();
+        // A worker's own copy of the project.
+        let copies = format!("{}\\", self.data.join("worktrees").display());
+        for base in [copies.replace('\\', "/"), copies] {
+            while let Some(at) = text.find(&base) {
+                let rest = &text[at + base.len()..];
+                let name = rest.find(['/', '\\']).map_or(rest.len(), |end| end + 1);
+                text.replace_range(at..at + base.len() + name, "");
+            }
+        }
+        for project in self.world.projects.values() {
+            let slashes = project.path.replace('\\', "/");
+            for base in [format!("{}\\", project.path), format!("{slashes}/")] {
+                text = text.replace(&base, "");
+            }
+        }
+        text
+    }
+
+    pub fn apply(&mut self, changes: Vec<Change>) {
+        for change in changes {
+            if let Change::Task(t) = &change {
+                // Its files may have changed again.
+                let key = format!("diff {}", t.id);
+                self.asked.remove(&key);
+                self.lines.remove(&key);
+            }
+            self.world.apply(change);
+        }
+    }
+
+    pub fn open_task(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.task = Some(id);
+        // Seeing it work says more than anything else, so that comes first.
+        let filmed = |c: &Claim| {
+            let shown = self.world.evidence(c.id).iter();
+            shown.clone().any(|e| e.kind == EvidenceKind::Recording)
+        };
+        let claims = self.world.claims(id);
+        self.claim = claims.iter().position(filmed).unwrap_or(0);
+        self.run = 0;
+        self.note = None;
+        self.view = View::Review;
+        cx.notify();
+    }
+
+    fn step_task(&mut self, by: isize, cx: &mut Context<Self>) {
+        let queue: Vec<Id> = self
+            .world
+            .review_queue()
+            .iter()
+            .map(|(t, _)| t.id)
+            .collect();
+        if queue.is_empty() {
+            return;
+        }
+        let at = queue.iter().position(|id| Some(*id) == self.task);
+        let next = at.map_or(0, |i| {
+            (i as isize + by).clamp(0, queue.len() as isize - 1) as usize
+        });
+        self.open_task(queue[next], cx);
+    }
+
+    fn step_claim(&mut self, by: isize, cx: &mut Context<Self>) {
+        let task = self.task.and_then(|t| self.world.tasks.get(&t));
+        let total = task.map_or(0, |t| {
+            self.world.claims(t.id).len() + usize::from(self.world.edited(t))
+        });
+        self.run = 0;
+        self.claim = (self.claim as isize + by).clamp(0, total.saturating_sub(1) as isize) as usize;
+        cx.notify();
+    }
+
+    /// Accepts the open task, and says so with a stamp.
+    pub fn stamp(&mut self, cx: &mut Context<Self>) {
+        self.stamped = self.task;
+        let queue = self.world.review_queue();
+        let at = queue.iter().position(|(t, _)| Some(t.id) == self.task);
+        self.gap = at.and_then(|at| Some((at, self.places.height("queue", at)?)));
+        self.accept(cx);
+    }
+
+    /// Marks the open task as reviewed and moves to the next one.
+    pub fn accept(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.task else { return };
+        let queue: Vec<Id> = self
+            .world
+            .review_queue()
+            .iter()
+            .map(|(t, _)| t.id)
+            .collect();
+        let at = queue.iter().position(|q| *q == id).unwrap_or(0);
+        self.mark_reviewed(id);
+        self.task = queue
+            .get(at + 1)
+            .or_else(|| at.checked_sub(1).and_then(|i| queue.get(i)))
+            .copied();
+        self.claim = 0;
+        cx.notify();
+    }
+
+    pub fn mark_reviewed(&mut self, id: Id) {
+        if let Some(mut task) = self.world.tasks.get(&id).cloned() {
+            task.reviewed_at = Some(now());
+            self.record(vec![Change::Task(task)]);
+        }
+    }
+
+    pub fn show(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        cx.notify();
+    }
+
+    pub fn next_theme(&mut self, cx: &mut Context<Self>) {
+        let names: Vec<_> = crate::theme::names().collect();
+        let at = names
+            .iter()
+            .position(|n| *n == palette(cx).name)
+            .unwrap_or(0);
+        self.set_theme(names[(at + 1) % names.len()], cx);
+    }
+}
+
+impl Render for Alibi {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        self.follow();
+        let shown = (
+            self.view,
+            self.terminal.filter(|_| self.view == View::Agents),
+        );
+        let writing = self.note.is_some() || self.letter.is_some();
+        if shown != self.keys_for && self.overlay.is_none() && !writing {
+            self.take_keys(window, cx);
+        }
+        let context = match (&self.overlay, writing) {
+            (Some(Overlay::Find { .. }), _) => "Alibi Open Finding",
+            (Some(_), _) | (_, true) => "Alibi Open",
+            _ if self.focus.is_focused(window) => "Alibi Browse",
+            _ => "Alibi",
+        };
+        let body = match self.view {
+            View::Work => self.work_view(cx).into_any_element(),
+            View::Review => self.review(window, cx).into_any_element(),
+            View::Agents => self.agents_view(window, cx).into_any_element(),
+            View::Timeline => self.timeline_view(window, cx).into_any_element(),
+        };
+        let page = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(body);
+        // A deeper page comes from the right, a tab from below.
+        let (place, from) = match self.work.filter(|_| self.view == View::Work) {
+            Some(id) => (ElementId::from(("page", id as u64)), point(px(22.), px(0.))),
+            None => (self.view.label().into(), point(px(0.), px(14.))),
+        };
+        let body = arrive(page, place, 0, from);
+        let stamped = self.stamped.map(|id| stamp(id as u64, p.good, p.ground));
+        div()
+            .relative()
+            .key_context(context)
+            .on_action(cx.listener(|this, _: &SendBack, window, cx| {
+                tap("back", cx);
+                this.write_back(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CheckAgain, _, cx| {
+                tap("again", cx);
+                this.check_again(cx);
+            }))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.find_or_run(window, cx)))
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
+                tap("new", cx);
+                this.new_session(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.close_overlay(window, cx)))
+            .on_action(cx.listener(|this, _: &FoundNext, _, cx| {
+                this.step_found(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FoundPrevious, _, cx| {
+                this.step_found(-1, cx);
+            }))
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &NextTask, _, cx| this.step_task(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTask, _, cx| this.step_task(-1, cx)))
+            .on_action(cx.listener(|this, _: &NextClaim, _, cx| this.step_claim(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousClaim, _, cx| this.step_claim(-1, cx)))
+            .on_action(cx.listener(|this, _: &Accept, _, cx| {
+                tap("accept", cx);
+                this.stamp(cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go(-1, cx)))
+            .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go(1, cx)))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| this.go(-1, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, _, cx| this.go(1, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowWork, _, cx| this.open_tab(View::Work, cx)))
+            .on_action(cx.listener(|this, _: &ShowReview, _, cx| this.show(View::Review, cx)))
+            .on_action(cx.listener(|this, _: &ShowAgents, _, cx| this.show(View::Agents, cx)))
+            .on_action(cx.listener(|this, _: &ShowTimeline, _, cx| this.show(View::Timeline, cx)))
+            .on_action(cx.listener(|this, _: &NextTheme, _, cx| this.next_theme(cx)))
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(p.side)
+            .text_color(p.text)
+            .font_family(BODY)
+            .text_size(px(13.))
+            .line_height(relative(1.45))
+            .child(self.title_bar(window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .rounded_tl(px(10.))
+                            .border_t_1()
+                            .border_l_1()
+                            .border_color(p.line)
+                            .bg(p.ground)
+                            .relative()
+                            .child(self.trail_bar(cx))
+                            .child(div().flex().flex_1().min_h_0().child(body))
+                            .children(stamped.map(|s| {
+                                // Over the work, not over its proof.
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .h_full()
+                                    .w(relative(if self.task.is_some() { 0.52 } else { 1. }))
+                                    .child(s)
+                            })),
+                    ),
+            )
+            .children(self.status_bar(cx))
+            .children(self.problem_bar(cx))
+            .children(self.overlay(cx))
+    }
+}
+
+fn zone_minutes() -> i64 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut zone = TIME_ZONE_INFORMATION::default();
+    // SAFETY: the call only fills the struct it is given.
+    let mode = unsafe { GetTimeZoneInformation(&mut zone) };
+    let summer = if mode == 2 {
+        zone.DaylightBias
+    } else {
+        zone.StandardBias
+    };
+    -((zone.Bias + summer) as i64)
+}

@@ -1,0 +1,891 @@
+//! Real sessions: starting them, following what they report and talking back to them.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use alibi_agents::launch::{ClaudeOptions, claude};
+use alibi_agents::{
+    Ask, Asked, Declared, McpServer, Receiver, Role, SAME_WORK, Session, Size as Cells,
+    Translation, Translator, servers, waits_for_subagents,
+};
+use alibi_core::{Task, *};
+use alibi_recorder::{Answer, Ran, Show, ShowStep, Watch, home, usual_claim};
+use gpui_kit::*;
+
+use crate::agents::Filter;
+use crate::app::{Alibi, View};
+use crate::terminal::Terminal;
+
+pub struct Live {
+    pub session: Rc<Session>,
+    pub terminal: Entity<Terminal>,
+    root: String,
+    receiver: Receiver,
+    /// Lets the agent say what it claims. Missing if it could not start: nothing else needs it.
+    claims: Option<McpServer>,
+    translator: Translator,
+    closed: bool,
+    /// Claims the agent repeated, by the id it was given, and the one that stands for them.
+    same: HashMap<Id, Id>,
+}
+
+/// What stands between each agent and finishing, by its own program's id. The hook thread
+/// reads it, so it is a copy.
+#[derive(Default)]
+pub struct Missing {
+    /// The task, what to say and how many times at most.
+    pub lacking: HashMap<String, (Id, String, u8)>,
+    returned: HashMap<Id, u8>,
+}
+
+/// After this many returns the work goes to the user as it is.
+const MOST_RETURNS: u8 = 2;
+
+/// Files that people see as a page.
+const SCREENS: [&str; 16] = [
+    "html", "htm", "css", "scss", "sass", "less", "jsx", "tsx", "vue", "svelte", "astro", "hbs",
+    "ejs", "erb", "cshtml", "razor",
+];
+
+fn gate(missing: &Arc<Mutex<Missing>>, watch: Option<Watch>, root: &str) -> alibi_agents::Gate {
+    let (missing, root) = (missing.clone(), root.to_string());
+    Arc::new(move |hook| {
+        let said = |key: &str| hook[key].as_str().unwrap_or_default();
+        if said("hook_event_name") == "PreToolUse" {
+            let command = hook["tool_input"]["command"].as_str().unwrap_or_default();
+            // Only a subagent can have a folder of its own.
+            let place = match said("agent_id") {
+                "" => root.clone(),
+                _ => home(&root, said("cwd")),
+            };
+            // The subagents of Claude Code share the tools of their lead, and what they say
+            // would pass for its own.
+            let tool = said("tool_name");
+            let elsewhere = tool == "mcp__alibi__show_work" && place != root;
+            if !said("agent_id").is_empty() && (tool == "mcp__alibi__finish_report" || elsewhere) {
+                return Some(
+                    "Only the lead reports to the user. End with your own answer: what works \
+                     now, what is missing, and the steps that show it on the page."
+                        .into(),
+                );
+            }
+            if let Some(watch) = &watch {
+                watch.before(said("tool_use_id"), &place, command);
+            }
+            return None;
+        }
+        // The main agent only pauses while its subagents work. A subagent lists itself.
+        let pauses = said("hook_event_name") == "Stop" && waits_for_subagents(hook);
+        if pauses || missing.lock().ok()?.lacking.is_empty() {
+            return None;
+        }
+        // The last check may still be on its way to becoming evidence.
+        std::thread::sleep(Duration::from_millis(1500));
+        let mut missing = missing.lock().ok()?;
+        let who = hook["agent_id"].as_str().or(hook["session_id"].as_str())?;
+        let (task, reason, most) = missing.lacking.get(who).cloned()?;
+        let times = missing.returned.entry(task).or_default();
+        *times += 1;
+        (*times <= most).then_some(reason)
+    })
+}
+
+pub struct Start {
+    pub folder: std::path::PathBuf,
+    pub name: String,
+    pub model: Option<String>,
+    pub prompt: Option<String>,
+    /// Continue this closed session instead of starting one.
+    pub again: Option<Id>,
+}
+
+impl Alibi {
+    pub fn start_session(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
+        match self.try_start(&start, cx) {
+            Ok(id) => {
+                self.settings.used(&start.folder);
+                self.settings.save(&self.data);
+                self.overlay = None;
+                self.filter = Filter::All;
+                self.open_session_of(id, window, cx);
+            }
+            Err(problem) => self.problem = Some(problem),
+        }
+        cx.notify();
+    }
+
+    fn try_start(&mut self, start: &Start, cx: &mut Context<Self>) -> Result<Id, String> {
+        let root = start.folder.display().to_string();
+        if !start.folder.is_dir() {
+            return Err(format!("{root} is not a folder"));
+        }
+        let old = start
+            .again
+            .and_then(|id| self.world.agents.get(&id))
+            .cloned();
+        let resume = old.as_ref().and_then(|a| a.external_id.clone());
+        let receiver = Receiver::start_with(gate(
+            &self.missing,
+            self.recorder.as_ref().map(|r| r.watch()),
+            &root,
+        ))?;
+        let private = self.data.join("sessions");
+        std::fs::create_dir_all(&private)
+            .map_err(|e| format!("could not write {}: {e}", private.display()))?;
+        let claims = McpServer::start(Role::Claude).ok();
+        let config = claims.as_ref().and_then(|server| {
+            let path = private.join(format!("claims-{}.json", new_id()));
+            std::fs::write(&path, server.config_json())
+                .ok()
+                .map(|()| path)
+        });
+        let plan = claude(ClaudeOptions {
+            resume,
+            model: start.model.clone(),
+            hook_url: receiver.url().into(),
+            settings_dir: private,
+            mcp_config: config,
+        });
+        plan.write_settings()?;
+        let mut args = plan.args.clone();
+        args.extend(self.extra.iter().cloned());
+        if let Some(prompt) = &start.prompt {
+            args.extend(["--".to_string(), prompt.clone()]);
+        }
+        let size = Cells {
+            cols: 110,
+            rows: 34,
+        };
+        let session = Rc::new(Session::start(&plan.program, &args, &start.folder, size)?);
+
+        let at = now();
+        let project = self.project_at(&start.folder);
+        let agent = match old {
+            Some(a) => Agent {
+                state: AgentState::Starting,
+                ended_at: None,
+                ..a
+            },
+            None => Agent {
+                id: new_id(),
+                project_id: project.id,
+                parent_id: None,
+                name: if start.name.trim().is_empty() {
+                    project.name.clone()
+                } else {
+                    start.name.trim().into()
+                },
+                kind: "claude".into(),
+                model: start.model.clone().unwrap_or_default(),
+                is_local: false,
+                cwd: root.clone(),
+                state: AgentState::Starting,
+                external_id: Some(plan.session_id.clone()),
+                started_at: at,
+                ended_at: None,
+            },
+        };
+        let id = agent.id;
+        self.record(vec![Change::Project(project), Change::Agent(agent.clone())]);
+        let text = self.settings.terminal_text;
+        let terminal = cx.new(|cx| Terminal::new(session.clone(), size, text, cx));
+        let live = Live {
+            session,
+            terminal,
+            root: root.clone(),
+            receiver,
+            claims,
+            translator: Translator::new(agent),
+            closed: false,
+            same: HashMap::new(),
+        };
+        self.live.insert(id, live);
+        if let Some(recorder) = &self.recorder {
+            recorder.look(&root);
+        }
+        Ok(id)
+    }
+
+    pub fn project_at(&self, folder: &Path) -> Project {
+        let path = folder.display().to_string();
+        let known = self.world.projects.values().find(|p| p.path == path);
+        known.cloned().unwrap_or_else(|| Project {
+            id: new_id(),
+            path,
+            name: folder_name(folder),
+            created_at: now(),
+        })
+    }
+
+    /// Shows the changes and keeps them.
+    pub fn record(&mut self, changes: Vec<Change>) {
+        self.apply(changes.clone());
+        if let Some(recorder) = &self.recorder {
+            recorder.record(changes);
+        }
+    }
+
+    /// Takes in everything that arrived since the last look. Returns whether there was any.
+    pub fn listen(&mut self, window: &Window) -> bool {
+        let mut heard = Vec::new();
+        let mut asked = Vec::new();
+        let mut ended = false;
+        for (id, live) in &mut self.live {
+            while let Ok(payload) = live.receiver.events().try_recv() {
+                heard.push((live.root.clone(), live.translator.translate(&payload)));
+            }
+            if let Some(claims) = &live.claims {
+                asked.extend(claims.asked().try_iter().map(|a| (*id, a)));
+                while let Ok(mut declared) = claims.calls().try_recv() {
+                    // The same claim said twice, or already made by Alibi, stays one.
+                    match &mut declared {
+                        Declared::Claim { claim_id, text } => {
+                            *text = usual_claim(text).to_string();
+                            let task = live.translator.task();
+                            let known = task.and_then(|task| {
+                                self.world.claims(task).iter().find(|c| c.text == *text)
+                            });
+                            if let Some(known) = known {
+                                live.same.insert(*claim_id, known.id);
+                                continue;
+                            }
+                        }
+                        Declared::Evidence { claim_id, .. } => {
+                            *claim_id = *live.same.get(claim_id).unwrap_or(claim_id);
+                        }
+                        Declared::Report(_) | Declared::Plan(..) => {}
+                    }
+                    let changes = live.translator.declared(declared);
+                    heard.push((
+                        live.root.clone(),
+                        Translation {
+                            changes,
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
+            if let Some(code) = live.session.exit_code().filter(|_| !live.closed) {
+                live.closed = true;
+                ended = true;
+                // Its workers are Alibi's, so they finish what they are doing.
+                let children = self.world.children(Some(*id)).map(|a| a.id);
+                let family =
+                    std::iter::once(*id).chain(children.filter(|c| !self.crew.is_busy(*c)));
+                let at = now();
+                let state = if code == 0 {
+                    AgentState::Closed
+                } else {
+                    AgentState::Failed
+                };
+                let close = |agent_id| Change::AgentState {
+                    agent_id,
+                    state,
+                    at,
+                };
+                let changes = family.map(close).collect();
+                heard.push((
+                    live.root.clone(),
+                    Translation {
+                        changes,
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+        for (lead, asked) in asked {
+            match asked.ask {
+                Ask::Show { .. } => {
+                    let task = self.live.get(&lead).and_then(|l| l.translator.task());
+                    self.film(lead, task, asked);
+                }
+                _ => self.crew_asked(lead, asked),
+            }
+        }
+        heard.extend(self.crew_moves());
+        let mut any = !heard.is_empty();
+        let mut call = false;
+        for (root, news) in heard {
+            call |= news.changes.iter().any(|c| match c {
+                Change::AgentState { state, .. } => *state == AgentState::NeedsYou,
+                Change::Task(t) => t.finished_at.is_some(),
+                _ => false,
+            });
+            let ended: Vec<Task> = (news.changes.iter())
+                .filter_map(|c| match c {
+                    Change::Task(t) if t.finished_at.is_some() => Some(t.clone()),
+                    _ => None,
+                })
+                .collect();
+            self.record(news.changes);
+            ended.iter().for_each(|t| self.look_at_page(t));
+            let Some(recorder) = &self.recorder else {
+                continue;
+            };
+            // A subagent may work in a git worktree of its own.
+            let place = |agent: Id| {
+                let own = self.world.agents.get(&agent).map(|a| a.cwd.clone());
+                own.unwrap_or_else(|| root.clone())
+            };
+            for edit in news.edited {
+                let place = place(edit.agent_id);
+                recorder.edited(
+                    edit.agent_id,
+                    edit.event_id,
+                    &place,
+                    &edit.path,
+                    edit.before,
+                );
+            }
+            for run in news.observed {
+                recorder.ran(Ran {
+                    task_id: run.task_id,
+                    root: place(run.agent_id),
+                    cwd: run.cwd,
+                    command: run.command,
+                    output: run.output,
+                    exit_code: run.exit_code,
+                    call: run.call,
+                });
+            }
+        }
+        if ended {
+            self.tie_loose_ends();
+        }
+        while let Some(Ok(answer)) = self.recorder.as_ref().map(|r| r.answers().try_recv()) {
+            any = true;
+            self.hear(answer);
+        }
+        while let Ok(found) = self.ports.1.try_recv() {
+            any = true;
+            self.servers_found(found);
+        }
+        if call && self.settings.call_me && !window.is_window_active() {
+            flash(window);
+        }
+        if any {
+            self.update_missing();
+        }
+        any
+    }
+
+    fn hear(&mut self, answer: Answer) {
+        match answer {
+            Answer::Loaded(changes) => {
+                self.apply(changes);
+                self.ready = true;
+                self.tie_loose_ends();
+                self.look_at_all();
+            }
+            Answer::Changes(changes) => {
+                self.apply(changes);
+                if self.task.is_none() {
+                    self.task = self.world.review_queue().first().map(|(t, _)| t.id);
+                }
+            }
+            Answer::Blob(key, bytes) => {
+                self.keep_blob(key, bytes);
+            }
+            Answer::Diff(task, diff) => {
+                self.diffs.insert(task, diff.into());
+            }
+            Answer::RerunDone(task) => {
+                self.rerunning.remove(&task);
+            }
+            Answer::Wiped => {
+                self.world = World::default();
+                self.task = None;
+                self.agent = None;
+            }
+            Answer::Problem(text) => {
+                // Without a history Alibi still works, it only forgets.
+                self.ready = true;
+                self.problem = Some(text);
+            }
+        }
+    }
+
+    /// Looks for the servers the sessions opened, away from the window's thread.
+    pub fn look_for_servers(&self) {
+        if self.is_demo() {
+            return;
+        }
+        let families: Vec<(Id, Vec<u32>)> = self
+            .live
+            .iter()
+            .filter(|(_, l)| !l.closed)
+            .map(|(id, l)| (*id, l.session.process_ids()))
+            .chain(self.crew.processes())
+            .collect();
+        if families.is_empty() && self.world.servers.values().all(|s| s.stopped_at.is_some()) {
+            return;
+        }
+        let out = self.ports.0.clone();
+        std::thread::spawn(move || {
+            let mut found = Vec::new();
+            for (agent, pids) in families {
+                for l in servers::scan(&pids) {
+                    let reply = servers::probe(l.port);
+                    let command = l.command_line.as_deref().unwrap_or(&l.process_name);
+                    found.push((agent, l.port, server_name(command, &l.process_name), reply));
+                }
+            }
+            let _ = out.send(found);
+        });
+    }
+
+    fn servers_found(&mut self, found: Vec<Found>) {
+        let mut changes = Vec::new();
+        for (agent, port, name, reply) in &found {
+            let Some(project_id) = self.world.agents.get(agent).map(|a| a.project_id) else {
+                continue;
+            };
+            changes.push(Change::Server(Server {
+                port: *port,
+                project_id,
+                agent_id: Some(*agent),
+                name: name.clone(),
+                healthy: reply.is_some(),
+                latency_ms: reply.map(|r| r.latency_ms),
+                page: reply.is_some_and(|r| r.page),
+                stopped_at: None,
+            }));
+        }
+        for s in self
+            .world
+            .servers
+            .values()
+            .filter(|s| s.stopped_at.is_none())
+        {
+            if !found.iter().any(|f| f.1 == s.port) {
+                changes.push(Change::Server(Server {
+                    healthy: false,
+                    latency_ms: None,
+                    stopped_at: Some(now()),
+                    ..s.clone()
+                }));
+            }
+        }
+        // Live state only: after a restart the ports may belong to anyone.
+        self.apply(changes);
+    }
+
+    /// Work whose session is gone will not finish by itself, but it can be reviewed.
+    fn tie_loose_ends(&mut self) {
+        let open = self
+            .world
+            .tasks
+            .values()
+            .filter(|t| t.finished_at.is_none());
+        let changes = open
+            .filter(|t| match self.is_worker(t.agent_id) {
+                true => !self.crew.is_busy(t.agent_id),
+                false => self.session_of(t.agent_id).is_none(),
+            })
+            .map(|t| {
+                let ended = self.world.agents.get(&t.agent_id).and_then(|a| a.ended_at);
+                Change::Task(Task {
+                    finished_at: Some(ended.unwrap_or_else(now)),
+                    ..t.clone()
+                })
+            })
+            .collect();
+        self.record(changes);
+    }
+
+    /// Checks every folder with work to review, for changes made outside the agents.
+    pub fn look_at_all(&self) {
+        let Some(recorder) = &self.recorder else {
+            return;
+        };
+        let queue = self.world.review_queue();
+        let agents = queue
+            .iter()
+            .filter_map(|(t, _)| self.world.agents.get(&t.agent_id));
+        let folders: HashSet<&str> = agents.map(|a| a.cwd.as_str()).collect();
+        folders.into_iter().for_each(|f| recorder.look(f));
+    }
+
+    fn update_missing(&mut self) {
+        let Ok(mut missing) = self.missing.lock() else {
+            return;
+        };
+        missing.lacking.clear();
+        for task in self
+            .world
+            .tasks
+            .values()
+            .filter(|t| t.finished_at.is_none())
+        {
+            let Some(agent) = self.world.agents.get(&task.agent_id) else {
+                continue;
+            };
+            // Workers have their own way back.
+            let ours = self.is_worker(agent.id);
+            if let Some(who) = agent.external_id.clone().filter(|_| !ours)
+                && let Some((why, most)) = self.owes(task)
+            {
+                missing.lacking.insert(who, (task.id, why, most));
+            }
+        }
+    }
+
+    /// What this work lacks before it can end, and how many times to ask for it.
+    pub fn owes(&self, task: &Task) -> Option<(String, u8)> {
+        if !self.world.edited(task) {
+            return None;
+        }
+        if self.settings.require_proof && self.world.verdict(task) != Verdict::Proven {
+            return Some((returned(&self.world, task), MOST_RETURNS));
+        }
+        let agent = self.world.agents.get(&task.agent_id)?;
+        // A subagent of Claude Code reports to its own lead.
+        let reports = agent.parent_id.is_none() || self.is_worker(agent.id);
+        let told = self.world.report(task.id).is_some_and(|r| !r.by_alibi);
+        if !self.settings.ask_report || told || !reports {
+            return None;
+        }
+        let film = match self.changed_a_screen(task) && !self.filmed(task) {
+            true => {
+                "A page changed: with its server running, call show_work with the steps that \
+                 show it works. Then call"
+            }
+            false => "Call",
+        };
+        let ask = format!(
+            "The user wants to see the result, not the process. {film} finish_report with a few \
+             short points. If the tools of Alibi are not there, answer with what works now and \
+             what is missing, as a short list."
+        );
+        Some((ask, 1))
+    }
+
+    fn changed_a_screen(&self, task: &Task) -> bool {
+        let serves = self.home_page(task.agent_id).is_some();
+        self.world.task_events(task).iter().any(|e| {
+            let kind = e.path.as_deref().and_then(|p| p.rsplit('.').next());
+            // While the project shows a page, any code may be what draws it.
+            e.kind == EventKind::Edit
+                && kind.is_some_and(|k| {
+                    SCREENS.contains(&k) || serves && !matches!(k, "md" | "txt" | "lock")
+                })
+        })
+    }
+
+    /// Whether there is a recording of how it is now.
+    fn filmed(&self, task: &Task) -> bool {
+        let mut events = self.world.task_events(task).iter().rev();
+        let changed = events
+            .find(|e| e.kind == EventKind::Edit)
+            .map_or(0, |e| e.at);
+        let claims = self.world.claims(task.id).iter();
+        claims
+            .flat_map(|c| self.world.evidence(c.id))
+            .any(|e| e.kind == EvidenceKind::Recording && e.created_at >= changed)
+    }
+
+    /// The page of the project that this agent's own session serves now.
+    fn home_page(&self, agent: Id) -> Option<String> {
+        let place = |id: Id| self.world.agents.get(&id).map(|a| a.cwd.as_str());
+        let own = |s: &&Server| {
+            s.page
+                && s.healthy
+                && s.stopped_at.is_none()
+                && s.agent_id.is_some_and(|by| place(by) == place(agent))
+        };
+        let server = self.world.servers.values().find(own)?;
+        Some(format!("http://localhost:{}", server.port))
+    }
+
+    /// An agent wants its work seen: Alibi uses the page and films it.
+    pub fn film(&mut self, agent: Id, task: Option<Id>, asked: Asked) {
+        let Ask::Show { claim, steps } = &asked.ask else {
+            return;
+        };
+        let (claim, steps) = (claim.clone(), steps.clone());
+        let root = self.world.agents.get(&agent).map(|a| a.cwd.clone());
+        let (Some(task_id), Some(root), Some(recorder)) = (task, root, &self.recorder) else {
+            return asked.answer(Err("There is no task to show yet".into()));
+        };
+        recorder.show(Show {
+            task_id,
+            root,
+            claim,
+            proves: true,
+            steps,
+            home: self.home_page(agent),
+            on_shown: Box::new(move |went| {
+                asked.answer(went.map(|steps| {
+                    format!(
+                        "{steps}\nThe user will see this recording. If a step failed, fix it \
+                         and call show_work again with the same claim."
+                    )
+                }))
+            }),
+        });
+    }
+
+    /// When an agent changed a page and showed nothing, Alibi at least opens it.
+    fn look_at_page(&self, task: &Task) {
+        let Some(home) = self.home_page(task.agent_id).filter(|_| {
+            self.settings.ask_report && self.changed_a_screen(task) && !self.filmed(task)
+        }) else {
+            return;
+        };
+        let root = self.world.agents.get(&task.agent_id).map(|a| a.cwd.clone());
+        if let (Some(recorder), Some(root)) = (&self.recorder, root) {
+            recorder.show(Show {
+                task_id: task.id,
+                root,
+                claim: "How the page looks".into(),
+                proves: false,
+                steps: vec![ShowStep::Open(home)],
+                home: None,
+                on_shown: Box::new(|_| {}),
+            });
+        }
+    }
+
+    /// The live session where this agent can be answered: its own or the one above it.
+    pub fn session_of(&self, agent: Id) -> Option<Id> {
+        let mut at = Some(agent);
+        while let Some(id) = at {
+            if self.live.get(&id).is_some_and(|l| !l.closed) {
+                return Some(id);
+            }
+            at = self.world.agents.get(&id)?.parent_id;
+        }
+        None
+    }
+
+    /// The session an agent belongs to, open or not.
+    pub fn lead_of(&self, mut agent: Id) -> Id {
+        while let Some(boss) = self.world.agents.get(&agent).and_then(|a| a.parent_id) {
+            agent = boss;
+        }
+        agent
+    }
+
+    /// Whether the session is open now, one of its workers is still busy, or this is the demo.
+    pub fn is_open(&self, agent: Id) -> bool {
+        let mut workers = self.world.children(Some(agent));
+        self.is_demo()
+            || self.live.contains_key(&agent)
+            || self.crew.leads(agent)
+            || workers.any(|w| self.crew.is_busy(w.id))
+    }
+
+    pub fn open_session_of(&mut self, agent: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent = Some(agent);
+        self.view = View::Agents;
+        self.terminal = self.session_of(agent).filter(|_| !self.is_worker(agent));
+        self.take_keys(window, cx);
+        cx.notify();
+    }
+
+    /// Sends the keyboard to what is on screen: the open terminal, or Alibi's own shortcuts.
+    pub fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let terminal = self.terminal.filter(|_| self.view == View::Agents);
+        self.keys_for = (self.view, terminal);
+        let focus = match terminal.and_then(|id| self.live.get(&id)) {
+            Some(live) => live.terminal.read(cx).focus.clone(),
+            None => self.focus.clone(),
+        };
+        focus.focus(window, cx);
+    }
+
+    /// Types a message to the agent, as the user would.
+    pub fn tell(&mut self, agent: Id, text: String, cx: &mut Context<Self>) -> bool {
+        if self.is_worker(agent) {
+            self.problem = self.tell_worker(agent, text).err();
+            return self.problem.is_none();
+        }
+        let Some(live) = self.session_of(agent).and_then(|id| self.live.get(&id)) else {
+            return false;
+        };
+        // It would take Enter as the answer to what it is asking.
+        let session_id = self.session_of(agent);
+        let asks = self.world.needs_you();
+        if asks.iter().any(|a| self.session_of(a.id) == session_id) {
+            self.problem =
+                Some("It is asking you something in its terminal. Answer that first.".into());
+            return false;
+        }
+        let session = live.session.clone();
+        session.paste(&text);
+        cx.spawn(async move |_, cx| {
+            // The program needs a moment to take the pasted text before Enter.
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            session.write(b"\r");
+        })
+        .detach();
+        true
+    }
+
+    /// Answers what the agent asked when it finished `task`, and lets it go on with that work.
+    pub fn reply(&mut self, id: Id, answer: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(mut report), Some(task)) = (
+            self.world.report(id).cloned(),
+            self.world.tasks.get(&id).cloned(),
+        ) else {
+            return;
+        };
+        let Some(choice) = &mut report.question else {
+            return;
+        };
+        let agent = task.agent_id;
+        let text = format!("{SAME_WORK}You asked: {}\nMy answer: {answer}", choice.text);
+        choice.answer = Some(answer);
+        self.problem = None;
+        if !self.is_demo() {
+            let mut told = self.tell(agent, text.clone(), cx);
+            if !told && self.problem.is_none() {
+                self.resume(self.lead_of(agent), Some(text), window, cx);
+                told = self.problem.is_none();
+            }
+            if told && self.is_worker(agent) {
+                self.worker_goes_on(agent, task);
+            } else if told && let Some(live) = self.live.get_mut(&agent) {
+                live.translator.go_on(task);
+            }
+        }
+        if self.problem.is_none() {
+            self.record(vec![Change::Report(report)]);
+        }
+        cx.notify();
+    }
+
+    /// Runs again every check behind the open task.
+    pub fn check_again(&mut self, cx: &mut Context<Self>) {
+        let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)).cloned() else {
+            return;
+        };
+        let mut checks: Vec<(Id, String)> = Vec::new();
+        for claim in self.world.claims(task.id) {
+            for e in self.world.evidence(claim.id).iter().rev() {
+                let ours = e.level != Level::Claimed
+                    && matches!(e.kind, EvidenceKind::Command | EvidenceKind::Note);
+                if ours
+                    && !checks
+                        .iter()
+                        .any(|(c, s)| *c == claim.id && *s == e.subject)
+                {
+                    checks.push((claim.id, e.subject.clone()));
+                }
+            }
+        }
+        if checks.is_empty() {
+            self.problem = Some(
+                "There is no check to run again. Send it back to ask the agent for one.".into(),
+            );
+        } else if self.is_demo() {
+            self.problem = Some("The demo has no real project, so nothing was run.".into());
+        } else if let (Some(recorder), Some(agent)) =
+            (&self.recorder, self.world.agents.get(&task.agent_id))
+        {
+            recorder.rerun(task.id, &agent.cwd, checks);
+            self.rerunning.insert(task.id);
+        }
+        cx.notify();
+    }
+}
+
+pub type Found = (Id, u16, String, Option<servers::Reply>);
+
+/// What an agent is told when its work comes back, by Alibi or by the user.
+pub fn returned(world: &World, task: &Task) -> String {
+    let mut lines = Vec::new();
+    for claim in world.claims(task.id) {
+        if world.is_look(claim.id) {
+            continue;
+        }
+        let newest = world
+            .evidence(claim.id)
+            .iter()
+            .max_by_key(|e| (e.created_at, e.id));
+        match world.claim_verdict(task, claim.id) {
+            Verdict::Proven => {}
+            Verdict::Failed => {
+                let what = newest.map_or("", |e| e.summary.as_str());
+                lines.push(format!("- \"{}\": the check failed ({what}).", claim.text));
+            }
+            Verdict::Outdated => lines.push(format!(
+                "- \"{}\": files changed after it was checked.",
+                claim.text
+            )),
+            Verdict::Unproven => lines.push(format!("- \"{}\": nothing shows it.", claim.text)),
+        }
+    }
+    if lines.is_empty() {
+        lines.push("- You changed files, but nothing was run to check them.".into());
+    }
+    format!(
+        "The work \"{}\" is not proven yet:\n{}\nFix what fails and run the checks again as plain commands, without pipes. If something cannot be checked, say so and explain why.",
+        task.title,
+        lines.join("\n")
+    )
+}
+
+pub fn folder_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+fn server_name(command: &str, process: &str) -> String {
+    let known = [
+        ("vite", "Vite"),
+        ("next", "Next.js"),
+        ("uvicorn", "Uvicorn"),
+        ("gunicorn", "Gunicorn"),
+        ("webpack", "Webpack"),
+        ("astro", "Astro"),
+        ("manage.py", "Django"),
+        ("flask", "Flask"),
+        ("http.server", "Python files"),
+        ("storybook", "Storybook"),
+        ("postgres", "Postgres"),
+    ];
+    let lower = command.to_lowercase();
+    known
+        .iter()
+        .find(|(word, _)| lower.contains(word))
+        .map_or_else(
+            || process.trim_end_matches(".exe").to_string(),
+            |(_, name)| name.to_string(),
+        )
+}
+
+pub fn window_handle(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
+fn flash(window: &Window) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx,
+    };
+    let Some(hwnd) = window_handle(window) else {
+        return;
+    };
+    let info = FLASHWINFO {
+        cbSize: size_of::<FLASHWINFO>() as u32,
+        hwnd,
+        dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+        uCount: 3,
+        dwTimeout: 0,
+    };
+    // SAFETY: the handle belongs to our own open window and the struct outlives the call.
+    unsafe {
+        let _ = FlashWindowEx(&info);
+    }
+}

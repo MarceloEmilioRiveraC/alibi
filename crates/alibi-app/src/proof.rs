@@ -1,0 +1,613 @@
+//! The proof itself: the output, the change or the picture, without opening anything.
+
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use alibi_core::{Task, *};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::Alibi;
+use crate::motion::arrive;
+use crate::theme::*;
+use crate::ui::*;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Plain,
+    Quiet,
+    Good,
+    Bad,
+    BadLine,
+    Added,
+    Removed,
+    File,
+    Gap,
+}
+
+pub struct Line {
+    text: SharedString,
+    tone: Tone,
+    number: Option<u32>,
+}
+
+impl Alibi {
+    /// Asks for what the open claim needs, once. The demo has it all at hand.
+    fn fetch(&mut self, task: &Task, picked: Option<&Evidence>) {
+        // The size of the change shows on the left, so it is always asked for.
+        if self.world.edited(task) && self.asked.insert(format!("diff {}", task.id)) {
+            if self.is_demo() {
+                let text = alibi_sim::diff(&task.title).to_string();
+                let of = |c: char| {
+                    text.lines()
+                        .filter(|l| l.starts_with(c) && !l.starts_with(&format!("{c}{c}{c}")))
+                        .count()
+                };
+                let diff = alibi_recorder::Diff {
+                    files: text.matches("diff --git").count(),
+                    added: of('+'),
+                    removed: of('-'),
+                    text,
+                };
+                self.diffs.insert(task.id, diff.into());
+            } else if let (Some(recorder), Some(a)) =
+                (&self.recorder, self.world.agents.get(&task.agent_id))
+            {
+                recorder.diff(a.id, task, &a.cwd);
+            }
+        }
+        if let Some(key) = picked.and_then(|e| e.blob.as_ref()) {
+            if !self.asked.insert(key.clone()) {
+                return;
+            }
+            if let Some(bytes) = alibi_sim::blob(key).filter(|_| self.is_demo()) {
+                self.keep_blob(key.clone(), bytes);
+            } else if let Some(recorder) = &self.recorder {
+                recorder.blob(key);
+            }
+        }
+    }
+
+    pub fn keep_blob(&mut self, key: String, bytes: Vec<u8>) {
+        let format = match &bytes[..] {
+            [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
+            [0xff, 0xd8, ..] => Some(ImageFormat::Jpeg),
+            _ => None,
+        };
+        if let Some(format) = format {
+            self.pictures.insert(
+                key.clone(),
+                Arc::new(Image::from_bytes(format, bytes.clone())),
+            );
+        }
+        self.blobs.insert(key, bytes.into());
+    }
+
+    fn lines(&mut self, key: &str, diff: bool) -> Option<Rc<[Line]>> {
+        if let Some(lines) = self.lines.get(key) {
+            return Some(lines.clone());
+        }
+        let bytes = self.blobs.get(key)?;
+        let text = without_escapes(&String::from_utf8_lossy(bytes));
+        let lines: Rc<[Line]> = if diff {
+            diff_lines(&text)
+        } else {
+            output_lines(&text)
+        }
+        .into();
+        self.lines.insert(key.into(), lines.clone());
+        Some(lines)
+    }
+
+    pub fn proof(
+        &mut self,
+        task: &Task,
+        claim: Option<&Claim>,
+        narrow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let mut evidence: Vec<Evidence> = claim
+            .map(|c| self.world.evidence(c.id).to_vec())
+            .unwrap_or_default();
+        evidence.sort_by_key(|e| std::cmp::Reverse((e.created_at, e.id)));
+        let shots = evidence
+            .iter()
+            .filter(|e| e.kind == EvidenceKind::Screenshot)
+            .count();
+        self.run = self.run.min(evidence.len().saturating_sub(1));
+        let picked = evidence.get(self.run).cloned();
+        self.fetch(task, picked.as_ref());
+        let content = match (&picked, claim) {
+            (Some(e), _) if e.kind == EvidenceKind::Screenshot => {
+                for e in &evidence {
+                    self.fetch(task, Some(e));
+                }
+                self.pictures(&evidence, shots, cx).into_any_element()
+            }
+            (Some(e), _) if e.kind == EvidenceKind::Recording => {
+                self.recording(e, window, cx).into_any_element()
+            }
+            (Some(e), _) if e.kind != EvidenceKind::Note || e.blob.is_some() => {
+                self.exhibit(e, cx).into_any_element()
+            }
+            (note, Some(_)) => self.no_proof(note.as_ref(), cx).into_any_element(),
+            (_, None) if self.world.edited(task) => self.changes(task, cx).into_any_element(),
+            _ => self.no_proof(None, cx).into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .bg(p.sheet)
+            .border_color(p.line)
+            .when(narrow, |d| d.w_full().h(relative(0.45)).border_t_1())
+            .when(!narrow, |d| d.w(relative(0.48)).h_full().border_l_1())
+            .when(evidence.len() > 1 && shots == 0, |d| {
+                d.child(self.runs(&evidence, cx))
+            })
+            .child(div().flex_1().min_h_0().child(arrive(
+                div().relative().size_full().child(content),
+                SharedString::from(format!("proof {} {} {}", task.id, self.claim, self.run)),
+                0,
+                point(px(22.), px(0.)),
+            )))
+    }
+
+    /// Every time it was checked, the newest first.
+    fn runs(&self, evidence: &[Evidence], cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let now = self.now;
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(4.))
+            .px(px(12.))
+            .pt(px(10.))
+            .overflow_hidden()
+            .children(evidence.iter().take(6).enumerate().map(|(i, e)| {
+                let (name, color) = match (e.kind, e.passed) {
+                    (EvidenceKind::Note, _) => ("unproven", p.muted),
+                    (_, true) => ("seal", p.good),
+                    (_, false) => ("failed", p.bad),
+                };
+                div()
+                    .id(("run", i))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(9.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .when(i == self.run, |d| d.bg(p.select))
+                    .when(i != self.run, |d| {
+                        d.text_color(p.muted).hover(|s| s.bg(p.hover))
+                    })
+                    .child(icon(name, 12., color))
+                    .child(ago(e.created_at, now))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run = i;
+                        cx.notify();
+                    }))
+            }))
+    }
+
+    pub fn heading(
+        &self,
+        icon_name: &str,
+        title: String,
+        detail: String,
+        mono: bool,
+        copy: Option<Arc<[u8]>>,
+        p: &Palette,
+    ) -> Div {
+        let p = *p;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            .px(px(20.))
+            .pt(px(16.))
+            .pb(px(10.))
+            .child(icon(icon_name, 15., p.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(mono, |d| d.font_family(MONO))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(p.muted)
+                    .child(detail),
+            )
+            .when_some(copy, |d, bytes| {
+                d.child(
+                    div()
+                        .id("copy")
+                        .flex_none()
+                        .px(px(7.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(p.muted)
+                        .hover(move |s| s.bg(p.hover).text_color(p.text))
+                        .child("Copy")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                String::from_utf8_lossy(&bytes).into_owned(),
+                            ));
+                        }),
+                )
+            })
+    }
+
+    fn exhibit(&mut self, e: &Evidence, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let title = if e.kind == EvidenceKind::Files {
+            e.summary.clone()
+        } else {
+            e.subject.clone()
+        };
+        let mono = matches!(
+            e.kind,
+            EvidenceKind::Command | EvidenceKind::Server | EvidenceKind::Note
+        );
+        let bytes = e.blob.as_ref().and_then(|b| self.blobs.get(b)).cloned();
+        let lines = e
+            .blob
+            .as_deref()
+            .and_then(|b| self.lines(b, e.kind == EvidenceKind::Files));
+        let detail = format!("{}, {}", checked_by(e), ago(e.created_at, self.now));
+        let empty = lines.as_ref().is_none_or(|l| l.is_empty());
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.heading(
+                evidence_icon(e.kind),
+                title,
+                detail,
+                mono,
+                bytes.filter(|_| !empty),
+                &p,
+            ))
+            .when(empty || e.kind == EvidenceKind::Note, |d| {
+                d.child(
+                    div()
+                        .px(px(20.))
+                        .pb(px(12.))
+                        .text_size(px(15.))
+                        .text_color(match (e.kind, e.passed) {
+                            (EvidenceKind::Note, _) => p.text,
+                            (_, true) => p.text,
+                            (_, false) => p.bad,
+                        })
+                        .child(e.summary.clone()),
+                )
+            })
+            .children(lines.filter(|_| !empty).map(|l| page(l, &p)))
+    }
+
+    fn changes(&mut self, task: &Task, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let Some(diff) = self.diffs.get(&task.id).cloned() else {
+            return div()
+                .p(px(20.))
+                .text_color(p.muted)
+                .child("Reading the changes")
+                .into_any_element();
+        };
+        let key = format!("diff {}", task.id);
+        if !self.lines.contains_key(&key) {
+            self.lines
+                .insert(key.clone(), diff_lines(&diff.text).into());
+        }
+        let lines = self.lines[&key].clone();
+        let bytes: Arc<[u8]> = diff.text.as_bytes().into();
+        let detail = format!("{} added, {} removed", diff.added, diff.removed);
+        let head = self.heading(
+            "file",
+            count(diff.files, "file changed", "files changed"),
+            detail,
+            false,
+            Some(bytes),
+            &p,
+        );
+        let body = if diff.files == 0 {
+            div()
+                .px(px(20.))
+                .text_color(p.muted)
+                .child("Alibi has no copy of these files. It skips large, ignored and secret ones, and changes that were undone.")
+                .into_any_element()
+        } else {
+            page(lines, &p).into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(head)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn pictures(
+        &self,
+        evidence: &[Evidence],
+        shots: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let shown = evidence
+            .iter()
+            .filter(|e| e.kind == EvidenceKind::Screenshot)
+            .take(2)
+            .enumerate();
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .children(shown.map(|(i, e)| {
+                let title = match (shots, i) {
+                    (1, _) => e.subject.clone(),
+                    (_, 0) => "After".into(),
+                    _ => "Before".into(),
+                };
+                let detail = format!("{}, {}", checked_by(e), ago(e.created_at, self.now));
+                let bytes = e.blob.as_ref().and_then(|b| self.pictures.get(b));
+                div()
+                    .child(self.heading("image", title, detail, false, None, &p))
+                    .children(bytes.map(|picture| {
+                        div().px(px(20.)).pb(px(10.)).child(
+                            img(picture.clone())
+                                .w_full()
+                                .aspect_ratio(shape(picture))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(p.line),
+                        )
+                    }))
+            }))
+            .overflow_y_scrollbar()
+    }
+
+    fn no_proof(
+        &self,
+        note: Option<&Evidence>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .justify_center()
+            .px(px(36.))
+            .child(icon("unproven", 26., p.warn))
+            .child(div().mt(px(14.)).font_family(DISPLAY).font_weight(FontWeight::SEMIBOLD).text_size(px(19.)).child("There is nothing to look at"))
+            .children(note.map(|n| div().mt(px(6.)).child(format!("The agent wrote: \u{201c}{}\u{201d}", n.summary))))
+            .child(
+                div()
+                    .mt(px(6.))
+                    .text_color(p.muted)
+                    .child("Alibi saw no command, change or picture that backs this claim. Send it back to ask the agent for proof."),
+            )
+    }
+}
+
+/// Width over height, from the header of a PNG. Others get the usual shape of a screen.
+fn shape(picture: &Image) -> f32 {
+    let side = |at: usize| {
+        picture
+            .bytes
+            .get(at..at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f32)
+    };
+    match (picture.format, side(16), side(20)) {
+        (ImageFormat::Png, Some(w), Some(h)) if h > 0. => w / h,
+        _ => 16. / 10.,
+    }
+}
+
+/// Text of any length: only the lines on screen are drawn.
+fn page(lines: Rc<[Line]>, p: &Palette) -> impl IntoElement + use<> {
+    let p = *p;
+    let total = lines.len();
+    let widest = (0..total).max_by_key(|i| lines[*i].text.len());
+    uniform_list("page", total, move |range: Range<usize>, _, _| {
+        range.map(|i| line(&lines[i], &p)).collect::<Vec<_>>()
+    })
+    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+    .with_width_from_item(widest)
+    .flex_1()
+    .min_h_0()
+    .pb(px(14.))
+    .font_family(MONO)
+    .text_size(px(12.5))
+    .line_height(px(20.))
+}
+
+fn line(l: &Line, p: &Palette) -> Div {
+    let (color, back) = match l.tone {
+        Tone::Plain => (p.text, None),
+        Tone::Quiet | Tone::Gap => (p.muted, None),
+        Tone::Good => (p.text, None),
+        Tone::Bad => (p.bad, None),
+        Tone::BadLine => (p.bad, Some(p.bad.opacity(0.1))),
+        Tone::Added => (p.good, Some(p.good.opacity(0.11))),
+        Tone::Removed => (p.bad, Some(p.bad.opacity(0.11))),
+        Tone::File => (p.text, Some(p.hover)),
+    };
+    let numbered = l.number.is_some() || matches!(l.tone, Tone::Removed);
+    div()
+        .flex()
+        .min_w_full()
+        .h(px(20.))
+        .whitespace_nowrap()
+        .text_color(color)
+        .when_some(back, |d, b| d.bg(b))
+        .when(numbered, |d| {
+            let number = l.number.map(|n| n.to_string()).unwrap_or_default();
+            d.child(
+                div()
+                    .w(px(48.))
+                    .flex_none()
+                    .pr(px(12.))
+                    .text_right()
+                    .text_color(p.muted.opacity(0.7))
+                    .child(number),
+            )
+        })
+        .when(!numbered, |d| d.px(px(20.)))
+        .when(l.tone == Tone::File, |d| d.font_weight(FontWeight::MEDIUM))
+        .map(|d| match l.text.split_at_checked(1) {
+            // The sign stands apart from the code.
+            Some((sign, code)) if numbered => d
+                .child(div().w(px(16.)).flex_none().child(sign.to_string()))
+                .child(code.to_string()),
+            _ => d.child(l.text.clone()),
+        })
+}
+
+/// Program output. Lines that decide the result stand out.
+fn output_lines(text: &str) -> Vec<Line> {
+    text.trim_end()
+        .lines()
+        .map(|text| {
+            let start = text.trim_start();
+            let lower = start.to_ascii_lowercase();
+            let none_failed = lower.contains(" 0 failed") || lower.contains("0 failures");
+            let bad = start.starts_with(['×', '✗'])
+                || lower.starts_with("fail")
+                || lower.starts_with("error")
+                || lower.contains("error:")
+                || lower.contains("panicked at")
+                || (lower.contains(" failed") && !none_failed);
+            let tone = if start.starts_with('❯') {
+                Tone::Bad
+            } else if bad {
+                Tone::BadLine
+            } else if start.starts_with('✓')
+                || lower.contains(" passed")
+                || lower.ends_with("... ok")
+            {
+                Tone::Good
+            } else if start.starts_with(['>', '=']) {
+                Tone::Quiet
+            } else {
+                Tone::Plain
+            };
+            Line {
+                text: text.replace('\t', "    ").into(),
+                tone,
+                number: None,
+            }
+        })
+        .collect()
+}
+
+fn diff_lines(text: &str) -> Vec<Line> {
+    let mut number = 1;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let (text, tone, at) = if let Some(file) = line.strip_prefix("diff --git a/") {
+            (
+                file.split(" b/").next().unwrap_or(file).to_string(),
+                Tone::File,
+                None,
+            )
+        } else if ["--- ", "+++ ", "index ", "new file", "deleted file"]
+            .iter()
+            .any(|s| line.starts_with(s))
+        {
+            continue;
+        } else if let Some(hunk) = line.strip_prefix("@@ ") {
+            let start = hunk
+                .split('+')
+                .nth(1)
+                .and_then(|s| s.split([',', ' ']).next());
+            number = start.and_then(|n| n.parse().ok()).unwrap_or(1);
+            if out.last().is_some_and(|l: &Line| l.tone == Tone::File) {
+                continue;
+            }
+            (String::new(), Tone::Gap, None)
+        } else if line.starts_with('-') {
+            (line.replace('\t', "    "), Tone::Removed, None)
+        } else {
+            number += 1;
+            let tone = if line.starts_with('+') {
+                Tone::Added
+            } else {
+                Tone::Plain
+            };
+            (line.replace('\t', "    "), tone, Some(number - 1))
+        };
+        out.push(Line {
+            text: text.into(),
+            tone,
+            number: at,
+        });
+    }
+    out
+}
+
+/// Drops colour codes and what a progress line overwrote.
+fn without_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' if chars.next_if_eq(&'[').is_some() => {
+                while chars.next_if(|c| !('@'..='~').contains(c)).is_some() {}
+                chars.next();
+            }
+            '\x1b' => {}
+            '\r' if chars.peek().is_some_and(|c| *c != '\n') => {
+                out.truncate(out.rfind('\n').map_or(0, |i| i + 1));
+            }
+            '\r' => {}
+            // Windows draws these as coloured pictures.
+            '✔' => out.push('✓'),
+            '✖' => out.push('×'),
+            'ℹ' => out.push('·'),
+            '\u{fe0f}' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Tone, output_lines, without_escapes};
+
+    #[test]
+    fn colour_codes_and_overwritten_progress_are_dropped() {
+        assert_eq!(
+            without_escapes("a\x1b[1;32mb\x1b[0m\r\n10%\r100%\nend"),
+            "ab\n100%\nend"
+        );
+    }
+
+    #[test]
+    fn a_line_that_says_zero_failed_is_not_red() {
+        let tones: Vec<_> = output_lines("test result: ok. 3 passed; 0 failed\n2 passed, 1 failed")
+            .iter()
+            .map(|l| l.tone)
+            .collect();
+        assert!(tones == [Tone::Good, Tone::BadLine]);
+    }
+}

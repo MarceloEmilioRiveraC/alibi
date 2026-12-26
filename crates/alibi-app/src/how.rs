@@ -1,0 +1,102 @@
+//! One picture of who talks to whom, for whoever opens Alibi and wonders where to begin.
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::Alibi;
+use crate::theme::*;
+use crate::ui::*;
+
+const STEPS: [(&[&str], &str, &str); 4] = [
+    (
+        &["You"],
+        "You talk to one agent",
+        "To Claude Code in its own terminal, or to Codex or a local model from its page.",
+    ),
+    (
+        &["The lead"],
+        "It makes the plan and hands out work",
+        "Ask in plain words: \"use workers for this\". Work shows the step it is on.",
+    ),
+    (
+        &["Codex", "Codex", "Local"],
+        "Each worker has its own copy of the project",
+        "They do not get in each other's way. Open any of them to see what it does, or to write to it.",
+    ),
+    (
+        &["The result"],
+        "You look at the result",
+        "What works, what is missing, a recording, and one question if it needs you. Then you accept it.",
+    ),
+];
+
+impl Alibi {
+    pub fn draw_how(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let last = STEPS.len() - 1;
+        div()
+            .p(px(24.))
+            .child(
+                div()
+                    .mb(px(20.))
+                    .font_family(DISPLAY)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(20.))
+                    .child("How it works"),
+            )
+            .children(
+                STEPS
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (who, title, text))| {
+                        let boxes = who.iter().map(|name| {
+                            div()
+                                .flex_1()
+                                .py(px(6.))
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(if i == 0 || i == last { p.text } else { p.line })
+                                .bg(p.sheet)
+                                .text_size(px(12.))
+                                .text_center()
+                                .child(name.to_string())
+                        });
+                        div()
+                            .flex()
+                            .gap(px(22.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .flex_none()
+                                    .w(px(180.))
+                                    .child(div().flex().w_full().gap(px(6.)).children(boxes))
+                                    .when(i < last, |d| {
+                                        d.child(div().flex_1().w(px(1.)).min_h(px(18.)).bg(p.line))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(i < last, |d| d.pb(px(22.)))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(title),
+                                    )
+                                    .child(div().text_color(p.muted).child(text)),
+                            )
+                    }),
+            )
+            .child(
+                div().flex().justify_end().mt(px(22.)).child(
+                    button("understood", "close", "Close", "Esc", false, &p).on_click(
+                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                    ),
+                ),
+            )
+    }
+}

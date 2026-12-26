@@ -1,16 +1,16 @@
-# Downloaded binaries. Recreate with bootstrap.ps1
-bin/
+# Rust build output
+target/
 
-# Isolated Claude Code profile: local state and credentials, never commit
-config/claude/*
-!config/claude/.gitkeep
+# The zip made by tools/package.py
+dist/
 
-# herdr runtime state
-config/herdr/*.log
-config/herdr/plugins/
+# conpty.dll and OpenConsole.exe from Windows Terminal, see README
+tools/conpty/
 
-# Windows Terminal portable runtime state
-platform/windows/settings-runtime/
-
-# Local-only notes. The vision brief lives here and stays on this machine.
+# Local-only notes stay on the machine they were written on.
 *.local.md
+
+# The terminal version (tag terminal-v1) kept downloads and a signed-in profile here.
+/bin/
+/config/
+/platform/
