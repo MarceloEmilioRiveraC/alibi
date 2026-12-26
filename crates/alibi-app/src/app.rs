@@ -10,20 +10,23 @@ use std::time::Duration;
 use alibi_core::*;
 use alibi_recorder::{Diff, Recorder};
 use alibi_sim::Simulator;
-use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::*;
 
 use crate::Options;
 use crate::agents::Filter;
 use crate::crew::Crew;
 use crate::live::{Found, Live, Missing, Start};
+use crate::menu::{Menu, Undo};
 use crate::motion::{Places, arrive, stamp, tap};
 use crate::overlay::Overlay;
 use crate::player::Player;
 use crate::settings::Settings;
-use crate::theme::{BODY, palette};
+use crate::theme::{BODY, palette, px};
 use crate::timeline::Timeline;
 use crate::trail::Trail;
+use crate::tree::Now;
+use crate::ui::cover;
 
 actions!(
     alibi,
@@ -47,7 +50,12 @@ actions!(
         OpenSettings,
         Cancel,
         FoundNext,
-        FoundPrevious
+        FoundPrevious,
+        NextWaiting,
+        NextControl,
+        PreviousControl,
+        TakeBack,
+        Leave
     ]
 );
 
@@ -70,6 +78,18 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Cancel, Some("Open")),
         KeyBinding::new("down", FoundNext, Some("Finding > Input")),
         KeyBinding::new("up", FoundPrevious, Some("Finding > Input")),
+        KeyBinding::new("n", NextWaiting, Some("Browse")),
+        KeyBinding::new("ctrl-z", TakeBack, Some("Browse")),
+        KeyBinding::new("tab", NextControl, Some("Browse")),
+        KeyBinding::new("shift-tab", PreviousControl, Some("Browse")),
+        KeyBinding::new("tab", NextControl, Some("Open")),
+        KeyBinding::new("shift-tab", PreviousControl, Some("Open")),
+        KeyBinding::new("down", NextControl, Some("Menu")),
+        KeyBinding::new("up", PreviousControl, Some("Menu")),
+        KeyBinding::new("tab", NextControl, Some("Menu")),
+        KeyBinding::new("shift-tab", PreviousControl, Some("Menu")),
+        KeyBinding::new("escape", Leave, Some("Menu")),
+        KeyBinding::new("escape", Leave, Some("Filtering")),
         KeyBinding::new("alt-left", GoBack, Some("Alibi")),
         KeyBinding::new("alt-right", GoForward, Some("Alibi")),
         KeyBinding::new("ctrl-1", ShowWork, Some("Alibi")),
@@ -146,6 +166,14 @@ pub struct Alibi {
     /// The recording on show.
     pub player: Option<Player>,
     pub overlay: Option<Overlay>,
+    pub menu: Option<Menu>,
+    pub undo: Option<(Undo, Millis)>,
+    /// The filter of the list of sessions, while it is open.
+    pub looking_for: Option<(Entity<InputState>, Subscription)>,
+    /// Who was answered last with the key that goes through all who wait.
+    pub answering: Option<Id>,
+    /// How every agent stands, worked out once for each picture.
+    pub now_all: Now,
     pub note: Option<Entity<TextareaState>>,
     /// The note answers the agent's question, and does not send its work back.
     pub note_answers: bool,
@@ -253,6 +281,11 @@ impl Alibi {
             rerunning: HashSet::new(),
             player: None,
             overlay: None,
+            menu: None,
+            undo: None,
+            looking_for: None,
+            answering: None,
+            now_all: Now::default(),
             note: None,
             note_answers: false,
             crew: Crew::default(),
@@ -324,6 +357,18 @@ impl Alibi {
         cx.notify();
     }
 
+    fn is_filtering(&self, window: &Window, cx: &App) -> bool {
+        let field = self.looking_for.as_ref();
+        field.is_some_and(|(i, _)| i.focus_handle(cx).is_focused(window))
+    }
+
+    /// Whether what is pressed goes to a program, and is not a shortcut.
+    fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        let terminal = self.terminal.filter(|_| self.view == View::Agents);
+        let terminal = terminal.and_then(|id| self.live.get(&id));
+        terminal.is_some_and(|l| l.terminal.read(cx).focus.is_focused(window))
+    }
+
     /// Paths as seen from their project, which is how people name them.
     pub fn short_path(&self, text: &str) -> String {
         let mut text = text.to_string();
@@ -353,7 +398,18 @@ impl Alibi {
                 self.asked.remove(&key);
                 self.lines.remove(&key);
             }
-            self.world.apply(change);
+            // The name the user gave stays, whatever its program calls it.
+            let named = match change {
+                Change::Agent(a) => Change::Agent(Agent {
+                    name: match self.settings.arranged.names.get(&a.id) {
+                        Some(name) => name.clone(),
+                        None => a.name,
+                    },
+                    ..a
+                }),
+                other => other,
+            };
+            self.world.apply(named);
         }
     }
 
@@ -405,6 +461,7 @@ impl Alibi {
         let queue = self.world.review_queue();
         let at = queue.iter().position(|(t, _)| Some(t.id) == self.task);
         self.gap = at.and_then(|at| Some((at, self.places.height("queue", at)?)));
+        self.undo = self.task.map(|id| (Undo::Accepted(id), now()));
         self.accept(cx);
     }
 
@@ -453,6 +510,8 @@ impl Render for Alibi {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         self.follow();
+        self.now_all = Now::of(&self.world);
+        cover(self.overlay.is_some() || self.menu.is_some());
         let shown = (
             self.view,
             self.terminal.filter(|_| self.view == View::Agents),
@@ -464,8 +523,9 @@ impl Render for Alibi {
         let context = match (&self.overlay, writing) {
             (Some(Overlay::Find { .. }), _) => "Alibi Open Finding",
             (Some(_), _) | (_, true) => "Alibi Open",
-            _ if self.focus.is_focused(window) => "Alibi Browse",
-            _ => "Alibi",
+            _ if self.is_filtering(window, cx) => "Alibi Filtering",
+            _ if self.menu.is_some() || self.is_typing(window, cx) => "Alibi",
+            _ => "Alibi Browse",
         };
         let body = match self.view {
             View::Work => self.work_view(cx).into_any_element(),
@@ -502,6 +562,18 @@ impl Render for Alibi {
             .on_action(cx.listener(|this, _: &NewSession, window, cx| {
                 tap("new", cx);
                 this.new_session(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextWaiting, window, cx| {
+                this.next_waiting(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TakeBack, _, cx| this.take_back(cx)))
+            .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
+            .on_action(cx.listener(|this, _: &Leave, window, cx| {
+                this.looking_for = None;
+                this.menu = None;
+                this.take_keys(window, cx);
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.close_overlay(window, cx)))
@@ -579,7 +651,12 @@ impl Render for Alibi {
             )
             .children(self.status_bar(cx))
             .children(self.problem_bar(cx))
-            .children(self.overlay(cx))
+            .children(self.undo_bar(cx))
+            .children({
+                cover(false);
+                self.overlay(cx)
+            })
+            .children(self.draw_menu(cx))
     }
 }
 

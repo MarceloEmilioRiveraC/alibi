@@ -9,6 +9,7 @@ use gpui_kit::*;
 use crate::agents::state_mark;
 use crate::app::{Alibi, View};
 use crate::motion::*;
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 

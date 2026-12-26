@@ -6,6 +6,7 @@ use alibi_core::*;
 use gpui_kit::*;
 
 use crate::motion::rise;
+use crate::theme::px;
 use crate::theme::*;
 
 #[derive(Clone, Copy)]

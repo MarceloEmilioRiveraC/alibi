@@ -9,6 +9,7 @@ mod chrome;
 mod crew;
 mod how;
 mod live;
+mod menu;
 mod motion;
 mod overlay;
 mod player;
@@ -22,6 +23,7 @@ mod terminal;
 mod theme;
 mod timeline;
 mod trail;
+mod tree;
 mod ui;
 mod work;
 
@@ -168,6 +170,7 @@ fn main() {
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::resize(options.settings.size, options.settings.room);
             theme::apply(&options.theme, &options.settings.colours, cx);
             motion::allow(options.settings.motion, cx);
             app::bind_keys(cx);

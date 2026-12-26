@@ -4,6 +4,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{Alibi, View};
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 
@@ -45,7 +46,7 @@ impl Alibi {
                     .flex()
                     .items_center()
                     .gap(px(9.))
-                    .w(px(286.))
+                    .w(px(crate::sidebar::WIDTH))
                     .h_full()
                     .pl(px(14.))
                     .child(icon("mark", 18., p.mark))

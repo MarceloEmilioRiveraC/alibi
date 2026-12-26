@@ -1,11 +1,36 @@
 //! Small shared pieces: icons, buttons, keys and wording.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use alibi_core::{AgentState, Evidence, EvidenceKind, Level, Millis, Verdict};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::motion::Key;
+use crate::theme::px;
 use crate::theme::*;
+
+/// While something is open over the window, the keyboard does not reach what is under it.
+static COVERED: AtomicBool = AtomicBool::new(false);
+
+pub fn cover(on: bool) {
+    COVERED.store(on, Ordering::Relaxed);
+}
+
+/// Everything that can be pressed says its name to a screen reader and has its place in the
+/// order of the Tab key. A test looks for the ones that do not.
+pub trait Named: StatefulInteractiveElement + Sized {
+    fn named(self, name: impl Into<SharedString>, p: &Palette) -> Self {
+        let ring = BoxShadow::new(px(0.), px(0.), p.info).spread_radius(px(2.));
+        self.role(Role::Button)
+            .aria_label(name)
+            .tab_index(0)
+            .tab_stop(!COVERED.load(Ordering::Relaxed))
+            .focus_visible(move |s| s.shadow(vec![ring.inset()]))
+    }
+}
+
+impl<T: StatefulInteractiveElement> Named for T {}
 
 pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
     svg()
@@ -81,6 +106,16 @@ pub fn ago(at: Millis, now: Millis) -> String {
         s if s < 3600 => format!("{} min ago", s / 60),
         s if s < 86_400 => format!("{} h ago", s / 3600),
         s => format!("{} d ago", s / 86_400),
+    }
+}
+
+/// The same in the few letters that fit at the end of a row.
+pub fn short_ago(at: Millis, now: Millis) -> String {
+    match (now - at).max(0) / 1000 {
+        s if s < 60 => "now".into(),
+        s if s < 3600 => format!("{} min", s / 60),
+        s if s < 86_400 => format!("{} h", s / 3600),
+        s => format!("{} d", s / 86_400),
     }
 }
 
@@ -169,6 +204,7 @@ pub fn button(
         (p.text, p.hover, p.select, p.line)
     };
     Key::new(id, edge)
+        .named(label.to_string(), p)
         .flex()
         .flex_none()
         .items_center()

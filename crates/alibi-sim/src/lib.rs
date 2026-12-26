@@ -3,7 +3,12 @@
 
 use alibi_core::*;
 
-const CWD: &str = r"C:\work\storefront";
+/// The first one is where most of it happens.
+const PROJECTS: [(&str, &str); 3] = [
+    ("storefront", r"C:\work\storefront"),
+    ("mobile app", r"C:\work\mobile-app"),
+    ("handbook", r"C:\work\handbook"),
+];
 const MINUTE: i64 = 60_000;
 
 const CART_BEFORE: &[u8] = include_bytes!("../assets/cart-before.png");
@@ -51,9 +56,16 @@ fn files_of(title: &str) -> Vec<&'static str> {
     names.filter_map(|l| l.split(" b/").next()).collect()
 }
 
+fn in_project(agent: Agent, project: usize) -> Agent {
+    Agent {
+        project_id: project as Id + 1,
+        cwd: PROJECTS[project].1.into(),
+        ..agent
+    }
+}
+
 pub struct Simulator {
     random: u64,
-    project: Id,
     agents: Vec<Agent>,
     open: Vec<Option<(Task, Event)>>,
     revision: u32,
@@ -203,6 +215,9 @@ const PLANS: &[&[(&str, i64)]] = &[
     &[("Read how checkout works today", 3), ("Agree on the new totals", 2), ("Move each piece to its own worker", 0), ("Put the pieces together", 0), ("Try a whole purchase", 0), ("Write down what changed", 0)],
     &[("List every way to sign in", 4), ("Close the weak ones", 0), ("Attack it on purpose", 0), ("Tell people what changed", 0)],
     &[("Collect what looks wrong", 60), ("Fix the small things", 190), ("Compare before and after", 80)],
+    &[("Find what needs the network", 5), ("Keep a copy on the phone", 9), ("Queue what is sent", 6), ("Send it when it is back", 0), ("Try it on a train", 0)],
+    &[("Draw them again for dark", 90), ("Look at them all together", 60)],
+    &[("Follow the old page step by step", 90), ("Write the new one", 80)],
 ];
 
 const WORKER_PLAN: &[&str] = &[
@@ -246,7 +261,6 @@ impl Simulator {
     pub fn new(seed: u64) -> Self {
         Self {
             random: seed | 1,
-            project: 1,
             agents: Vec::new(),
             open: Vec::new(),
             revision: 1,
@@ -267,34 +281,53 @@ impl Simulator {
 
     /// Everything that happened before the window opened.
     pub fn history(&mut self, count: usize, now: Millis) -> Vec<Change> {
-        let mut out = vec![
-            Change::Project(Project {
-                id: self.project,
-                path: CWD.into(),
-                name: "storefront".into(),
-                created_at: now - 90 * MINUTE,
-            }),
-            Change::Tree {
-                cwd: CWD.into(),
-                hash: self.tree(),
-            },
-        ];
-        let leads = [
-            ("Checkout rewrite", "claude", "Opus 5.6"),
-            ("Login hardening", "claude", "Opus 5.6"),
-            ("Shop front polish", "codex", "GPT"),
-        ];
         let start = now - 42 * MINUTE;
+        // What is over: a reviewed session of this morning, and one of two days ago.
+        let morning = now - 95 * MINUTE;
+        let before = now - 2 * 24 * 60 * MINUTE;
+        let leads = [
+            ("Checkout rewrite", "claude", "Opus 5.6", 0, start),
+            ("Login hardening", "claude", "Opus 5.6", 0, start),
+            ("Shop front polish", "codex", "GPT", 0, start),
+            ("Offline mode", "claude", "Sonnet 5.6", 1, start),
+            ("Dark icons", "codex", "GPT", 1, morning),
+            ("New setup page", "claude", "Haiku 5.5", 2, before),
+        ];
+        let total = if count < 20 {
+            count.clamp(1, 3)
+        } else {
+            leads.len()
+        };
+        let mut out = Vec::new();
+        for (id, (name, path)) in (1..).zip(PROJECTS).take(if total > 3 { 3 } else { 1 }) {
+            out.push(Change::Project(Project {
+                id,
+                path: path.into(),
+                name: name.into(),
+                created_at: now - 90 * MINUTE,
+            }));
+            out.push(Change::Tree {
+                cwd: path.into(),
+                hash: self.tree(),
+            });
+        }
         let mut parents = Vec::new();
-        for (name, kind, model) in leads.into_iter().take(count.clamp(1, 3)) {
-            let agent = self.agent(None, name, kind, model, start);
-            parents.push(agent.id);
+        // The list goes from the newest to the oldest, so the first one here is the newest.
+        let ids: Vec<Id> = (0..total).map(|_| new_id()).collect();
+        for ((name, kind, model, project, at), id) in leads.into_iter().zip(ids.into_iter().rev()) {
+            let agent = self.agent(None, name, kind, model, at);
+            let agent = in_project(Agent { id, ..agent }, project);
+            parents.push((agent.id, project));
             self.agents.push(agent);
         }
         for i in parents.len()..count {
+            let n = i - parents.len();
             // The third lead has finished, and so has everyone who worked for it.
-            let last = if i < 9 { 2 } else { 0 };
-            let parent = parents[[0, 0, 1, 0, 1, last][i % 6] % parents.len()];
+            let lead = match [0, 1, 0, 0, 2, 0].get(n) {
+                Some(lead) => *lead,
+                None => [0, 0, 1, 0, 3, 0, 1, 0][n % 8],
+            };
+            let (parent, project) = parents[lead % parents.len()];
             let (kind, model) = [
                 ("codex", "qwen3.5 4b"),
                 ("claude", "Sonnet 5.6"),
@@ -311,7 +344,7 @@ impl Simulator {
             };
             let begin = start + MINUTE + self.below(9 * MINUTE as usize) as i64;
             let agent = self.agent(Some(parent), &title, kind, model, begin);
-            self.agents.push(agent);
+            self.agents.push(in_project(agent, project));
         }
         out.extend(self.agents.iter().cloned().map(Change::Agent));
 
@@ -320,10 +353,13 @@ impl Simulator {
             let nth = index.checked_sub(parents.len());
             // One lead is done, to see how a whole piece of work ends.
             let polished = index == 2 && count > 8;
-            let finished = polished || nth.is_some_and(|n| n < FINISHED.len());
+            let over = nth.is_none() && index > 3;
+            let finished = polished || over || nth.is_some_and(|n| n < FINISHED.len());
             let asks = nth.is_some_and(|n| n == FINISHED.len() || n == FINISHED.len() + 4);
             let end = if asks {
                 now - 95_000
+            } else if over {
+                agent.started_at + 17 * MINUTE
             } else if polished {
                 now - 5 * MINUTE
             } else if finished {
@@ -337,7 +373,7 @@ impl Simulator {
                 title: agent.name.clone(),
                 created_at: agent.started_at,
                 finished_at: finished.then_some(end),
-                reviewed_at: None,
+                reviewed_at: over.then_some(end),
             };
             out.push(Change::Task(task.clone()));
             out.push(self.plan(&agent, index, parents.len(), end, finished));
@@ -386,7 +422,7 @@ impl Simulator {
         ] {
             out.push(Change::Server(Server {
                 port,
-                project_id: self.project,
+                project_id: 1,
                 agent_id: lead,
                 name: name.into(),
                 healthy,
@@ -432,13 +468,13 @@ impl Simulator {
     ) -> Agent {
         Agent {
             id: new_id(),
-            project_id: self.project,
+            project_id: 1,
             parent_id: parent,
             name: name.into(),
             kind: kind.into(),
             model: model.into(),
             is_local: ["qwen3.5 4b", "devstral"].contains(&model),
-            cwd: CWD.into(),
+            cwd: PROJECTS[0].1.into(),
             state: AgentState::Working,
             external_id: None,
             started_at: at,

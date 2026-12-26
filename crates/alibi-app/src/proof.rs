@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use crate::app::Alibi;
 use crate::motion::arrive;
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 

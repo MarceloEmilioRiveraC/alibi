@@ -6,6 +6,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{Alibi, View};
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 

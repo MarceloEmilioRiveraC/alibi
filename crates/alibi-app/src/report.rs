@@ -6,6 +6,7 @@ use gpui_kit::*;
 
 use crate::app::Alibi;
 use crate::motion::Key;
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 

@@ -12,6 +12,7 @@ use gpui_kit::*;
 use crate::app::{Alibi, View};
 use crate::live::{Start, folder_name, returned};
 use crate::motion::{allow, drop_in, throw};
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 
@@ -35,6 +36,11 @@ pub enum Overlay {
         sure: bool,
     },
     How,
+    Rename {
+        session: Id,
+        name: Entity<InputState>,
+        _heard: Subscription,
+    },
 }
 
 const MODELS: [(&str, Option<&str>); 4] = [
@@ -458,7 +464,11 @@ impl Alibi {
         self.change(|s| s.theme = name.into(), cx);
     }
 
-    fn change(&mut self, how: impl FnOnce(&mut crate::settings::Settings), cx: &mut Context<Self>) {
+    pub fn change(
+        &mut self,
+        how: impl FnOnce(&mut crate::settings::Settings),
+        cx: &mut Context<Self>,
+    ) {
         how(&mut self.settings);
         if !self.is_demo() {
             self.settings.save(&self.data);
@@ -497,6 +507,7 @@ impl Alibi {
             ),
             Overlay::Settings { sure } => (540., self.draw_settings(*sure, cx).into_any_element()),
             Overlay::How => (640., self.draw_how(cx).into_any_element()),
+            Overlay::Rename { name, .. } => (420., self.draw_rename(name, cx).into_any_element()),
         };
         Some(
             div()
@@ -614,7 +625,7 @@ impl Alibi {
             )
     }
 
-    fn sheet_title(text: &str) -> Div {
+    pub fn sheet_title(text: &str) -> Div {
         div()
             .font_family(DISPLAY)
             .font_weight(FontWeight::SEMIBOLD)

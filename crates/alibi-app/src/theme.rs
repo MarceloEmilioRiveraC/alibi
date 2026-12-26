@@ -1,8 +1,13 @@
 //! Colours, type and spacing. Colour always means a state; everything else is neutral.
 
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use alibi_core::{EventKind, Verdict};
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
 use gpui_kit::*;
+use serde::{Deserialize, Serialize};
 
 pub const DISPLAY: &str = "Bahnschrift";
 pub const BODY: &str = "Segoe UI Variable Text";
@@ -33,21 +38,240 @@ pub struct Palette {
 
 impl Global for Palette {}
 
-struct Hex {
-    name: &'static str,
-    dark: bool,
-    surfaces: [u32; 6],
-    text: [u32; 2],
-    states: [u32; 4],
+/// How big everything is, in thousandths, and how much room rows get.
+static SIZE: AtomicU32 = AtomicU32::new(1000);
+static ROOM: AtomicU32 = AtomicU32::new(1000);
+
+pub fn resize(size: f32, room: f32) {
+    SIZE.store((size.clamp(0.8, 1.6) * 1000.) as u32, Ordering::Relaxed);
+    ROOM.store((room.clamp(0.5, 2.) * 1000.) as u32, Ordering::Relaxed);
 }
 
+/// A length at the size the user chose. The whole window grows together, so nothing is cut off.
+pub fn px(length: f32) -> Pixels {
+    gpui_kit::px(length * SIZE.load(Ordering::Relaxed) as f32 / 1000.)
+}
+
+/// The space above and below a row, with the room the user chose.
+pub fn roomy(length: f32) -> Pixels {
+    px(length * ROOM.load(Ordering::Relaxed) as f32 / 1000.)
+}
+
+/// Colours that tell projects apart. They never mean a state, and dark words read on all.
 #[rustfmt::skip]
-const THEMES: &[Hex] = &[
-    Hex { name: "Graphite", dark: true, surfaces: [0x1a1d1f, 0x141618, 0x101213, 0x23272a, 0x2b3034, 0x2f3438], text: [0xeceae5, 0x9fa5a6], states: [0x63c2a0, 0xf2b34c, 0xf47c64, 0x86aee3] },
-    Hex { name: "Paper", dark: false, surfaces: [0xfbfbf9, 0xf0f1ee, 0xffffff, 0xe7e9e5, 0xdde1dc, 0xd6dad5], text: [0x1c2122, 0x5b6464], states: [0x0f7a57, 0x8f5a00, 0xbf3a20, 0x2c62a8] },
-    Hex { name: "Tide", dark: true, surfaces: [0x15212b, 0x0f1922, 0x0b141b, 0x1d2c38, 0x243645, 0x29394a], text: [0xe6eef2, 0x9ab0bc], states: [0x5fd0ae, 0xf5bd5b, 0xff8a75, 0x8cbcf5] },
-    Hex { name: "High contrast", dark: true, surfaces: [0x000000, 0x000000, 0x000000, 0x1f1f1f, 0x333333, 0x7a7a7a], text: [0xffffff, 0xd6d6d6], states: [0x4ff0b4, 0xffd24a, 0xff9580, 0x9cc8ff] },
+pub const BADGES: [u32; 6] = [0xff8a70, 0xff8fc7, 0xb79bff, 0x7fd3e6, 0xf2d06b, 0xcfd3d4];
+pub const ON_BADGE: u32 = 0x1c1614;
+
+pub fn badge(colour: usize) -> Hsla {
+    hex(BADGES[colour % BADGES.len()])
+}
+
+/// How the window looks, as one small file that can be shared or edited by hand.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Look {
+    pub name: String,
+    pub dark: bool,
+    pub ground: String,
+    pub side: String,
+    pub sheet: String,
+    pub hover: String,
+    pub select: String,
+    pub line: String,
+    pub text: String,
+    pub muted: String,
+    pub mark: String,
+}
+
+type Own = (&'static str, bool, [u32; 9]);
+
+/// In the order of the fields of a look.
+#[rustfmt::skip]
+const LOOKS: [Own; 6] = [
+    ("Graphite", true, [0x1a1d1f, 0x141618, 0x101213, 0x23272a, 0x2b3034, 0x2f3438, 0xeceae5, 0x9fa5a6, 0x63c2a0]),
+    ("Harbor", true, [0x132230, 0x0c1824, 0x09131d, 0x1b2f41, 0x234058, 0x28455c, 0xeaf3f8, 0x9bb5c6, 0x6fd8ff]),
+    ("Ember", true, [0x241a17, 0x1a1210, 0x130d0b, 0x33251f, 0x443028, 0x4a352c, 0xf7ebe2, 0xc0a598, 0xffb38a]),
+    ("Plum", true, [0x211a2c, 0x171121, 0x100b18, 0x2e243d, 0x3d3051, 0x443659, 0xf2ecf9, 0xb0a2c4, 0xd2a8ff]),
+    ("Paper", false, [0xfbfbf9, 0xeeefea, 0xffffff, 0xe7e9e5, 0xdde1dc, 0xd3d7d1, 0x1c2122, 0x5b6464, 0x0f7a57]),
+    (PLAIN, true, [0x000000, 0x000000, 0x000000, 0x1f1f1f, 0x333333, 0x7a7a7a, 0xffffff, 0xd6d6d6, 0x4ff0b4]),
 ];
+
+/// Chosen to see better, so nothing may soften it.
+const PLAIN: &str = "High contrast";
+const PLAIN_STATES: [u32; 4] = [0x4ff0b4, 0xffd24a, 0xff9580, 0x9cc8ff];
+
+/// The looks the user made or was given.
+static BROUGHT: Mutex<Vec<Look>> = Mutex::new(Vec::new());
+
+fn own(&(name, dark, colours): &Own) -> Look {
+    let [ground, side, sheet, hover, select, line, text, muted, mark] =
+        colours.map(|c| format!("#{c:06x}"));
+    Look {
+        name: name.into(),
+        dark,
+        ground,
+        side,
+        sheet,
+        hover,
+        select,
+        line,
+        text,
+        muted,
+        mark,
+    }
+}
+
+fn read_hex(text: &str) -> Option<u32> {
+    let digits = text.strip_prefix('#').filter(|d| d.len() == 6)?;
+    u32::from_str_radix(digits, 16).ok()
+}
+
+/// How far apart two colours are to the eye, from 1 to 21, as the web guidelines measure it.
+fn contrast(a: u32, b: u32) -> f32 {
+    let light = |c: u32| {
+        let part = |shift: u32, weight: f32| {
+            let v = (c >> shift & 0xff) as f32 / 255.;
+            weight
+                * if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+        };
+        part(16, 0.2126) + part(8, 0.7152) + part(0, 0.0722)
+    };
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+impl Look {
+    /// What is wrong with it, for whoever wrote the file.
+    fn check(&self) -> Result<(), String> {
+        let name = self.name.trim();
+        if name.is_empty() || name.chars().count() > 24 {
+            return Err("A look needs a name of up to 24 letters".into());
+        }
+        let colour = |what: &str, text: &str| {
+            read_hex(text).ok_or(format!(
+                "{what} has to be a colour like #1a1d1f, not \"{text}\""
+            ))
+        };
+        let words = [("text", &self.text), ("muted", &self.muted)];
+        let under = [
+            ("ground", &self.ground),
+            ("side", &self.side),
+            ("sheet", &self.sheet),
+            ("hover", &self.hover),
+        ];
+        for (what, text) in [
+            ("select", &self.select),
+            ("line", &self.line),
+            ("mark", &self.mark),
+        ] {
+            colour(what, text)?;
+        }
+        for (word, text) in words {
+            for (place, back) in under {
+                let far = contrast(colour(word, text)?, colour(place, back)?);
+                if far < 4.5 {
+                    return Err(format!(
+                        "\"{word}\" is hard to read on \"{place}\": {far:.1} to 1, and it needs 4.5"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let look: Self = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        look.check()?;
+        Ok(look)
+    }
+}
+
+fn folder(data: &Path) -> PathBuf {
+    data.join("looks")
+}
+
+/// Reads the looks of the user again. Returns what is wrong with the first bad one.
+pub fn find_looks(data: &Path) -> Option<String> {
+    let mut problem = None;
+    let mut found: Vec<Look> = Vec::new();
+    for file in std::fs::read_dir(folder(data))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = file.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        match Look::read(&path) {
+            Ok(look) => {
+                let taken = |name: &str| name.eq_ignore_ascii_case(look.name.trim());
+                if !LOOKS.iter().any(|l| taken(l.0)) && !found.iter().any(|l| taken(&l.name)) {
+                    found.push(look);
+                }
+            }
+            Err(why) => {
+                let name = file.file_name();
+                problem.get_or_insert(format!("{}: {why}", name.to_string_lossy()));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    if let Ok(mut brought) = BROUGHT.lock() {
+        *brought = found;
+    }
+    problem
+}
+
+/// Writes a look among those of the user, and says where.
+pub fn keep_look(data: &Path, look: &Look) -> Result<PathBuf, String> {
+    let plain = |c: char| if c.is_alphanumeric() { c } else { '-' };
+    let name: String = look.name.trim().to_lowercase().chars().map(plain).collect();
+    let path = folder(data).join(format!("{name}.json"));
+    let text = serde_json::to_string_pretty(look).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(folder(data))
+        .and_then(|()| std::fs::write(&path, text))
+        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// A copy of a look for the user to change.
+pub fn copy_look(data: &Path, name: &str) -> Result<PathBuf, String> {
+    let known = looks();
+    let from = known.iter().find(|l| l.name == name).unwrap_or(&known[0]);
+    let taken = |name: &String| known.iter().any(|l| l.name == *name);
+    let mut names = (1..).map(|n| format!("My {name} {n}"));
+    let name = names.find(|n| !taken(n)).unwrap_or_default();
+    let look = Look {
+        name,
+        ..from.clone()
+    };
+    keep_look(data, &look)
+}
+
+pub fn looks() -> Vec<Look> {
+    let brought = BROUGHT.lock().map(|b| b.clone()).unwrap_or_default();
+    LOOKS.iter().map(own).chain(brought).collect()
+}
+
+/// A palette is copied everywhere, so the few names there are stay for good.
+fn kept(name: &str) -> &'static str {
+    static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let Ok(mut names) = NAMES.lock() else {
+        return LOOKS[0].0;
+    };
+    if let Some(known) = names.iter().find(|n| **n == name) {
+        return known;
+    }
+    let name: &'static str = Box::leak(name.to_string().into_boxed_str());
+    names.push(name);
+    name
+}
 
 /// The colours that carry meaning: good, warn, bad and info.
 struct Colours {
@@ -69,7 +293,7 @@ pub fn colour_names() -> impl Iterator<Item = &'static str> {
 }
 
 pub fn names() -> impl Iterator<Item = &'static str> {
-    THEMES.iter().map(|t| t.name)
+    looks().into_iter().map(|l| kept(&l.name))
 }
 
 fn hex(value: u32) -> Hsla {
@@ -78,39 +302,44 @@ fn hex(value: u32) -> Hsla {
 
 impl Palette {
     pub fn named(name: &str, colours: &str) -> Self {
-        let t = THEMES
+        let known = looks();
+        // Harbor took the place of Tide.
+        let name = if name == "Tide" { "Harbor" } else { name };
+        let look = known
             .iter()
-            .find(|t| t.name.eq_ignore_ascii_case(name))
-            .unwrap_or(&THEMES[0]);
-        let [ground, side, sheet, hover, select, line] = t.surfaces.map(hex);
-        let [text, muted] = t.text.map(hex);
+            .find(|l| l.name.eq_ignore_ascii_case(name))
+            .unwrap_or(&known[0]);
+        Self::of(look, colours)
+    }
+
+    pub fn of(look: &Look, colours: &str) -> Self {
+        let read = |text: &str| hex(read_hex(text).unwrap_or(0x808080));
         let set = COLOURS
             .iter()
             .find(|c| c.name.eq_ignore_ascii_case(colours))
             .unwrap_or(&COLOURS[0]);
-        let own = if t.dark { set.dark } else { set.light };
-        let [mut good, mut warn, mut bad, mut info] = own.map(hex);
-        let mark = hex(t.states[0]);
-        // High contrast is chosen to see better, so nothing may soften it.
-        if t.name == "High contrast" {
-            [good, warn, bad, info] = t.states.map(hex);
-        }
+        let states = match look.dark {
+            _ if look.name == PLAIN => PLAIN_STATES,
+            true => set.dark,
+            false => set.light,
+        };
+        let [good, warn, bad, info] = states.map(hex);
         Self {
-            name: t.name,
-            dark: t.dark,
-            ground,
-            side,
-            sheet,
-            hover,
-            select,
-            line,
-            text,
-            muted,
+            name: kept(&look.name),
+            dark: look.dark,
+            ground: read(&look.ground),
+            side: read(&look.side),
+            sheet: read(&look.sheet),
+            hover: read(&look.hover),
+            select: read(&look.select),
+            line: read(&look.line),
+            text: read(&look.text),
+            muted: read(&look.muted),
             good,
             warn,
             bad,
             info,
-            mark,
+            mark: read(&look.mark),
         }
     }
 
@@ -157,6 +386,7 @@ pub fn apply(name: &str, colours: &str, cx: &mut App) {
     let kit = KitTheme::global_mut(cx);
     kit.font_family = BODY.into();
     kit.mono_font_family = MONO.into();
+    kit.font_size = px(16.);
     kit.radius = px(6.);
     let c = &mut kit.colors;
     c.background = p.ground;
@@ -186,4 +416,51 @@ pub fn apply(name: &str, colours: &str, cx: &mut App) {
 
 pub fn palette(cx: &App) -> Palette {
     *cx.global::<Palette>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_look_reads_well_and_a_bad_one_is_refused_with_its_reason() {
+        for look in LOOKS.iter().map(own) {
+            assert_eq!(look.check(), Ok(()), "{}", look.name);
+        }
+        for colour in BADGES {
+            assert!(contrast(colour, ON_BADGE) >= 4.5, "{colour:06x}");
+        }
+        let pale = Look {
+            muted: "#444444".into(),
+            ..own(&LOOKS[0])
+        };
+        assert!(
+            pale.check()
+                .unwrap_err()
+                .contains("\"muted\" is hard to read")
+        );
+        let wrong = Look {
+            line: "red".into(),
+            ..own(&LOOKS[0])
+        };
+        assert!(
+            wrong
+                .check()
+                .unwrap_err()
+                .contains("line has to be a colour")
+        );
+    }
+
+    #[test]
+    fn a_copied_look_comes_back_from_its_file() {
+        let data = std::env::temp_dir().join(format!("alibi-looks-{}", alibi_core::new_id()));
+        let path = copy_look(&data, "Ember").unwrap();
+        assert_eq!(find_looks(&data), None);
+        let copy = Palette::named("My Ember 1", "Clear");
+        let ember = Palette::named("Ember", "Clear");
+        assert!(copy.name == "My Ember 1" && copy.ground == ember.ground);
+        std::fs::write(path, "{}").unwrap();
+        assert!(find_looks(&data).is_some());
+        std::fs::remove_dir_all(data).unwrap();
+    }
 }

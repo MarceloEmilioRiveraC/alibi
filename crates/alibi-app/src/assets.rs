@@ -16,7 +16,7 @@ macro_rules! icons {
 icons!(
     "proven", "seal", "ring", "outdated", "unproven", "failed", "question", "search", "again",
     "back", "open", "terminal", "file", "image", "server", "note", "plus", "min", "max", "close",
-    "chip", "mark", "play", "pause", "gear", "left", "right"
+    "chip", "mark", "play", "pause", "gear", "left", "right", "down", "more", "pin"
 );
 
 /// Alibi's own icons first, then the ones the component library draws.

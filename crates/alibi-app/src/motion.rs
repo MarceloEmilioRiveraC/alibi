@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use gpui_kit::*;
 
+use crate::theme::px;
+
 /// A key under a finger: quick, with a small bounce when let go.
 const KEY: SpringConfig = SpringConfig::new(900., 30., 1.);
 /// A highlight that travels to what was picked.

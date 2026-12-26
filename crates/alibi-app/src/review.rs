@@ -8,6 +8,7 @@ use gpui_kit::*;
 use crate::app::Alibi;
 use crate::motion::*;
 use crate::strip::*;
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 
