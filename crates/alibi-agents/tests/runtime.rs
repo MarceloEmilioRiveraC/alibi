@@ -264,5 +264,11 @@ fn a_copy_of_the_project_brings_what_the_project_says() {
     assert_eq!(there("main.txt").as_deref(), Some("code"));
     assert_eq!(there("local/settings.txt").as_deref(), Some("mine"));
     assert_eq!((there("big.log"), there("new.txt")), (None, None));
+
+    // Git has nothing of this folder, so a copy would not have it.
+    let ignored = project.join("app/local");
+    let shared = alibi_agents::place(&ignored, &copies, "Ignored").unwrap();
+    assert_eq!((shared.folder, shared.branch), (ignored, None));
+    assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 1);
     let _ = std::fs::remove_dir_all(&root);
 }

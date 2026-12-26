@@ -135,8 +135,10 @@ pub fn lasted(ms: i64) -> String {
 
 /// `claude-haiku-5-5` as people say it: Haiku 5.5.
 pub fn model_name(id: &str) -> String {
-    let Some(rest) = id.strip_prefix("claude-") else {
-        return id.to_string();
+    let rest = match id.strip_prefix("claude-") {
+        Some(rest) => rest,
+        None if ["haiku", "sonnet", "opus"].contains(&id) => id,
+        None => return id.to_string(),
     };
     let mut parts = rest.split('-');
     let family = parts.next().unwrap_or_default();

@@ -878,7 +878,7 @@ pub fn own_place(project: &Path, worktrees: &Path, name: &str) -> Result<Place, 
     match place.branch {
         Some(_) => Ok(place),
         None => Err(format!(
-            "{} has no commit in git, so it cannot have a copy. Start the session without its own copy.",
+            "Git has nothing of {} yet, so there is nothing to copy. Start the session without its own copy.",
             project.display()
         )),
     }

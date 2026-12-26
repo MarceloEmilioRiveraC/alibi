@@ -350,7 +350,11 @@ impl Alibi {
 
     fn group_rows(&self, g: &Group, words: &[String], cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
-        let open = !words.is_empty() || self.is_unfolded(&g.key, !g.is_quiet());
+        // The one on the page is always in sight, also when it has ended.
+        let shown = Some(self.view == View::Agents).filter(|on| *on);
+        let shown = shown.and(self.terminal.or(self.agent));
+        let shown = shown.is_some_and(|id| g.sessions.contains(&self.lead_of(id)));
+        let open = !words.is_empty() || self.is_unfolded(&g.key, shown || !g.is_quiet());
         let project = g.project.and_then(|id| self.world.projects.get(&id));
         let (word, color) = match g.standing {
             // Closed, it still says what is the most urgent inside.

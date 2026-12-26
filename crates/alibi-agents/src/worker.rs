@@ -102,7 +102,8 @@ pub struct Place {
     pub branch: Option<String>,
 }
 
-/// Outside a git project, or before its first commit, the folder is shared.
+/// Outside a git project, before its first commit, or in a folder that git does not have, the
+/// folder is shared.
 pub fn place(project: &Path, worktrees: &Path, name: &str) -> Result<Place, String> {
     let git = |args: &[&str]| {
         let mut command = quiet("git");
@@ -121,6 +122,11 @@ pub fn place(project: &Path, worktrees: &Path, name: &str) -> Result<Place, Stri
     };
     let inside = String::from_utf8_lossy(&inside.stdout);
     let inside = inside.lines().next().unwrap_or_default().trim().to_string();
+    // A copy only has what git has: a folder it does not know would not be there.
+    let known = format!("HEAD:{}", inside.trim_end_matches('/'));
+    if !git(&["cat-file", "-e", &known]).is_ok_and(|o| o.status.success()) {
+        return Ok(shared);
+    }
     let words: Vec<String> = name
         .to_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
