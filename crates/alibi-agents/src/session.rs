@@ -242,6 +242,25 @@ impl Session {
         out.trim_end().to_string()
     }
 
+    /// What is written in the box where Claude Code takes the next message, wherever the user
+    /// has scrolled to. Nothing when the box is not there, as while it shows a list or a question.
+    pub fn box_text(&self) -> Option<String> {
+        let term = lock(&self.term);
+        let grid = term.grid();
+        let row = |line: usize| {
+            let row = &grid[Line(line as i32)];
+            let cell = |column| &row[Column(column)];
+            // An example in grey is not something the user wrote.
+            let written = |column| match cell(column).flags.contains(Flags::DIM) {
+                true => ' ',
+                false => cell(column).c,
+            };
+            (0..term.columns()).map(written).collect::<String>()
+        };
+        let rows: Vec<String> = (0..term.screen_lines()).map(row).collect();
+        written_in_box(&rows)
+    }
+
     /// Moves through the scrollback. Positive goes back in time.
     pub fn scroll(&self, lines: i32) {
         lock(&self.term).scroll_display(Scroll::Delta(lines));
@@ -319,4 +338,40 @@ pub fn find(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .flat_map(|dir| ["exe", "cmd"].map(|ext| dir.join(program).with_extension(ext)))
         .find(|path| path.is_file())
+}
+
+/// The box is the last thing between two lines, and starts with the mark of the prompt.
+fn written_in_box(rows: &[String]) -> Option<String> {
+    let is_line = |row: &String| row.starts_with(&"\u{2500}".repeat(10));
+    let end = rows.iter().rposition(is_line)?;
+    let start = rows[..end].iter().rposition(is_line)?;
+    let inside = rows.get(start + 1..end)?;
+    let first = inside.first()?.strip_prefix('\u{276f}')?;
+    let rest = inside[1..].iter().map(String::as_str);
+    let lines: Vec<&str> = std::iter::once(first).chain(rest).map(str::trim).collect();
+    Some(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_box_is_read_only_when_it_is_there() {
+        let line = "\u{2500}".repeat(40);
+        let screen = |inside: &[&str]| {
+            let mut rows = vec!["\u{276f} an older message".to_string(), line.clone()];
+            rows.extend(inside.iter().map(|r| r.to_string()));
+            rows.extend([line.clone(), "  auto mode on".into()]);
+            rows
+        };
+        let read = |inside: &[&str]| written_in_box(&screen(inside));
+        assert_eq!(read(&["\u{276f}\u{a0}   "]).as_deref(), Some(""));
+        assert_eq!(read(&["\u{276f} abc", "  "]).as_deref(), Some("abc\n"));
+        // A new line and nothing else is a draft too.
+        assert_eq!(read(&["\u{276f} ", "  "]).as_deref(), Some("\n"));
+        assert_eq!(read(&["  Do you want to go on?", "\u{276f} 1. Yes"]), None);
+        let menu = ["  Select model", "\u{276f} 7. Haiku", "  enter to save"];
+        assert_eq!(written_in_box(&menu.map(Into::into)), None);
+    }
 }

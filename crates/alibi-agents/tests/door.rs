@@ -60,3 +60,31 @@ fn a_refusal_and_a_closed_door_are_said_at_once() {
     assert!(asking.join().unwrap().is_err());
     assert!(start.elapsed() < Duration::from_secs(10));
 }
+
+#[test]
+fn one_program_cannot_fill_the_door_and_one_that_leaves_is_noticed() {
+    let data = place("crowd");
+    let door = Door::open(&data).unwrap();
+    let asks: Vec<_> = (0..12)
+        .map(|_| {
+            let data = data.clone();
+            std::thread::spawn(move || ask_once(&data, "tester", Call::News(None)))
+        })
+        .collect();
+    let wait = Duration::from_secs(5);
+    let held: Vec<_> = (0..8)
+        .map(|_| door.knocks().recv_timeout(wait).unwrap())
+        .collect();
+    assert!(
+        door.knocks()
+            .recv_timeout(Duration::from_millis(700))
+            .is_err()
+    );
+    assert!(held.iter().all(|k| !k.is_gone()));
+    held.into_iter()
+        .for_each(|k| k.answer(Ok(Reply::default())));
+    let answers: Vec<_> = asks.into_iter().map(|a| a.join().unwrap()).collect();
+    assert_eq!(answers.iter().filter(|a| a.is_ok()).count(), 8);
+    let said = |a: &&Result<Reply, String>| a.as_ref().is_err_and(|e| e.contains("too many"));
+    assert_eq!(answers.iter().filter(said).count(), 4);
+}

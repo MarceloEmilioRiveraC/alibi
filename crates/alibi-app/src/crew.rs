@@ -379,12 +379,19 @@ impl Alibi {
                 asked.answer(Err(e));
                 return None;
             }
-            (Err(e), By::User | By::Visitor(_)) => {
+            (Err(e), by) => {
+                if let By::Visitor(id) = by {
+                    self.others.coming.remove(&id);
+                }
                 self.problem = Some(e);
                 return None;
             }
         };
         let (brain, by) = brain;
+        // Whoever asked for it may have stopped it before it began.
+        if matches!(by, By::Visitor(id) if !self.others.coming.remove(&id)) {
+            return None;
+        }
         let folder = place.folder.display().to_string();
         let mut changes = Vec::new();
         let (parent_id, project_id, wanted) = match &by {

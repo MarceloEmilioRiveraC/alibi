@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "alibi-agents"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "alibi-core",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "alibi-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alibi-agents",
  "alibi-core",
@@ -279,14 +279,14 @@ dependencies = [
 
 [[package]]
 name = "alibi-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "alibi-evidence"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ignore",
  "regex",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "alibi-recorder"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alibi-core",
  "alibi-evidence",
@@ -312,14 +312,14 @@ dependencies = [
 
 [[package]]
 name = "alibi-sim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alibi-core",
 ]
 
 [[package]]
 name = "alibi-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alibi-core",
  "alibi-sim",

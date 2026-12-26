@@ -39,8 +39,7 @@ pub struct Terminal {
     area: Bounds<Pixels>,
     drag: Option<(usize, usize)>,
     wheel: f32,
-    /// Something typed that was not sent yet, and when the last key was pressed.
-    draft: bool,
+    /// When the user last pressed a key in it.
     pressed: Option<Instant>,
 }
 
@@ -71,7 +70,6 @@ impl Terminal {
             area: Bounds::default(),
             drag: None,
             wheel: 0.,
-            draft: false,
             pressed: None,
         };
         this.set_font_size(font_size, cx);
@@ -163,22 +161,17 @@ impl Terminal {
         true
     }
 
-    /// Whether the user is not in the middle of writing in it.
+    /// Whether the user has left the keyboard alone in it for a while.
     pub fn is_free(&self) -> bool {
         let quiet = |at: Instant| at.elapsed() > Duration::from_secs(8);
-        !self.draft && self.pressed.is_none_or(quiet)
-    }
-
-    fn touched(&mut self, draft: bool) {
-        self.draft = draft;
-        self.pressed = Some(Instant::now());
+        self.pressed.is_none_or(quiet)
     }
 
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
-        self.touched(true);
+        self.pressed = Some(Instant::now());
         match item.text().filter(|t| !t.is_empty()) {
             Some(text) => self.session.paste(&text),
             // Claude Code reads a copied picture itself when it gets Alt+V.
@@ -207,10 +200,7 @@ impl Terminal {
         if let Some(bytes) = encode(&stroke.key, mods, self.session.mode()) {
             self.session.clear_selection();
             self.session.write(&bytes);
-            // Enter sends what was written, and Ctrl C throws it away.
-            let gone =
-                stroke.key == "enter" && !m.shift && !m.alt || stroke.key == "c" && m.control;
-            self.touched(self.draft && !gone);
+            self.pressed = Some(Instant::now());
             cx.stop_propagation();
         }
     }
@@ -390,7 +380,7 @@ impl EntityInputHandler for Terminal {
     ) {
         self.session.clear_selection();
         self.session.write(text.as_bytes());
-        self.touched(true);
+        self.pressed = Some(Instant::now());
     }
     fn replace_and_mark_text_in_range(
         &mut self,

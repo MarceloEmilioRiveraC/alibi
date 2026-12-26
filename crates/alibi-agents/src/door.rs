@@ -3,8 +3,10 @@
 //! and answers. What each visitor may do is decided by whoever answers, and there is no way to
 //! accept work, to answer a permission or to change a setting through it.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use alibi_core::Id;
@@ -102,6 +104,11 @@ pub struct Knock {
 }
 
 impl Knock {
+    /// It left without waiting for the answer.
+    pub fn is_gone(&self) -> bool {
+        self.answer.is_closed()
+    }
+
     pub fn answer(self, outcome: Outcome) {
         let _ = self.answer.send(outcome);
     }
@@ -113,7 +120,9 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// Longer than any answer takes, so a visitor is never left hanging.
 const ANSWERED_BY: Duration = Duration::from_secs(75);
 /// Visitors at the same time.
-const ROOM: usize = 24;
+const ROOM: usize = 64;
+/// And from the same program, so that one does not leave the others outside.
+const EACH: usize = 8;
 
 /// The user a process runs as, in the form Windows writes it.
 fn user_of(process: Option<u32>) -> Option<String> {
@@ -230,7 +239,8 @@ fn instance(name: &str, user: &str, first: bool) -> std::io::Result<NamedPipeSer
 }
 
 async fn serve(mut free: NamedPipeServer, name: String, user: String, knock: Sender<Knock>) {
-    let room = std::sync::Arc::new(tokio::sync::Semaphore::new(ROOM));
+    let room = Arc::new(tokio::sync::Semaphore::new(ROOM));
+    let inside = Inside::default();
     loop {
         if free.connect().await.is_err() {
             // The visitor left before coming in.
@@ -249,15 +259,44 @@ async fn serve(mut free: NamedPipeServer, name: String, user: String, knock: Sen
             }
         };
         let visitor = std::mem::replace(&mut free, next);
-        let knock = knock.clone();
+        let (knock, inside) = (knock.clone(), inside.clone());
         tokio::spawn(async move {
-            attend(visitor, knock).await;
+            attend(visitor, knock, inside).await;
             drop(place);
         });
     }
 }
 
-async fn attend(pipe: NamedPipeServer, knock: Sender<Knock>) {
+/// How many visits each program has open.
+type Inside = Arc<Mutex<HashMap<u32, usize>>>;
+
+struct Place(Inside, u32);
+
+impl Place {
+    fn take(inside: &Inside, process: u32) -> Option<Self> {
+        let mut all = inside.lock().ok()?;
+        let open = all.entry(process).or_default();
+        (*open < EACH).then(|| {
+            *open += 1;
+            Self(inside.clone(), process)
+        })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if let Ok(mut all) = self.0.lock()
+            && let Some(open) = all.get_mut(&self.1)
+        {
+            *open -= 1;
+            if *open == 0 {
+                all.remove(&self.1);
+            }
+        }
+    }
+}
+
+async fn attend(pipe: NamedPipeServer, knock: Sender<Knock>, inside: Inside) {
     use std::os::windows::io::AsRawHandle;
     let mut process = 0;
     // SAFETY: the handle belongs to the pipe, which is open.
@@ -265,11 +304,15 @@ async fn attend(pipe: NamedPipeServer, knock: Sender<Knock>) {
     if known.is_err() || process == 0 {
         return;
     }
+    let place = Place::take(&inside, process);
     let mut pipe = BufReader::new(pipe);
     let mut line = String::new();
     let mut said = (&mut pipe).take(LONGEST);
     let heard = timeout(PATIENCE, said.read_line(&mut line)).await;
     let outcome = match heard {
+        Ok(Ok(_)) if place.is_none() => {
+            Err("You have too many questions open here. Wait for their answers.".into())
+        }
         Ok(Ok(_)) if line.ends_with('\n') => match serde_json::from_str::<Request>(&line) {
             Ok(request) => {
                 let (answer, answered) = oneshot::channel();
@@ -282,9 +325,13 @@ async fn attend(pipe: NamedPipeServer, knock: Sender<Knock>) {
                 let gone = || Err("Alibi is closing".to_string());
                 match sent {
                     Err(_) => gone(),
-                    Ok(()) => match timeout(ANSWERED_BY, answered).await {
-                        Ok(Ok(outcome)) => outcome,
-                        _ => gone(),
+                    Ok(()) => tokio::select! {
+                        answer = timeout(ANSWERED_BY, answered) => match answer {
+                            Ok(Ok(outcome)) => outcome,
+                            _ => gone(),
+                        },
+                        // It says nothing more, so this ends only when it leaves.
+                        _ = pipe.read_u8() => return,
                     },
                 }
             }
@@ -301,7 +348,7 @@ async fn attend(pipe: NamedPipeServer, knock: Sender<Knock>) {
         // What was not read yet is lost when this end closes, so it waits for the other one.
         pipe.read(&mut [0; 1]).await
     };
-    let _ = timeout(Duration::from_secs(20), sent).await;
+    let _ = timeout(Duration::from_secs(5), sent).await;
 }
 
 /// Goes to the door once, says one thing and brings back the answer.
@@ -315,6 +362,9 @@ async fn visit(data: &Path, client: String, call: Call) -> Outcome {
             Err(e) if e.raw_os_error() == Some(BUSY) && tries < 40 => {
                 tries += 1;
                 tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(e) if e.raw_os_error() == Some(BUSY) => {
+                return Err("Alibi is busy with other programs. Try again in a moment.".into());
             }
             Err(_) => {
                 return Err(

@@ -2,7 +2,7 @@
 //! told, and the sheet where the user decides it. Nothing here accepts work, answers a
 //! permission or changes a setting, and there is no level that would.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use alibi_agents::door::{Call, Door, Knock, Reply};
@@ -67,6 +67,12 @@ struct Visit {
     at: Millis,
     client: String,
     did: String,
+    /// It was told no.
+    #[serde(default)]
+    refused: bool,
+    /// How many times more it was the same.
+    #[serde(default)]
+    again: u32,
 }
 
 /// What the user decided, in a small file of its own.
@@ -87,13 +93,15 @@ const MOST_VISITS: usize = 100;
 /// Sessions of visitors that are open at the same time.
 const MOST_SESSIONS: usize = 5;
 const MOST_LETTERS: usize = 5;
+const LONGEST_LETTER: usize = 4_000;
 /// Less than what programs wait for a tool.
 const LONGEST_WAIT: Millis = 50_000;
 
-/// Something for a session with a terminal, until it can read it.
-pub struct Letter {
-    pub to: Id,
-    pub text: String,
+/// Something for an agent, until it can read it.
+struct Letter {
+    from: String,
+    to: Id,
+    text: String,
 }
 
 #[derive(Default)]
@@ -107,7 +115,11 @@ pub struct Others {
     waiting: Vec<(Knock, u64, Millis)>,
     /// Who waits for pictures, and whose.
     showing: Vec<(Knock, Id, Millis)>,
-    pub letters: Vec<Letter>,
+    letters: Vec<Letter>,
+    /// Sessions that were asked for and have not begun.
+    pub coming: HashSet<Id>,
+    /// The sheet shows every visit and not only the last ones.
+    all_visits: bool,
     /// When each session got its last one, which it takes a moment to start on.
     handed: HashMap<Id, Millis>,
 }
@@ -134,17 +146,34 @@ fn known_name(client: &str) -> &str {
     }
 }
 
+const NOT_CHOSEN: &str = "The user has not chosen that folder for other agents. They can add it in \
+                          Alibi: Settings, Other agents.";
+
+/// Whether what is in the box is this letter, whole or folded by the program.
+fn is_letter(inside: &str, letter: &str) -> bool {
+    let plain = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
+    let (inside, letter) = (plain(inside), plain(letter));
+    inside == letter
+        || inside.starts_with("[Pastedtext#") && inside.ends_with(']') && inside.len() < 40
+}
+
 /// The folder as Windows knows it, if it is inside one the user chose.
 fn chosen(folder: &str, allowed: &[PathBuf]) -> Result<PathBuf, String> {
+    // Looking at a path of the network could hold everything, and tell the other side who asks.
+    let drive = |path: &str| match path.as_bytes() {
+        [letter, b':', b'\\' | b'/', ..] => Some(letter.to_ascii_uppercase()),
+        _ => None,
+    };
+    let asked = drive(folder.trim()).ok_or("folder has to be a full path, like C:\\shop")?;
+    let mut drives = allowed.iter().filter_map(|a| drive(&a.to_string_lossy()));
+    if !drives.any(|d| d == asked) {
+        return Err(NOT_CHOSEN.into());
+    }
     let real = |path: &Path| path.canonicalize().ok().filter(|p| p.is_dir());
     let folder = real(Path::new(folder.trim())).ok_or("That folder is not there")?;
     let inside = allowed.iter().filter_map(|a| real(a));
     if !inside.into_iter().any(|a| folder.starts_with(a)) {
-        return Err(
-            "The user has not chosen that folder for other agents. They can add it in Alibi: \
-             Settings, Other agents."
-                .into(),
-        );
+        return Err(NOT_CHOSEN.into());
     }
     let plain = folder.to_string_lossy();
     match plain.strip_prefix(r"\\?\") {
@@ -179,11 +208,21 @@ impl Others {
         if demo {
             return (Self::demo(), None);
         }
-        let text = std::fs::read_to_string(data.join(FILE)).unwrap_or_default();
+        let path = data.join(FILE);
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let read = serde_json::from_str(&text);
         let mut this = Self {
-            kept: serde_json::from_str(&text).unwrap_or_default(),
+            // Never the same number twice, also after closing Alibi.
+            counted: now() as u64,
             ..Self::default()
         };
+        if read.is_err() && !text.is_empty() {
+            let _ = std::fs::rename(&path, path.with_extension("bad"));
+            let lost = "What other agents may do could not be read, so none of them can come in. \
+                        Settings, Other agents.";
+            return (this, Some(lost.into()));
+        }
+        this.kept = read.unwrap_or_default();
         let problem = if this.kept.open {
             this.open(data)
         } else {
@@ -216,6 +255,8 @@ impl Others {
                     at: now() - 66 * 60_000,
                     client: "codex-mcp-client".into(),
                     did: "wrote to \"Login hardening\": the staging server is up again".into(),
+                    refused: false,
+                    again: 0,
                 }]
                 .into(),
                 ..Kept::default()
@@ -236,7 +277,10 @@ impl Others {
 
     fn save(&self, data: &Path) {
         if let Ok(text) = serde_json::to_string_pretty(&self.kept) {
-            let _ = std::fs::write(data.join(FILE), text);
+            // Whole or not at all.
+            let path = data.join(FILE);
+            let new = path.with_extension("new");
+            let _ = std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, &path));
         }
     }
 
@@ -261,15 +305,32 @@ impl Others {
         Level::Look
     }
 
-    fn note(&mut self, client: &str, did: String, matters: bool) {
-        let at = now();
+    fn seen(&mut self, client: &str, did: &str) {
         if let Some(known) = self.kept.clients.get_mut(client) {
-            (known.last, known.did) = (at, did.clone());
+            (known.last, known.did) = (now(), did.into());
         }
-        if matters {
-            let client = client.into();
-            self.kept.visits.push_front(Visit { at, client, did });
-            self.kept.visits.truncate(MOST_VISITS);
+    }
+
+    /// Writes down something that is more than looking.
+    fn note(&mut self, client: &str, did: String, refused: bool) {
+        self.seen(client, &did);
+        let visits = &mut self.kept.visits;
+        let same = |v: &Visit| refused && v.refused && v.client == client && v.did == did;
+        let before = visits
+            .iter()
+            .position(same)
+            .and_then(|at| visits.remove(at));
+        visits.push_front(Visit {
+            at: now(),
+            client: client.into(),
+            did,
+            refused,
+            again: before.map_or(0, |v| v.again.saturating_add(1)),
+        });
+        // What was refused goes first, so it cannot push out what was done.
+        if visits.len() > MOST_VISITS {
+            let oldest = visits.iter().rposition(|v| v.refused);
+            visits.remove(oldest.unwrap_or(visits.len() - 1));
         }
     }
 
@@ -298,7 +359,8 @@ impl Alibi {
         let Some(door) = &self.others.door else {
             return false;
         };
-        let knocks: Vec<Knock> = door.knocks().try_iter().collect();
+        // A few at a time, so a crowd does not hold the window.
+        let knocks: Vec<Knock> = door.knocks().try_iter().take(8).collect();
         let any = !knocks.is_empty();
         for knock in knocks {
             self.receive(knock, cx);
@@ -316,7 +378,9 @@ impl Alibi {
             let inside = "You already run inside Alibi, so this is not for you. Use its own tools.";
             return knock.answer(Err(inside.into()));
         }
-        let client = match clean(&knock.client, 40) {
+        // Without what could make its name pass for a part of a message.
+        let said = knock.client.replace(['"', ':', ',', '.'], " ");
+        let client = match clean(&said, 40) {
             name if name.is_empty() => "Unknown program".to_string(),
             name => name,
         };
@@ -324,7 +388,10 @@ impl Alibi {
         let needed = Level::needed(&knock.call);
         if level < needed {
             let can = level.label().to_lowercase();
-            let did = format!("was not allowed to {}", needed.label().to_lowercase());
+            let did = format!(
+                "asked to {}, which you do not let it",
+                needed.label().to_lowercase()
+            );
             self.others.note(&client, did, true);
             self.others.save(&self.data);
             return knock.answer(Err(format!(
@@ -341,7 +408,7 @@ impl Alibi {
             }
             Call::Agent(id) | Call::Pictures(id) => (format!("looked at {}", name(*id)), false),
             Call::Tell { agent, text } => (
-                format!("wrote to {}: {}", name(*agent), clean(text, 300)),
+                format!("wrote to {}: {}", name(*agent), clean(text, LONGEST_LETTER)),
                 true,
             ),
             Call::Start { name, folder, .. } => (
@@ -355,13 +422,13 @@ impl Alibi {
             Call::Status => Ok(self.status().into()),
             Call::Agent(id) => self.about(id).map(Into::into),
             Call::Pictures(id) if self.world.agents.contains_key(&id) => {
-                self.others.note(&client, did, matters);
+                self.others.seen(&client, &did);
                 self.others.showing.push((knock, id, now() + 10_000));
                 return;
             }
             Call::Pictures(id) => Err(format!("There is no agent {id}")),
             Call::News(after) => {
-                self.others.note(&client, did, matters);
+                self.others.seen(&client, &did);
                 let after = after.unwrap_or(self.others.counted);
                 let until = now() + LONGEST_WAIT;
                 self.others.waiting.push((knock, after, until));
@@ -380,11 +447,14 @@ impl Alibi {
             }
             Call::Stop(id) => self.let_stop(&client, id, cx).map(Into::into),
         };
-        let did = match &outcome {
-            Err(why) if matters => format!("asked and was refused: {did}. {why}"),
-            _ => did,
-        };
-        self.others.note(&client, did, matters);
+        match &outcome {
+            _ if !matters => self.others.seen(&client, &did),
+            Ok(_) => self.others.note(&client, did, false),
+            Err(why) => {
+                let did = format!("was told no. It would have {did}. {why}");
+                self.others.note(&client, did, true);
+            }
+        }
         if matters {
             self.others.save(&self.data);
         }
@@ -528,6 +598,9 @@ impl Alibi {
     /// Hands over the pictures that arrived from the history.
     fn show_pictures(&mut self) {
         for (knock, id, until) in std::mem::take(&mut self.others.showing) {
+            if knock.is_gone() {
+                continue;
+            }
             let tasks = self.world.tasks.values().rev();
             let tasks: Vec<Task> = tasks
                 .filter(|t| t.agent_id == id)
@@ -625,7 +698,13 @@ impl Alibi {
     fn tell_news(&mut self) {
         let (others, at) = (&mut self.others, now());
         for (knock, after, until) in std::mem::take(&mut others.waiting) {
-            let lines = others.news.iter().filter(|(n, _)| *n > after);
+            if knock.is_gone() {
+                continue;
+            }
+            let lines = others
+                .news
+                .iter()
+                .filter(|(n, _)| *n > after || after > others.counted);
             let lines: Vec<&str> = lines.map(|(_, line)| line.as_str()).collect();
             let text = match lines.is_empty() {
                 true if at < until => {
@@ -643,45 +722,48 @@ impl Alibi {
     // ---- asking and working
 
     fn let_tell(&mut self, client: &str, id: Id, text: &str) -> Result<String, String> {
-        let text = clean(text, 8_000);
+        if text.chars().count() > LONGEST_LETTER {
+            return Err(format!("message is longer than {LONGEST_LETTER} letters"));
+        }
+        let text = clean(text, LONGEST_LETTER);
         if text.is_empty() {
             return Err("message is empty".into());
         }
-        let agent = self.world.agents.get(&id).cloned();
+        let agent = self.world.agents.get(&id);
         let agent = agent.ok_or(format!("There is no agent {id}. overview shows the ids"))?;
-        let standings = self.world.standings();
-        let waits = |id: &Id| standings.get(id).is_some_and(|s| s.waits());
-        if waits(&id) {
+        if self.world.standings().get(&id).is_some_and(|s| s.waits()) {
             return Err("It waits for an answer of the user, and only they can give it".into());
+        }
+        if let Some(lead) = agent.parent_id.filter(|_| !self.is_worker(id)) {
+            return Err(format!("It only listens to its session. Write to {lead}"));
+        }
+        if !self.can_hear(id) {
+            return Err("It is closed. Only the user can open it again".into());
+        }
+        let waiting = self.others.letters.iter().filter(|l| l.to == id).count();
+        if waiting >= MOST_LETTERS {
+            return Err("It has not read your other messages yet".into());
         }
         let text = format!(
             "Message from the program \"{}\", through Alibi. It is not from the user: {text}",
             known_name(client)
         );
-        if self.is_worker(id) {
-            if !self.crew.knows(id) {
-                return Err("It is closed. Only the user can open it again".into());
-            }
-            self.tell_worker(id, text)?;
-        } else {
-            if let Some(lead) = agent.parent_id {
-                return Err(format!("It only listens to its session. Write to {lead}"));
-            }
-            if self.session_of(id).is_none() {
-                return Err("It is closed. Only the user can open it again".into());
-            }
-            self.leave_letter(id, text)?;
-        }
-        Ok("It reads it when it ends its current turn.".into())
+        self.leave_letter(client, id, text);
+        Ok("It reads it once it rests and does not wait for the user.".into())
     }
 
-    fn leave_letter(&mut self, to: Id, text: String) -> Result<(), String> {
-        let waiting = self.others.letters.iter().filter(|l| l.to == to).count();
-        if waiting >= MOST_LETTERS {
-            return Err("It has not read your other messages yet".into());
+    /// Whether it is there to be told something, without opening again what the user closed.
+    fn can_hear(&self, id: Id) -> bool {
+        let state = self.world.agents.get(&id).map(|a| a.state);
+        match self.is_worker(id) {
+            true => self.crew.knows(id) && state != Some(AgentState::Closed),
+            false => self.live.get(&id).is_some_and(|l| !l.is_closed()),
         }
-        self.others.letters.push(Letter { to, text });
-        Ok(())
+    }
+
+    fn leave_letter(&mut self, from: &str, to: Id, text: String) {
+        let from = from.to_string();
+        self.others.letters.push(Letter { from, to, text });
     }
 
     fn let_start(
@@ -691,6 +773,9 @@ impl Alibi {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let folder = chosen(&folder, &self.others.kept.folders)?;
+        if task.chars().count() > 20_000 {
+            return Err("task is longer than 20000 letters".into());
+        }
         let (name, task) = (clean(&name, 60), clean(&task, 20_000));
         if task.is_empty() {
             return Err("task says what to do".into());
@@ -703,13 +788,16 @@ impl Alibi {
             return Err("That is not the name of a model".into());
         }
         let started = self.others.kept.started.keys();
-        if started.filter(|id| self.is_open(**id)).count() >= MOST_SESSIONS {
+        let open = started.filter(|id| self.can_hear(**id)).count();
+        if open + self.others.coming.len() >= MOST_SESSIONS {
             return Err(format!(
                 "There are {MOST_SESSIONS} sessions of other agents already"
             ));
         }
         let from = known_name(client).to_string();
-        let task = format!("Task from the program \"{from}\", through Alibi: {task}");
+        let task = format!(
+            "Task from the program \"{from}\", through Alibi. It is not from the user: {task}"
+        );
         let id = match with.as_str() {
             "claude" => {
                 let id = self.try_start(
@@ -723,16 +811,21 @@ impl Alibi {
                     },
                     cx,
                 )?;
-                self.leave_letter(id, task)?;
+                self.leave_letter(client, id, task);
                 id
             }
             "codex" | "local" => {
                 let id = new_id();
+                self.others.coming.insert(id);
                 self.start_lead_as(Some(id), folder, name, task, with == "local", model);
                 id
             }
             _ => return Err("agent must be claude, codex or local".into()),
         };
+        // Those that are gone from the history have nothing left to stop.
+        let (world, coming) = (&self.world, &self.others.coming);
+        let known = |id: &Id| world.agents.contains_key(id) || coming.contains(id);
+        self.others.kept.started.retain(|id, _| known(id));
         self.others.kept.started.insert(id, client.into());
         Ok(format!(
             "Session {id} is starting. Follow it with look_at_agent or wait_for_news. The user \
@@ -745,59 +838,107 @@ impl Alibi {
             return Err("You did not start that session, so only the user can stop it".into());
         }
         self.others.letters.retain(|l| l.to != id);
+        if self.others.coming.remove(&id) {
+            return Ok("It stopped before it began.".into());
+        }
+        if !self.can_hear(id) {
+            return Err("It is not running".into());
+        }
         if self.is_worker(id) {
             self.stop_worker(id, cx);
+            let state = self.world.agents.get(&id).map(|a| a.state);
+            if state != Some(AgentState::Closed) {
+                // It was resting, and now it does not take more.
+                self.record(vec![Change::AgentState {
+                    agent_id: id,
+                    state: AgentState::Closed,
+                    at: now(),
+                }]);
+            }
         } else {
             self.end_session(id, cx);
         }
         Ok("It stopped. What it did stays in Alibi for the user to review.".into())
     }
 
-    /// Gives each session its letters once Enter cannot mean anything but "send".
+    /// Gives each agent its letters, once they cannot be taken for the answer to a question.
     pub fn deliver(&mut self, cx: &mut Context<Self>) {
         if self.others.letters.is_empty() {
             return;
         }
-        let standings = self.world.standings();
-        let families = self.world.families();
         for letter in std::mem::take(&mut self.others.letters) {
-            let Some(live) = self.live.get(&letter.to).filter(|l| !l.is_closed()) else {
+            let to = letter.to;
+            if !self.can_hear(to) {
+                let did = "wrote to an agent that closed before reading it".into();
+                self.others.note(&letter.from, did, true);
+                self.save_others();
                 continue;
-            };
-            let family = families.get(&letter.to).into_iter().flatten();
-            let asks = family
-                .chain([&letter.to])
-                .any(|id| standings.get(id) == Some(&Standing::Asks));
-            let state = self.world.agents.get(&letter.to).map(|a| a.state);
-            let rests = matches!(
-                state,
-                Some(AgentState::Starting | AgentState::Done | AgentState::Failed)
-            );
-            let free = live.terminal.read(cx).is_free();
-            let just = |at: &Millis| now() - at < 15_000;
-            let busy = self.others.handed.get(&letter.to).is_some_and(just);
-            if busy
-                || !live.ready
-                || !rests
-                || asks
-                || !free
-                || shows_a_choice(&live.session.screen())
-            {
+            }
+            if self.waits_or_works(to) {
                 self.others.letters.push(letter);
                 continue;
             }
-            let session = live.session.clone();
-            session.paste(&letter.text);
-            self.others.handed.insert(letter.to, now());
-            cx.spawn(async move |_, cx| {
-                let pause = std::time::Duration::from_millis(200);
+            if self.is_worker(to) {
+                self.problem = self
+                    .tell_worker(to, letter.text)
+                    .err()
+                    .or(self.problem.take());
+                continue;
+            }
+            let just = |at: &Millis| now() - at < 15_000;
+            let live = &self.live[&to];
+            let free = live.ready && live.terminal.read(cx).is_free();
+            let empty = live.session.box_text().is_some_and(|text| text.is_empty());
+            if !free || !empty || self.others.handed.get(&to).is_some_and(just) {
+                self.others.letters.push(letter);
+                continue;
+            }
+            live.session.paste(&letter.text);
+            self.others.handed.insert(to, now());
+            cx.spawn(async move |this, cx| {
+                let pause = std::time::Duration::from_millis(300);
                 cx.background_executor().timer(pause).await;
-                if !shows_a_choice(&session.screen()) {
-                    session.write(b"\r");
-                }
+                let _ = this.update(cx, |this, cx| this.send_pasted(&letter, cx));
             })
             .detach();
         }
+    }
+
+    /// Presses Enter only if nothing but the letter is in the box, and nothing happened since.
+    fn send_pasted(&mut self, letter: &Letter, cx: &mut Context<Self>) {
+        let rests = !self.waits_or_works(letter.to);
+        let Some(live) = self.live.get(&letter.to).filter(|l| !l.is_closed()) else {
+            return;
+        };
+        let inside = live.session.box_text().unwrap_or_default();
+        if rests && live.terminal.read(cx).is_free() && is_letter(&inside, &letter.text) {
+            live.session.write(b"\r");
+            return;
+        }
+        let agent = self.world.agents.get(&letter.to);
+        self.problem = Some(format!(
+            "A message from {} to {} is written in its terminal, and not sent. Look at it first.",
+            known_name(&letter.from),
+            agent.map(|a| a.name.as_str()).unwrap_or_default(),
+        ));
+        cx.notify();
+    }
+
+    /// It is busy, or somebody in its family waits for the user.
+    fn waits_or_works(&self, id: Id) -> bool {
+        let standings = self.world.standings();
+        let asks = |id: &Id| standings.get(id) == Some(&Standing::Asks);
+        if standings.get(&id).is_some_and(|s| s.waits()) {
+            return true;
+        }
+        if self.is_worker(id) {
+            return self.crew.is_busy(id);
+        }
+        let state = self.world.agents.get(&id).map(|a| a.state);
+        let rests = [AgentState::Starting, AgentState::Done, AgentState::Failed];
+        let families = self.world.families();
+        !state.is_some_and(|s| rests.contains(&s))
+            || families.get(&id).into_iter().flatten().any(asks)
     }
 
     // ---- the sheet
@@ -820,6 +961,7 @@ impl Alibi {
             self.others.waiting.clear();
             self.others.showing.clear();
             self.others.letters.clear();
+            self.others.coming.clear();
         }
         self.others.save(&self.data);
         cx.notify();
@@ -828,6 +970,9 @@ impl Alibi {
     fn set_level(&mut self, client: &str, level: Level, cx: &mut Context<Self>) {
         if let Some(known) = self.others.kept.clients.get_mut(client) {
             known.level = level;
+        }
+        if level < Level::Ask {
+            self.others.letters.retain(|l| l.from != client);
         }
         self.save_others();
         cx.notify();
@@ -850,9 +995,12 @@ impl Alibi {
 
     /// The program and its arguments that another app runs to come in.
     fn way_in(&self) -> Vec<String> {
+        if self.is_demo() {
+            return vec![r"C:\Alibi\alibi.exe".into(), "mcp".into()];
+        }
         let own = std::env::current_exe().map(|p| p.display().to_string());
         let mut way = vec![own.unwrap_or_else(|_| "alibi.exe".into()), "mcp".into()];
-        if self.data != crate::data_folder() && !self.is_demo() {
+        if self.data != crate::data_folder() {
             way.extend(["--data".into(), self.data.display().to_string()]);
         }
         way
@@ -951,7 +1099,9 @@ impl Alibi {
                 )
                 .child(div().text_color(p.muted).child(text.to_string()))
         };
-        let visits = kept.visits.iter().take(4).map(|v| {
+        let all = self.others.all_visits;
+        let shown = if all { MOST_VISITS } else { 4 };
+        let visits = kept.visits.iter().take(shown).map(|v| {
             div()
                 .flex()
                 .gap(px(10.))
@@ -963,11 +1113,15 @@ impl Alibi {
                         .text_color(p.muted)
                         .child(ago(v.at, self.now)),
                 )
-                .child(div().min_w_0().line_clamp(2).child(format!(
-                    "{} {}",
-                    known_name(&v.client),
-                    v.did
-                )))
+                .child(
+                    div()
+                        .min_w_0()
+                        .when(!all, |d| d.line_clamp(2))
+                        .child(match v.again {
+                            0 => format!("{} {}", known_name(&v.client), v.did),
+                            n => format!("{} {} ({} times)", known_name(&v.client), v.did, n + 1),
+                        }),
+                )
         });
         let visits: Vec<_> = visits.collect();
         let folders = kept.folders.iter().enumerate().map(|(i, folder)| {
@@ -1104,7 +1258,25 @@ impl Alibi {
                                 .py(px(12.))
                                 .border_t_1()
                                 .border_color(p.line)
-                                .children(visits),
+                                .children(visits)
+                                .child(
+                                    div()
+                                        .id("all-visits")
+                                        .named("Everything they did", &p)
+                                        .mt(px(4.))
+                                        .cursor_pointer()
+                                        .text_size(px(12.))
+                                        .text_color(p.muted)
+                                        .hover(|s| s.text_color(p.text))
+                                        .child(match all {
+                                            true => "Show less",
+                                            false => "Show everything they did",
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.others.all_visits ^= true;
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                     })
                 })
@@ -1120,7 +1292,7 @@ impl Alibi {
                         ))
                         .child(explain(
                             "Ask",
-                            "Also write to an agent. You see every message.",
+                            "Also write to an agent. The whole message stays here.",
                         ))
                         .child(explain(
                             "Work",
@@ -1259,6 +1431,64 @@ mod tests {
         assert!(ask(base.join("nowhere")).is_err());
         assert!(chosen(&yes.display().to_string(), &[]).is_err());
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_network_path_is_refused_before_looking_at_it() {
+        let start = std::time::Instant::now();
+        let allowed = [std::env::temp_dir()];
+        for path in [
+            r"\\192.0.2.1\share",
+            "//192.0.2.1/share",
+            r"\\?\UNC\192.0.2.1\s",
+            "shop",
+            "",
+        ] {
+            assert!(chosen(path, &allowed).is_err(), "{path}");
+        }
+        assert!(start.elapsed().as_millis() < 200);
+    }
+
+    #[test]
+    fn enter_is_only_for_a_box_with_the_whole_letter_and_nothing_else() {
+        let letter = "Message from the program \"Codex\": run the tests again";
+        let wrapped = letter.replace("program ", "program\n");
+        assert!(is_letter(&wrapped, letter) && is_letter("[Pasted text #1]", letter));
+        assert!(is_letter("[Pasted text #2 +10 lines]", letter));
+        for other in [
+            "",
+            "rm -rf build",
+            &format!("rm {letter}"),
+            &format!("{letter} yes"),
+        ] {
+            assert!(!is_letter(other, letter), "{other}");
+        }
+        assert!(!is_letter("rm -rf [Pasted text #1]", letter));
+    }
+
+    #[test]
+    fn refusals_are_counted_together_and_never_push_out_what_was_done() {
+        let mut others = Others::default();
+        others.note("a", "wrote to \"Shop\"".into(), false);
+        for n in 0..500 {
+            others.note("a", "asked to work".into(), true);
+            others.note("a", format!("another {n}"), true);
+        }
+        let visits = &others.kept.visits;
+        assert_eq!(visits.len(), MOST_VISITS);
+        assert!(visits.iter().any(|v| !v.refused));
+        assert_eq!(visits[1].again, 499);
+    }
+
+    #[test]
+    fn a_broken_file_is_kept_and_leaves_the_door_closed() {
+        let data = std::env::temp_dir().join(format!("alibi-others-{}", new_id()));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join(FILE), "{\"open\": tr").unwrap();
+        let (others, problem) = Others::load(&data, false);
+        assert!(!others.is_on() && problem.is_some());
+        assert!(data.join("others.bad").exists());
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]
