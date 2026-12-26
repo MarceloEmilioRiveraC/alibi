@@ -6,6 +6,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::Alibi;
+use crate::keys::hint;
 use crate::motion::*;
 use crate::strip::*;
 use crate::theme::px;
@@ -246,7 +247,7 @@ impl Alibi {
                                         "accept",
                                         "seal",
                                         last_word,
-                                        "A",
+                                        &hint("accept"),
                                         verdict == Verdict::Proven && !read_first,
                                         &p,
                                     )
@@ -261,7 +262,11 @@ impl Alibi {
                                         } else {
                                             "Run checks again"
                                         },
-                                        if busy { "" } else { "R" },
+                                        &if busy {
+                                            String::new()
+                                        } else {
+                                            hint("check_again")
+                                        },
                                         recheck,
                                         &p,
                                     )
@@ -277,7 +282,7 @@ impl Alibi {
                                         "back",
                                         "back",
                                         "Send back",
-                                        "S",
+                                        &hint("send_back"),
                                         !recheck && verdict != Verdict::Proven,
                                         &p,
                                     )

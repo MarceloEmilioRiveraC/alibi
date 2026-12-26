@@ -44,12 +44,17 @@ fn every_hook_is_in_the_settings_and_resume_keeps_the_id() {
     let plan = claude(ClaudeOptions {
         resume: Some("abc".into()),
         model: Some("haiku".into()),
+        effort: "high".into(),
+        instructions: " ".into(),
         hook_url: "http://127.0.0.1:1/hook/t".into(),
         settings_dir: "C:/alibi".into(),
         mcp_config: None,
         status_line: None,
     });
-    assert_eq!(plan.args[..4], ["--resume", "abc", "--model", "haiku"]);
+    let usual = ["--resume", "abc", "--model", "haiku", "--effort", "high"];
+    assert_eq!(plan.args[..6], usual);
+    // Nothing written is nothing said.
+    assert!(!plan.args.contains(&"--append-system-prompt".to_string()));
     assert!(!plan.args.contains(&"--session-id".to_string()));
     let settings: serde_json::Value = serde_json::from_str(&plan.settings_json).unwrap();
     assert_eq!(settings["hooks"].as_object().unwrap().len(), 12);

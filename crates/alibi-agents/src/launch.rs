@@ -9,6 +9,10 @@ pub struct ClaudeOptions {
     /// The session to continue. `None` starts a new one.
     pub resume: Option<String>,
     pub model: Option<String>,
+    /// How long it thinks. Empty is what Claude Code does by itself.
+    pub effort: String,
+    /// What the user wants every agent to know.
+    pub instructions: String,
     /// `Receiver::url`.
     pub hook_url: String,
     /// A folder of Alibi's own.
@@ -55,6 +59,12 @@ pub fn claude(options: ClaudeOptions) -> LaunchPlan {
     };
     if let Some(model) = options.model {
         arg("--model", model);
+    }
+    if !options.effort.is_empty() {
+        arg("--effort", options.effort);
+    }
+    if !options.instructions.trim().is_empty() {
+        arg("--append-system-prompt", options.instructions);
     }
     let settings_path = options.settings_dir.join(format!("{session_id}.json"));
     arg("--settings", settings_path.display().to_string());

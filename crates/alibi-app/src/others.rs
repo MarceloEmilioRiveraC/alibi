@@ -9,7 +9,6 @@ use std::rc::Rc;
 use alibi_agents::door::{Call, Door, Knock, Reply};
 use alibi_core::{Task, *};
 use alibi_recorder::Film;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -17,7 +16,6 @@ use serde_json::json;
 
 use crate::app::Alibi;
 use crate::live::Start;
-use crate::overlay::Overlay;
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
@@ -817,6 +815,7 @@ impl Alibi {
                         model,
                         // Written once it is ready, never as an argument.
                         prompt: None,
+                        effort: String::new(),
                         again: None,
                     },
                     cx,
@@ -827,7 +826,8 @@ impl Alibi {
             "codex" | "local" => {
                 let id = new_id();
                 self.others.coming.insert(id);
-                self.start_lead_as(Some(id), folder, name, task, with == "local", model);
+                let how = (model, String::new(), false);
+                self.start_lead_as(Some(id), folder, name, task, with == "local", how);
                 id
             }
             _ => return Err("agent must be claude, codex or local".into()),
@@ -973,11 +973,6 @@ impl Alibi {
     }
 
     // ---- the sheet
-
-    pub fn open_others(&mut self, cx: &mut Context<Self>) {
-        self.overlay = Some(Overlay::Others);
-        cx.notify();
-    }
 
     fn turn_door(&mut self, cx: &mut Context<Self>) {
         self.others.kept.open ^= true;
@@ -1173,12 +1168,10 @@ impl Alibi {
         });
         let folders: Vec<_> = folders.collect();
 
-        div().size_full().child(
-            div()
+        div()
                 .flex()
                 .flex_col()
-                .size_full()
-                .p(px(26.))
+                .pt(px(6.))
                 .child(
                     div()
                         .flex()
@@ -1188,7 +1181,6 @@ impl Alibi {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(Self::sheet_title("Let other agents in"))
                                 .child(div().text_color(p.muted).child(
                                     "A session in another app on this computer can see what is going on here, and \
                                      ask for things. What it reads becomes part of its conversation.",
@@ -1352,8 +1344,6 @@ impl Alibi {
                              trust what runs with your Windows account.",
                         ),
                 )
-                .overflow_y_scrollbar(),
-        )
     }
 }
 

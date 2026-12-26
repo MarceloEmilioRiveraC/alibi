@@ -2,7 +2,7 @@
 //! talk to each one directly, and whoever started it hears about it when it asks.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use alibi_agents::{
@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::app::{Alibi, View};
 use crate::live::folder_name;
+use crate::overlay::Draft;
 use crate::ui::state_word;
 
 const MOST_OPEN: usize = 20;
@@ -48,6 +49,7 @@ struct Member {
     /// Which program has its model, while that is being asked. It waits for the answer.
     finding: Option<mpsc::Receiver<Result<Provider, String>>>,
     model: Option<String>,
+    effort: String,
     place: Place,
     translator: Translator,
     running: Option<Worker>,
@@ -75,6 +77,7 @@ struct Order {
     by: By,
     name: String,
     task: String,
+    effort: String,
     ready: Result<(Place, Option<(Provider, String)>), String>,
 }
 
@@ -163,15 +166,45 @@ impl Alibi {
     }
 
     /// Starts Codex, or a model on this computer, as the one who leads.
+    /// The branch an agent has for itself, and nobody else writes on.
+    pub fn own_branch(&self, agent: &Agent) -> Option<String> {
+        if let Some(branch) = self.crew.branch(agent.id) {
+            return Some(branch.into());
+        }
+        let copies = self.data.join("worktrees");
+        let copy = Path::new(&agent.cwd).strip_prefix(copies).ok()?;
+        let slug = copy.components().next()?;
+        Some(format!("alibi/{}", slug.as_os_str().to_string_lossy()))
+    }
+
+    /// The project folder that a copy of ours was made from. Any other folder is its own.
+    pub fn origin(&self, folder: &Path) -> PathBuf {
+        let copies = self.data.join("worktrees");
+        let from = || {
+            let inside = folder.strip_prefix(&copies).ok()?;
+            let slug = inside.components().next()?;
+            let copy = copies.join(slug);
+            // `gitdir: C:/project/.git/worktrees/name`
+            let link = std::fs::read_to_string(copy.join(".git")).ok()?;
+            let link = PathBuf::from(link.strip_prefix("gitdir:")?.trim());
+            let project = link.ancestors().nth(3)?;
+            let part = inside.strip_prefix(slug).ok()?;
+            Some(project.join(part).components().collect())
+        };
+        from().unwrap_or_else(|| folder.into())
+    }
+
     pub fn start_lead(
         &mut self,
         folder: PathBuf,
         name: String,
         task: String,
         local: bool,
-        model: Option<String>,
+        effort: String,
+        own_copy: bool,
     ) {
-        self.start_lead_as(None, folder, name, task, local, model);
+        let how = (None, effort, own_copy);
+        self.start_lead_as(None, folder, name, task, local, how);
     }
 
     /// With an id that is already known, it starts without changing what the user looks at.
@@ -182,21 +215,30 @@ impl Alibi {
         name: String,
         task: String,
         local: bool,
-        model: Option<String>,
+        (model, effort, own_copy): (Option<String>, String, bool),
     ) {
         let out = self.crew.orders.0.clone();
+        let worktrees = own_copy.then(|| self.data.join("worktrees"));
+        let instructions = self.settings.instructions.trim().to_string();
         std::thread::spawn(move || {
             let brain = local.then(|| local_model(model.as_deref())).transpose();
-            let place = Place {
-                folder: folder.clone(),
-                branch: None,
+            let place = match &worktrees {
+                Some(worktrees) => own_place(&folder, worktrees, &name),
+                None => Ok(Place {
+                    folder: folder.clone(),
+                    branch: None,
+                }),
             };
-            let ready = brain.map(|brain| (place, brain));
+            let ready = brain.and_then(|brain| Ok((place?, brain)));
             let by = known.map_or(By::User, By::Visitor);
             let _ = out.send(Order {
                 by,
                 name,
-                task: format!("{task}\n\n{LEADING}"),
+                task: match instructions.is_empty() {
+                    true => format!("{task}\n\n{LEADING}"),
+                    false => format!("{instructions}\n\n{task}\n\n{LEADING}"),
+                },
+                effort,
                 ready,
             });
         });
@@ -250,6 +292,7 @@ impl Alibi {
                         by,
                         name,
                         task,
+                        effort: String::new(),
                         ready,
                     });
                 });
@@ -376,6 +419,7 @@ impl Alibi {
             by,
             name,
             task,
+            effort,
             ready,
         } = order;
         let (place, brain) = match (ready, by) {
@@ -418,7 +462,7 @@ impl Alibi {
         let name = match (name.is_empty(), parent_id) {
             (false, _) => name,
             (true, Some(_)) => "Worker".into(),
-            (true, None) => folder_name(&place.folder),
+            (true, None) => folder_name(&self.origin(&place.folder)),
         };
         let agent = Agent {
             id: match &by {
@@ -465,6 +509,7 @@ impl Alibi {
                 provider: brain.map(|(provider, _)| provider),
                 finding: None,
                 model,
+                effort,
                 place,
                 translator: Translator::new(agent.clone()),
                 running: None,
@@ -567,6 +612,7 @@ impl Alibi {
                 thread,
                 model: m.model.clone(),
                 provider: m.provider,
+                effort: m.effort.clone(),
                 folder: m.place.folder.clone(),
                 tools: m.tools.as_ref().map(|t| t.url().to_string()),
                 on_start: Box::new(move |call, command| {
@@ -741,6 +787,7 @@ impl Alibi {
             tools: McpServer::start(role(agent.parent_id)).ok(),
             provider: None,
             finding,
+            effort: String::new(),
             model,
             place: Place {
                 folder,
@@ -783,6 +830,7 @@ impl Alibi {
             TextareaState::new(window, cx)
                 .rows(4)
                 .placeholder("What should it do next?")
+                .default_value(self.drafts.remove(&Draft::Letter(id)).unwrap_or_default())
         });
         letter.update(cx, |n, cx| n.focus(window, cx));
         cx.subscribe_in(&letter, window, |this, _, event, window, cx| {
@@ -817,5 +865,21 @@ impl Alibi {
         }
         self.take_keys(window, cx);
         cx.notify();
+    }
+}
+/// A copy of the project for one session. The user asked for it, so when it cannot be, they hear why.
+pub fn own_place(project: &Path, worktrees: &Path, name: &str) -> Result<Place, String> {
+    let name = if name.trim().is_empty() {
+        "session"
+    } else {
+        name
+    };
+    let place = place(project, worktrees, name)?;
+    match place.branch {
+        Some(_) => Ok(place),
+        None => Err(format!(
+            "{} has no commit in git, so it cannot have a copy. Start the session without its own copy.",
+            project.display()
+        )),
     }
 }

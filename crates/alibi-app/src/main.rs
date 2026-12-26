@@ -9,6 +9,7 @@ mod calls;
 mod chrome;
 mod crew;
 mod how;
+mod keys;
 mod live;
 mod menu;
 mod motion;
@@ -16,6 +17,7 @@ mod others;
 mod overlay;
 mod parts;
 mod player;
+mod prefs;
 mod proof;
 mod report;
 mod review;
@@ -94,6 +96,7 @@ fn options() -> Options {
         quiet: false,
     };
     let mut tray = None;
+    let mut view = None;
     let mut colours = String::new();
     let mut looks: Vec<(String, String)> = Vec::new();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -121,7 +124,7 @@ fn options() -> Options {
             "--quiet" => o.quiet = number > 0,
             "--work" => o.work = number,
             "--sheet" => o.sheet = value.clone(),
-            "--view" => o.view = app::View::named(value),
+            "--view" => view = Some(app::View::named(value)),
             _ => {}
         }
     }
@@ -142,6 +145,7 @@ fn options() -> Options {
             }
         }
     }
+    o.view = view.unwrap_or(o.settings.opens);
     o.tray = tray.unwrap_or(o.demo == 0 && !o.away);
     o.quiet &= o.tray;
     if !colours.is_empty() {
@@ -169,13 +173,17 @@ fn only_one(data: &std::path::Path) -> Option<std::fs::File> {
 
 fn show_the_other() {
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+        FindWindowW, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+        ShowWindow,
     };
     // SAFETY: plain calls on a window that may be gone, which they report and we ignore.
     unsafe {
         if let Ok(window) = FindWindowW(None, windows::core::w!("Alibi")) {
             if IsIconic(window).as_bool() {
                 let _ = ShowWindow(window, SW_RESTORE);
+            } else if !IsWindowVisible(window).as_bool() {
+                // Closed, with its agents going on.
+                let _ = ShowWindow(window, SW_SHOW);
             }
             let _ = SetForegroundWindow(window);
         }
@@ -285,7 +293,7 @@ fn main() {
             theme::resize(options.settings.size, options.settings.room);
             theme::apply(&options.theme, &options.settings.colours, cx);
             motion::allow(options.settings.motion, cx);
-            app::bind_keys(cx);
+            keys::bind(&options.settings.keys, cx);
             let bounds = place(&options, cx);
             let window = WindowOptions {
                 window_bounds: Some(bounds),

@@ -7,6 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{Alibi, View};
+use crate::keys::hint;
 use crate::menu::Of;
 use crate::motion::*;
 use crate::theme::px;
@@ -203,7 +204,7 @@ impl Alibi {
                         .child(knock(icon("question", 15., p.warn), ("knock", waiting)))
                         .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(text))
                         .child(div().text_size(px(12.)).text_color(p.muted).child("Next"))
-                        .child(key_hint("N", &p))
+                        .child(key_hint(&hint("next_waiting"), &p))
                         .on_click(cx.listener(|this, _, window, cx| this.next_waiting(window, cx))),
                 )
             })
@@ -281,7 +282,7 @@ impl Alibi {
                     .pb(px(10.))
                     .child(
                         div().flex_1().child(
-                            button("new", "plus", "New session", "Ctrl N", false, &p)
+                            button("new", "plus", "New session", &hint("new"), false, &p)
                                 .w_full()
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.new_session(window, cx)),

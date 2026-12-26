@@ -56,10 +56,11 @@ impl Alibi {
         if Rc::ptr_eq(&before, &standings) {
             return;
         }
+        let finished = self.settings.call_finished;
         let leads = |id: &Id| (self.world.agents.get(id)).is_some_and(|a| a.parent_id.is_none());
         let mut fresh: Vec<Id> = standings
             .iter()
-            .filter(|(id, s)| s.waits() || s.is_pending() && leads(id))
+            .filter(|(id, s)| s.waits() || finished && s.is_pending() && leads(id))
             .filter(|(id, s)| before.get(id) != Some(s))
             // Accepting or an old check that got old is not news.
             .filter(|(id, s)| s.waits() || before.get(id) == Some(&Standing::Working))
@@ -124,6 +125,20 @@ impl Alibi {
         if let Some(tray) = &self.calls.tray {
             tray.notice(title, text, Some(about), self.settings.sound);
         }
+    }
+
+    /// A notice to see how they look, and whether Windows lets them through.
+    pub fn try_notice(&mut self, cx: &mut Context<Self>) {
+        match &self.calls.tray {
+            Some(tray) => tray.notice(
+                "Fix the cart total".into(),
+                "This is how Alibi calls you.".into(),
+                None,
+                self.settings.sound,
+            ),
+            None => self.problem = Some("There is no icon beside the clock right now.".into()),
+        }
+        cx.notify();
     }
 
     /// What the user did beside the clock.

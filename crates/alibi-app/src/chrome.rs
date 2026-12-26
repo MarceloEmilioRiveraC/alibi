@@ -6,6 +6,8 @@ use gpui_kit::*;
 
 use crate::agents::Filter;
 use crate::app::{Alibi, View};
+use crate::keys::hint;
+use crate::prefs::Page;
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
@@ -159,7 +161,7 @@ impl Alibi {
                     .text_color(p.muted)
                     .child(icon("search", 14., p.muted))
                     .child(div().pr(px(28.)).child("Find or run"))
-                    .child(key_hint("Ctrl K", &p))
+                    .child(key_hint(&hint("find"), &p))
                     .on_click(cx.listener(|this, _, window, cx| this.find_or_run(window, cx))),
             )
             .child(
@@ -176,7 +178,9 @@ impl Alibi {
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
                     .child(icon("gear", 16., p.muted))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(Page::Looks, window, cx)
+                    })),
             )
             .child(control("min", WindowControlArea::Min, "min", "Minimize"))
             .child(control(
@@ -288,7 +292,9 @@ impl Alibi {
                     .cursor_pointer()
                     .hover(|s| s.text_color(p.text))
                     .child(text)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_others(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(Page::Others, window, cx)
+                    }))
             }))
             .children(limits.into_iter().map(|(name, used, resets)| {
                 let near = used >= NEAR;

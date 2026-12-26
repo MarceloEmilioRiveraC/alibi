@@ -138,6 +138,7 @@ pub fn place(project: &Path, worktrees: &Path, name: &str) -> Result<Place, Stri
         let why = String::from_utf8_lossy(&made.stderr);
         return Err(format!("git could not make a worktree: {}", why.trim()));
     }
+    carry_over(project, &folder);
     Ok(Place {
         // A session opened in a part of the project stays in that part.
         folder: folder
@@ -146,6 +147,40 @@ pub fn place(project: &Path, worktrees: &Path, name: &str) -> Result<Place, Stri
             .collect(),
         branch: Some(branch),
     })
+}
+
+/// Takes to a new worktree what git leaves out and the project needs, as the project itself says in
+/// `.worktreeinclude`, the file Claude Code reads for the same. Only what git ignores.
+fn carry_over(project: &Path, to: &Path) {
+    let git = |folder: &Path, args: &[&str]| {
+        let mut command = quiet("git");
+        let out = command.arg("-C").arg(folder).args(args).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        out.status.success().then_some(text)
+    };
+    let Some(root) = git(project, &["rev-parse", "--show-toplevel"]) else {
+        return;
+    };
+    let root = PathBuf::from(root.trim());
+    if !root.join(".worktreeinclude").is_file() {
+        return;
+    }
+    let list = |which: &str| git(&root, &["ls-files", "-o", "-i", "-z", which]).unwrap_or_default();
+    let (wanted, ignored) = (
+        list("--exclude-from=.worktreeinclude"),
+        list("--exclude-standard"),
+    );
+    let ignored: std::collections::HashSet<&str> = ignored.split('\0').collect();
+    for file in wanted
+        .split('\0')
+        .filter(|f| !f.is_empty() && ignored.contains(f))
+    {
+        let target = to.join(file);
+        if let Some(folder) = target.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let _ = std::fs::copy(root.join(file), target);
+    }
 }
 
 /// Called with the call's id and the command when a command starts.
@@ -158,6 +193,8 @@ pub struct Turn {
     pub model: Option<String>,
     /// `None` uses the account Codex is signed in with.
     pub provider: Option<Provider>,
+    /// How long it thinks. Empty is what Codex does by itself.
+    pub effort: String,
     pub folder: PathBuf,
     /// `McpServer::url`, the tools it uses to show its work.
     pub tools: Option<String>,
@@ -201,6 +238,10 @@ impl Worker {
         }
         if let Some(model) = &turn.model {
             command.args(["-m", model]);
+        }
+        if !turn.effort.is_empty() {
+            let set = format!("model_reasoning_effort=\"{}\"", turn.effort);
+            command.args(["-c", &set]);
         }
         if let Some(thread) = &turn.thread {
             command.args(["resume", thread]);
@@ -500,6 +541,7 @@ mod tests {
             thread: None,
             model: Some("tiny".into()),
             provider: Some(Provider::Ollama),
+            effort: String::new(),
             folder: "C:\\work".into(),
             tools: None,
             on_start: Box::new(|_, _| {}),
@@ -541,6 +583,7 @@ mod tests {
             thread: None,
             model: None,
             provider: None,
+            effort: String::new(),
             folder: "C:\\work".into(),
             tools: None,
             on_start: Box::new(|_, _| {}),

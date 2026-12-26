@@ -3,13 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::Alibi;
 use crate::motion::allow;
-use crate::overlay::Overlay;
 use crate::settings::Behind;
 use crate::theme::px;
 use crate::theme::*;
@@ -33,11 +31,6 @@ fn soften(path: &Path) -> Result<Arc<RenderImage>, String> {
 }
 
 impl Alibi {
-    pub fn open_yours(&mut self, cx: &mut Context<Self>) {
-        self.overlay = Some(Overlay::Yours);
-        cx.notify();
-    }
-
     /// Puts what the user chose behind the window. High contrast is always solid.
     pub fn set_behind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let behind = self.settings.behind;
@@ -327,80 +320,72 @@ impl Alibi {
         });
         let built_in = is_built_in(p.name);
 
-        div().size_full().child(
-            div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .gap(px(20.))
-                .p(px(26.))
-                .child(Self::sheet_title("Make it yours"))
-                .child(
-                    div()
-                        .grid()
-                        .grid_cols(6)
-                        .gap(px(6.))
-                        .mx(px(-4.))
-                        .children(looks),
-                )
-                .child(
-                    div()
-                        .grid()
-                        .grid_cols(2)
-                        .gap_x(px(28.))
-                        .gap_y(px(20.))
-                        .child(part("Behind the window", behind.into()))
-                        .child(part("Room between rows", rooms.into()))
-                        .child(part("Colours of the results", states))
-                        .child(part("Size of everything", sizes.into()))
-                        .children(badges)
-                        .child(part("Motion", motion.into())),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(12.))
-                                .text_color(p.muted)
-                                .child("A look is one small file. Share it, or edit it by hand."),
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .pt(px(6.))
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(6)
+                    .gap(px(6.))
+                    .mx(px(-4.))
+                    .children(looks),
+            )
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(2)
+                    .gap_x(px(28.))
+                    .gap_y(px(20.))
+                    .child(part("Behind the window", behind.into()))
+                    .child(part("Room between rows", rooms.into()))
+                    .child(part("Colours of the results", states))
+                    .child(part("Size of everything", sizes.into()))
+                    .children(badges)
+                    .child(part("Motion", motion.into())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .text_color(p.muted)
+                            .child("A look is one small file. Share it, or edit it by hand."),
+                    )
+                    .child(
+                        button(
+                            "edit",
+                            "file",
+                            if built_in {
+                                "Copy to edit"
+                            } else {
+                                "Edit its file"
+                            },
+                            "",
+                            false,
+                            &p,
                         )
-                        .child(
-                            button(
-                                "edit",
-                                "file",
-                                if built_in {
-                                    "Copy to edit"
-                                } else {
-                                    "Edit its file"
-                                },
-                                "",
-                                false,
-                                &p,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.is_demo() {
+                                this.edit_look(cx);
+                            }
+                        })),
+                    )
+                    .child(
+                        button("bring", "plus", "Bring one in", "", false, &p).on_click(
+                            cx.listener(|this, _, window, cx| {
                                 if !this.is_demo() {
-                                    this.edit_look(cx);
+                                    this.bring_look(window, cx);
                                 }
-                            })),
-                        )
-                        .child(
-                            button("bring", "plus", "Bring one in", "", false, &p).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    if !this.is_demo() {
-                                        this.bring_look(window, cx);
-                                    }
-                                }),
-                            ),
-                        )
-                        .child(button("done", "seal", "Done", "Esc", true, &p).on_click(
-                            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-                        )),
-                )
-                .overflow_y_scrollbar(),
-        )
+                            }),
+                        ),
+                    ),
+            )
     }
 }

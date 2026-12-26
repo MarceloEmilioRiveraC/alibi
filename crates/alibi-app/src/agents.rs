@@ -9,6 +9,7 @@ use gpui_kit::*;
 use crate::app::{Alibi, Edge};
 use crate::chrome::meter;
 use crate::live::Start;
+use crate::menu::Of;
 use crate::motion::pulse;
 use crate::sidebar::{standing_color, standing_mark};
 use crate::strip::*;
@@ -303,6 +304,7 @@ impl Alibi {
             // The same one it had, not whatever is the default today.
             model: Some(a.model).filter(|m| !m.is_empty()),
             prompt,
+            effort: String::new(),
             again: Some(id),
         };
         self.start_session(start, window, cx);
@@ -454,6 +456,14 @@ impl Alibi {
                                     .when(a.is_local, |d| d.child(icon("chip", 13., p.muted)))
                                     .child(div().truncate().child(model_name(&a.model))),
                             )
+                            .when(lead, |d| {
+                                d.on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                        this.open_menu(Of::Session(id), e.position, window, cx)
+                                    }),
+                                )
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.agent = Some(id);
                                 cx.notify();
@@ -575,7 +585,11 @@ impl Alibi {
                                                     )
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
-                                                            this.open_session_of(id, window, cx)
+                                                            if this.is_demo() {
+                                                                this.problem = Some("This is the demo: there is no terminal behind this question.".into());
+                                                                return cx.notify();
+                                                            }
+                                                            this.answer(id, window, cx)
                                                         },
                                                     )),
                                                 ),
@@ -598,6 +612,28 @@ impl Alibi {
                                     )
                                 },
                             )
+                            .when(self.settings.arranged.archived.contains(&id), |d| {
+                                d.child(
+                                    div().flex().mt(px(16.)).child(
+                                        button(
+                                            "unarchive",
+                                            "back",
+                                            "Take out of the archive",
+                                            "",
+                                            false,
+                                            &p,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.change(
+                                                    |s| _ = s.arranged.archived.remove(&id),
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                    ),
+                                )
+                            })
                             .when(resumable, |d| {
                                 d.child(
                                     div().flex().mt(px(16.)).child(
@@ -643,13 +679,13 @@ impl Alibi {
                                 },
                             )
                             .children(self.is_worker(id).then(|| self.worker_controls(id, cx)))
-                            .when_some(self.crew.branch(id), |d, branch| {
+                            .when_some(self.own_branch(a), |d, branch| {
                                 d.child(head("Its own branch")).child(
                                     div()
                                         .truncate()
                                         .font_family(MONO)
                                         .text_size(px(12.5))
-                                        .child(branch.to_string()),
+                                        .child(branch),
                                 )
                             })
                             .when_some(self.crew.said(id), |d, said| {

@@ -13,6 +13,7 @@ use alibi_sim::Simulator;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use serde::{Deserialize, Serialize};
 
 use crate::Options;
 use crate::agents::Filter;
@@ -22,9 +23,10 @@ use crate::live::{Found, Live, Missing, Start};
 use crate::menu::{Menu, Undo};
 use crate::motion::{Places, arrive, stamp, tap};
 use crate::others::Others;
-use crate::overlay::Overlay;
+use crate::overlay::{Draft, Overlay};
 use crate::parts::Parts;
 use crate::player::Player;
+use crate::prefs::Page;
 use crate::settings::Settings;
 use crate::shelf::Shelf;
 use crate::sidebar::WIDTHS;
@@ -62,55 +64,15 @@ actions!(
         NextControl,
         PreviousControl,
         TakeBack,
-        Leave
+        Leave,
+        ShowKeys
     ]
 );
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("j", NextTask, Some("Browse")),
-        KeyBinding::new("k", PreviousTask, Some("Browse")),
-        KeyBinding::new("down", NextClaim, Some("Browse")),
-        KeyBinding::new("up", PreviousClaim, Some("Browse")),
-        KeyBinding::new("a", Accept, Some("Browse")),
-        KeyBinding::new("s", SendBack, Some("Browse")),
-        KeyBinding::new("r", CheckAgain, Some("Browse")),
-        KeyBinding::new("ctrl-k", Find, Some("Browse")),
-        // Inside a terminal Ctrl+K belongs to the program, so there it takes Shift too.
-        KeyBinding::new("ctrl-shift-k", Find, Some("Alibi")),
-        KeyBinding::new("ctrl-n", NewSession, Some("Browse")),
-        KeyBinding::new("ctrl-shift-n", NewSession, Some("Alibi")),
-        KeyBinding::new("ctrl-,", OpenSettings, Some("Alibi")),
-        KeyBinding::new("escape", Cancel, Some("Browse")),
-        KeyBinding::new("escape", Cancel, Some("Open")),
-        KeyBinding::new("down", FoundNext, Some("Finding > Input")),
-        KeyBinding::new("up", FoundPrevious, Some("Finding > Input")),
-        KeyBinding::new("n", NextWaiting, Some("Browse")),
-        KeyBinding::new("ctrl-z", TakeBack, Some("Browse")),
-        KeyBinding::new("tab", NextControl, Some("Browse")),
-        KeyBinding::new("shift-tab", PreviousControl, Some("Browse")),
-        KeyBinding::new("tab", NextControl, Some("Open")),
-        KeyBinding::new("shift-tab", PreviousControl, Some("Open")),
-        KeyBinding::new("down", NextControl, Some("Menu")),
-        KeyBinding::new("up", PreviousControl, Some("Menu")),
-        KeyBinding::new("tab", NextControl, Some("Menu")),
-        KeyBinding::new("shift-tab", PreviousControl, Some("Menu")),
-        KeyBinding::new("escape", Leave, Some("Menu")),
-        KeyBinding::new("escape", Leave, Some("Filtering")),
-        KeyBinding::new("alt-left", GoBack, Some("Alibi")),
-        KeyBinding::new("alt-right", GoForward, Some("Alibi")),
-        KeyBinding::new("ctrl-1", ShowWork, Some("Alibi")),
-        KeyBinding::new("ctrl-2", ShowReview, Some("Alibi")),
-        KeyBinding::new("ctrl-3", ShowAgents, Some("Alibi")),
-        KeyBinding::new("ctrl-4", ShowTimeline, Some("Alibi")),
-        KeyBinding::new("ctrl-shift-t", NextTheme, Some("Alibi")),
-        KeyBinding::new("ctrl-b", ToggleSide, Some("Browse")),
-        KeyBinding::new("ctrl-shift-b", ToggleSide, Some("Alibi")),
-    ]);
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum View {
+    #[default]
     Work,
     Review,
     Agents,
@@ -191,6 +153,8 @@ pub struct Alibi {
     pub note: Option<Entity<TextareaState>>,
     /// The note answers the agent's question, and does not send its work back.
     pub note_answers: bool,
+    /// What was closed before it was sent.
+    pub drafts: HashMap<Draft, String>,
     pub crew: Crew,
     pub places: Places,
     pub parts: Parts,
@@ -333,6 +297,7 @@ impl Alibi {
             now_all: Now::default(),
             note: None,
             note_answers: false,
+            drafts: HashMap::new(),
             crew: Crew::default(),
             places: Places::default(),
             parts: Parts::new(cx),
@@ -368,6 +333,7 @@ impl Alibi {
                 name: String::new(),
                 model: options.model.clone(),
                 prompt: options.prompt.clone(),
+                effort: String::new(),
                 again: None,
             };
             // Once the history is here, so that the folder keeps its project.
@@ -376,20 +342,28 @@ impl Alibi {
         this.set_behind(window, cx);
         // Back from an editor, a look may have changed.
         cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() && !this.is_demo() {
-                this.look_at_looks(cx);
+            if window.is_window_active() {
+                // Also when another Alibi, started again, brought this one back.
+                this.calls.hidden = false;
+                if !this.is_demo() {
+                    this.look_at_looks(cx);
+                }
             }
         })
         .detach();
+        // What had the keyboard may leave the window, and then no shortcut would get anywhere.
+        cx.on_focus_lost(window, |this, window, cx| this.take_keys(window, cx))
+            .detach();
         match options.sheet.as_str() {
             "find" => this.find_or_run(window, cx),
-            "settings" => this.open_settings(cx),
-            "yours" => this.open_yours(cx),
-            "others" => this.open_others(cx),
             "how" => this.open_how(cx),
             "back" => this.write_back(window, cx),
             "new" => this.new_session(window, cx),
-            _ => {}
+            sheet => {
+                if let Some(page) = Page::named(sheet) {
+                    this.open_settings(page, window, cx);
+                }
+            }
         }
         this
     }
@@ -585,8 +559,9 @@ impl Alibi {
                 .id(id)
                 .absolute()
                 .top_0()
-                .left(px(-3.))
-                .w(px(6.))
+                // The page is drawn over what is on its side.
+                .left(px(-6.))
+                .w(px(8.))
                 .h_full()
                 .occlude()
                 .cursor_col_resize()
@@ -732,7 +707,12 @@ impl Render for Alibi {
                 this.take_keys(window, cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(Page::Looks, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowKeys, window, cx| {
+                this.open_settings(Page::Keys, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.close_overlay(window, cx)))
             .on_action(cx.listener(|this, _: &FoundNext, _, cx| {
                 this.step_found(1, cx);

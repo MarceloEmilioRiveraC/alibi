@@ -7,6 +7,7 @@ use gpui_kit::*;
 
 use crate::agents::Filter;
 use crate::app::{Alibi, View};
+use crate::keys::hint;
 use crate::overlay::Overlay;
 use crate::sidebar::project_badge;
 use crate::theme::px;
@@ -33,6 +34,8 @@ pub struct Menu {
 pub enum Undo {
     Archived(Id),
     Accepted(Id),
+    /// Work that went back to this agent. It reads it at once, so there is no way back.
+    Sent(Id),
 }
 
 /// How long there is to change your mind.
@@ -107,7 +110,7 @@ impl Alibi {
                     self.open_task(id, cx);
                 }
             }
-            None => {}
+            Some(Undo::Sent(_)) | None => {}
         }
         self.stamped = None;
         cx.notify();
@@ -117,9 +120,18 @@ impl Alibi {
         let p = palette(cx);
         let (undo, at) = self.undo.filter(|(_, at)| self.now - at < REGRET)?;
         let text = match undo {
-            Undo::Archived(_) => "Archived. Find it in Agents, Earlier.",
-            Undo::Accepted(_) => "Accepted.",
+            Undo::Archived(_) => "Archived. Find it in Agents, Earlier.".to_string(),
+            Undo::Accepted(_) => "Accepted.".to_string(),
+            Undo::Sent(agent) => {
+                let name = self
+                    .world
+                    .agents
+                    .get(&agent)
+                    .map_or("the agent", |a| &a.name);
+                format!("Sent back to {name}. It comes here again when it is done.")
+            }
         };
+        let can = !matches!(undo, Undo::Sent(_));
         Some(
             div()
                 .absolute()
@@ -140,7 +152,7 @@ impl Alibi {
                         .items_center()
                         .gap(px(14.))
                         .pl(px(16.))
-                        .pr(px(8.))
+                        .pr(px(if can { 8. } else { 16. }))
                         .py(px(7.))
                         .rounded(px(9.))
                         .border_1()
@@ -148,11 +160,13 @@ impl Alibi {
                         .bg(p.select)
                         .shadow_lg()
                         .child(text)
-                        .child(
-                            button("undo", "back", "Undo", "Ctrl Z", false, &p)
-                                .h(px(28.))
-                                .on_click(cx.listener(|this, _, _, cx| this.take_back(cx))),
-                        ),
+                        .when(can, |d| {
+                            d.child(
+                                button("undo", "back", "Undo", &hint("undo"), false, &p)
+                                    .h(px(28.))
+                                    .on_click(cx.listener(|this, _, _, cx| this.take_back(cx))),
+                            )
+                        }),
                     ("undo-in", at as u64),
                 ))
                 .into_any_element(),
@@ -166,7 +180,10 @@ impl Alibi {
             return;
         };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
-        input.update(cx, |i, cx| i.focus(window, cx));
+        input.update(cx, |i, cx| {
+            i.focus(window, cx);
+            i.select_all(window, cx);
+        });
         let heard = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.rename(window, cx);

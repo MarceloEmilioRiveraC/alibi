@@ -102,6 +102,8 @@ pub struct Start {
     pub name: String,
     pub model: Option<String>,
     pub prompt: Option<String>,
+    /// Empty for what Claude Code does by itself.
+    pub effort: String,
     /// Continue this closed session instead of starting one.
     pub again: Option<Id>,
 }
@@ -116,7 +118,7 @@ impl Alibi {
     pub fn start_session(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
         match self.try_start(&start, cx) {
             Ok(id) => {
-                self.settings.used(&start.folder);
+                self.settings.used(&self.origin(&start.folder));
                 self.settings.save(&self.data);
                 self.overlay = None;
                 self.filter = Filter::All;
@@ -155,6 +157,8 @@ impl Alibi {
         let plan = claude(ClaudeOptions {
             resume,
             model: start.model.clone(),
+            effort: start.effort.clone(),
+            instructions: self.settings.instructions.clone(),
             hook_url: receiver.url().into(),
             settings_dir: private,
             mcp_config: config,
@@ -249,6 +253,8 @@ impl Alibi {
     }
 
     pub fn project_at(&self, folder: &Path) -> Project {
+        // A copy of a project is still that project.
+        let folder = &self.origin(folder);
         let path = folder.display().to_string();
         let known = self.world.projects.values().find(|p| p.path == path);
         known.cloned().unwrap_or_else(|| Project {

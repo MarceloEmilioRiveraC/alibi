@@ -7,6 +7,8 @@ use alibi_core::Id;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::app::View;
+use crate::keys::Keys;
 use crate::tree::By;
 
 const FILE: &str = "settings.json";
@@ -78,6 +80,8 @@ pub struct Settings {
     pub ask_report: bool,
     /// Say it, on the taskbar and beside the clock, when an agent asks or finishes.
     pub call_me: bool,
+    /// Also when a session finishes, and not only when somebody asks.
+    pub call_finished: bool,
     pub sound: bool,
     pub closing: Closing,
     pub place: Option<Place>,
@@ -86,6 +90,19 @@ pub struct Settings {
     /// Workers running at once, with a model on this computer and with an account.
     pub local_workers: u32,
     pub other_workers: u32,
+    /// How a new session starts: its place among those who can lead, a model and an effort, both
+    /// empty for what each program uses by itself.
+    pub leader: usize,
+    pub model: String,
+    pub effort: String,
+    /// New sessions get a copy of the project of their own.
+    pub own_copy: bool,
+    /// What every agent is told before anything else, in the user's words.
+    pub instructions: String,
+    /// The page Alibi opens with.
+    pub opens: View,
+    /// Shortcuts that are not the usual ones.
+    pub keys: Keys,
     /// Folders used before, the last one first.
     pub recent: Vec<PathBuf>,
 }
@@ -108,12 +125,20 @@ impl Default for Settings {
             require_proof: false,
             ask_report: true,
             call_me: true,
+            call_finished: true,
             sound: true,
             closing: Closing::Ask,
             place: None,
             keep_days: 30,
             local_workers: 1,
             other_workers: 4,
+            leader: 0,
+            model: String::new(),
+            effort: String::new(),
+            own_copy: false,
+            instructions: String::new(),
+            opens: View::Work,
+            keys: Keys::new(),
             recent: Vec::new(),
         }
     }

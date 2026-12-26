@@ -16,7 +16,8 @@ macro_rules! icons {
 icons!(
     "proven", "seal", "ring", "outdated", "unproven", "failed", "question", "search", "again",
     "back", "open", "terminal", "file", "image", "server", "note", "plus", "min", "max", "close",
-    "chip", "mark", "play", "pause", "gear", "left", "right", "down", "more", "pin", "pulse"
+    "chip", "mark", "play", "pause", "gear", "left", "right", "down", "more", "pin", "pulse",
+    "bell", "keys", "window", "folder", "copy"
 );
 
 /// Alibi draws only its own icons, so the ones of the component library are not packed.
