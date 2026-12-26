@@ -67,7 +67,10 @@ impl Alibi {
             let result = self.world.result(a.id).filter(|t| t.reviewed_at.is_none());
             return match result.map(|t| self.world.verdict(t)) {
                 Some(verdict) => verdict_word(verdict).into(),
-                None => state_word(a.state).into(),
+                None => match a.ended_at {
+                    Some(at) => format!("{} {}", state_word(a.state), ago(at, self.now)),
+                    None => state_word(a.state).into(),
+                },
             };
         }
         if self.crew.is_in_line(a.id) {

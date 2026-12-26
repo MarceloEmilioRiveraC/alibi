@@ -173,6 +173,11 @@ impl Alibi {
                                     .child(div().text_color(p.muted).child(total.to_string()))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.filter = f;
+                                        // The panel tells about somebody in the list.
+                                        let rows = this.family_order(f);
+                                        if !rows.iter().any(|(id, _)| Some(*id) == this.agent) {
+                                            this.agent = rows.first().map(|(id, _)| *id);
+                                        }
                                         cx.notify();
                                     }))
                             })),
@@ -790,6 +795,8 @@ impl Alibi {
         let usage = self.world.usage(id);
         let context = usage.context_percent;
         let cost = usage.cost_usd.filter(|cost| *cost > 0.);
+        // Some models report more than there is, for a moment.
+        let context = context.map(|used| used.min(100.));
         (context.is_some() || cost.is_some()).then(|| {
             div()
                 .flex()
