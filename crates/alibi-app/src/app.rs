@@ -184,6 +184,8 @@ pub struct Alibi {
     pub seen: HashSet<Id>,
     /// Files of a change that they marked as read, by task and what the change says of them.
     pub read: HashSet<(Id, u64)>,
+    /// Work that git is putting in a commit now.
+    pub committing: HashSet<Id>,
     /// The files of the change that was open last.
     pub files: Option<(Rc<Diff>, Rc<[ChangedFile]>)>,
     /// Whether the window is small, and whether the sidebar is open in it all the same.
@@ -359,6 +361,7 @@ impl Alibi {
             let_go: true,
             seen: HashSet::new(),
             read: HashSet::new(),
+            committing: HashSet::new(),
             files: None,
             tiny: false,
             side_over: false,

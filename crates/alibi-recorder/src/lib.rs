@@ -18,6 +18,7 @@ use alibi_evidence::{
 };
 pub use alibi_evidence::{Act as ShowStep, Film, Walked, can_rerun, home, usual_claim};
 use alibi_store::Store;
+pub use diff::file_in;
 
 /// A fingerprint no folder has: the files changed while the check ran.
 const MOVED: &str = "changed while it ran";

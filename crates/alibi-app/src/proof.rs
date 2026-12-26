@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use alibi_core::{Task, *};
+use alibi_recorder::file_in;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -96,9 +97,9 @@ fn files_in(text: &str) -> Vec<ChangedFile> {
     let mut parts: Vec<(ChangedFile, DefaultHasher)> = Vec::new();
     let mut code = false;
     for line in text.lines() {
-        if let Some(names) = line.strip_prefix("diff --git a/") {
+        if let Some(name) = file_in(line) {
             code = false;
-            let name = names.split(" b/").next().unwrap_or(names).to_string();
+            let name = name.to_string();
             let (added, removed, mark) = (0, 0, 0);
             let part = ChangedFile {
                 name,
@@ -1080,13 +1081,9 @@ fn diff_lines(text: &str, wide: usize) -> Vec<Line> {
     let mut above = true;
     let mut out = Vec::new();
     for line in text.lines() {
-        let (text, tone, at) = if let Some(file) = line.strip_prefix("diff --git a/") {
+        let (text, tone, at) = if let Some(file) = file_in(line) {
             above = true;
-            (
-                file.split(" b/").next().unwrap_or(file).to_string(),
-                Tone::File,
-                None,
-            )
+            (file.to_string(), Tone::File, None)
         } else if above
             && ["--- ", "+++ ", "index ", "new file", "deleted file"]
                 .iter()

@@ -135,6 +135,7 @@ impl Alibi {
             }
         });
         self.menu = None;
+        self.leave_sheet(cx);
         self.overlay = Some(Overlay::Settings(Prefs {
             page,
             sure: false,

@@ -26,7 +26,6 @@ pub struct Commit {
     ready: Option<Result<Ready, String>>,
     /// The files that stay out.
     left_out: BTreeSet<String>,
-    busy: bool,
     problem: Option<String>,
     _heard: Subscription,
 }
@@ -60,9 +59,15 @@ impl Alibi {
         }
         let files = self.files_of_change(id);
         let files: Vec<String> = files.iter().map(|f| f.name.clone()).collect();
+        self.leave_sheet(cx);
         let Some(task) = self.world.tasks.get(&id) else {
             return;
         };
+        if self.committing.contains(&id) {
+            self.problem = Some("git is still committing this work.".into());
+            return cx.notify();
+        }
+        let edited = self.world.edited_files(task);
         let Some(folder) = self.world.agents.get(&task.agent_id).map(|a| a.cwd.clone()) else {
             return;
         };
@@ -82,7 +87,12 @@ impl Alibi {
         });
         let demo = self.is_demo().then(|| {
             let (branch, files) = ("alibi/fix-the-cart".to_string(), files.clone());
-            Ok(Ready { branch, files })
+            let left = Vec::new();
+            Ok(Ready {
+                branch,
+                files,
+                left,
+            })
         });
         let asks = demo.is_none();
         self.overlay = Some(Overlay::Commit(Commit {
@@ -92,7 +102,6 @@ impl Alibi {
             made,
             ready: demo,
             left_out: BTreeSet::new(),
-            busy: false,
             problem: None,
             _heard: heard,
         }));
@@ -100,7 +109,8 @@ impl Alibi {
         if !asks {
             return;
         }
-        let ready = cx.background_spawn(async move { alibi_evidence::to_commit(&folder, &files) });
+        let ready =
+            cx.background_spawn(async move { alibi_evidence::to_commit(&folder, &files, &edited) });
         cx.spawn(async move |this, cx| {
             let ready = ready.await;
             let _ = this.update(cx, |this, cx| {
@@ -128,7 +138,11 @@ impl Alibi {
         let Some(Overlay::Commit(c)) = &mut self.overlay else {
             return;
         };
-        let Some(Ok(ready)) = c.ready.as_ref().filter(|_| !c.busy) else {
+        let Some(Ok(ready)) = c
+            .ready
+            .as_ref()
+            .filter(|_| !self.committing.contains(&c.task))
+        else {
             return;
         };
         let chosen = ready.files.iter().filter(|f| !c.left_out.contains(*f));
@@ -143,7 +157,7 @@ impl Alibi {
         if c.problem.is_some() {
             return cx.notify();
         }
-        c.busy = true;
+        self.committing.insert(c.task);
         cx.notify();
         let (id, folder, branch) = (c.task, c.folder.clone(), ready.branch.clone());
         let total = count(files.len(), "file", "files");
@@ -154,6 +168,7 @@ impl Alibi {
         cx.spawn_in(window, async move |this, cx| {
             let done = done.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.committing.remove(&id);
                 let open = match &mut this.overlay {
                     Some(Overlay::Commit(c)) if c.task == id => Some(c),
                     _ => None,
@@ -171,10 +186,7 @@ impl Alibi {
                         };
                         this.did(Undo::Said(format!("Committed {total} as {name}{place}.")));
                     }
-                    (Err(why), Some(c)) => {
-                        c.busy = false;
-                        c.problem = Some(why);
-                    }
+                    (Err(why), Some(c)) => c.problem = Some(why),
                     (Err(why), None) => this.problem = Some(format!("Not committed: {why}")),
                 }
                 cx.notify();
@@ -203,13 +215,31 @@ impl Alibi {
             None => "Asking git".to_string(),
             Some(Err(why)) => why.clone(),
             Some(Ok(_)) if nothing => {
-                "Nothing to commit: these files are as in the last commit.".into()
+                "Nothing to commit: what is here is as in the last commit.".into()
             }
             Some(Ok(_)) => "These files as they are now. The rest of the project stays as it is, \
                             and nothing is pushed."
                 .into(),
         };
         let can = ready.is_some() && !nothing;
+        let busy = self.committing.contains(&c.task);
+        let left = ready.filter(|r| !r.left.is_empty()).map(|r| {
+            let few = r
+                .left
+                .iter()
+                .take(4)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = match r.left.len().saturating_sub(4) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            format!(
+                "Not in this commit: {few}{more}. Git ignores them here, they are outside this \
+                 folder, or Alibi did not keep what changed in them."
+            )
+        });
         // There from the start, so the keyboard has where to be while git is asked.
         let writes = can || c.ready.is_none();
         let files = ready.map(|r| r.files.clone()).unwrap_or_default();
@@ -284,13 +314,22 @@ impl Alibi {
                     ),
                 )
             })
+            .children(left.map(|text| {
+                div()
+                    .mt(px(10.))
+                    .text_size(px(12.5))
+                    .text_color(p.muted)
+                    .child(text)
+            }))
             .children(c.problem.as_ref().map(|why| {
                 div()
                     .mt(px(10.))
-                    .max_h(px(120.))
-                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .max_h(px(150.))
                     .text_color(p.bad)
-                    .child(why.clone())
+                    .child(div().flex_none().child(why.clone()))
+                    .overflow_y_scrollbar()
             }))
             .child(
                 div()
@@ -299,10 +338,10 @@ impl Alibi {
                     .gap(px(8.))
                     .pt(px(16.))
                     .when(can, |d| {
-                        let word = if c.busy { "Committing" } else { "Commit" };
+                        let word = if busy { "Committing" } else { "Commit" };
                         d.child(
                             button("commit-now", "commit", word, "Ctrl Enter", true, &p)
-                                .when(c.busy, |b| b.opacity(0.6))
+                                .when(busy, |b| b.opacity(0.6))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.commit(window, cx)),
                                 ),

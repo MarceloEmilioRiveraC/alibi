@@ -260,6 +260,7 @@ impl Alibi {
                 this.rename(window, cx);
             }
         });
+        self.leave_sheet(cx);
         self.overlay = Some(Overlay::Rename {
             session: id,
             name: input,

@@ -29,6 +29,13 @@ pub fn add(out: &mut Diff, path: &str, before: Option<&[u8]>, after: &[u8]) {
     );
 }
 
+/// The file a line of a change starts, if it starts one. Its name is there twice, and can have
+/// anything inside.
+pub fn file_in(line: &str) -> Option<&str> {
+    let names = line.strip_prefix("diff --git a/")?;
+    names.get(..names.len().checked_sub(3)? / 2)
+}
+
 /// `src/cart.test.ts`, `tests/cart.rs`, `test_cart.py`, `CartTest.java`.
 fn is_test(path: &str) -> bool {
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -53,8 +60,8 @@ impl Diff {
         let mut code = false;
         let mut found = Vec::new();
         for line in self.text.lines() {
-            if let Some(names) = line.strip_prefix("diff --git a/") {
-                path = names.split(" b/").next().unwrap_or_default();
+            if let Some(name) = file_in(line) {
+                path = name;
                 code = false;
             } else if line.starts_with("@@ ") {
                 code = true;
@@ -79,6 +86,10 @@ mod tests {
         add(&mut diff, "test/more.js", Some(b"a\n"), b"a\nb\n");
         add(&mut diff, "src/total.test.js", Some(b"a\nb\n"), b"a\nc\n");
         add(&mut diff, "src/latest.js", Some(b"a\n"), b"b\n");
+        assert_eq!(
+            file_in("diff --git a/plan b/x.txt b/plan b/x.txt"),
+            Some("plan b/x.txt")
+        );
         add(&mut diff, "tests/a.sql", Some(b"-- keep\nx\n"), b"x\n");
         assert_eq!(diff.rewritten_tests(), ["src/total.test.js", "tests/a.sql"]);
     }

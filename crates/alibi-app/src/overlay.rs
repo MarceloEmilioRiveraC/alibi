@@ -142,7 +142,8 @@ impl Alibi {
         self.note.is_some()
     }
 
-    pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Before another sheet comes, or none: what is written in this one is kept.
+    pub fn leave_sheet(&mut self, cx: &mut Context<Self>) {
         if let Some(Overlay::New { name, task, .. }) = &self.overlay {
             let blank =
                 name.read(cx).value().trim().is_empty() && task.read(cx).value().trim().is_empty();
@@ -153,6 +154,10 @@ impl Alibi {
             Some(Overlay::Commit(commit)) => self.keep_commit(&commit, cx),
             _ => {}
         }
+    }
+
+    pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_sheet(cx);
         self.put_aside(cx);
         self.take_keys(window, cx);
         cx.notify();
@@ -204,6 +209,7 @@ impl Alibi {
                     _ => {}
                 },
             );
+        self.leave_sheet(cx);
         self.overlay = Some(Overlay::Find {
             query,
             at: 0,
@@ -404,6 +410,7 @@ impl Alibi {
             cx.notify();
             return;
         }
+        self.leave_sheet(cx);
         if let Some(kept) = self.kept_new.pop() {
             if let Overlay::New { name, .. } = &kept {
                 name.update(cx, |n, cx| n.focus(window, cx));
@@ -816,6 +823,7 @@ impl Alibi {
     // ---- settings
 
     pub fn open_how(&mut self, cx: &mut Context<Self>) {
+        self.leave_sheet(cx);
         self.overlay = Some(Overlay::How);
         cx.notify();
     }

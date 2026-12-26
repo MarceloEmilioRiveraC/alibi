@@ -312,6 +312,15 @@ impl World {
         })
     }
 
+    /// The files the agent wrote in for a task, as it called them.
+    pub fn edited_files(&self, task: &Task) -> Vec<String> {
+        let edits = self.task_events(task).iter();
+        let edits = edits.filter(|e| e.kind == EventKind::Edit);
+        edits
+            .filter_map(|e| Some(e.path.as_deref()?.to_string()))
+            .collect()
+    }
+
     /// Finished work that made a claim or changed files, and that you have not reviewed. The most
     /// urgent first, then the oldest.
     pub fn review_queue(&self) -> Vec<(&Task, Verdict)> {

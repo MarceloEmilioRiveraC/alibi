@@ -185,14 +185,7 @@ impl Alibi {
     /// Whether it can end now, or asks first. `for_good` is when the user said to end, and not
     /// only to close the window.
     fn may_close(&mut self, for_good: bool, cx: &mut Context<Self>) -> bool {
-        if let Some(Overlay::Commit(_)) = &self.overlay
-            && let Some(Overlay::Commit(commit)) = self.overlay.take()
-        {
-            self.keep_commit(&commit, cx);
-        }
-        if let Some(Overlay::New { .. }) = &self.overlay {
-            self.kept_new.extend(self.overlay.take());
-        }
+        self.leave_sheet(cx);
         self.put_aside(cx);
         let sure = self.calls.leaving || !for_good && self.settings.closing == Closing::Leave;
         if sure || !self.has_company() {
