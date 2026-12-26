@@ -53,7 +53,7 @@ impl Capture {
 }
 
 /// Git Bash, found next to the installed git. Never a bare `bash`, which may be WSL.
-fn git_bash() -> Option<PathBuf> {
+pub fn git_bash() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     // git.exe lives in `Git\cmd` or `Git\mingw64\bin`.
     let beside_git = std::env::split_paths(&path)

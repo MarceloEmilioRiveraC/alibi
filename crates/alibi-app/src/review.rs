@@ -111,6 +111,8 @@ impl Alibi {
                     more.len() + 1
                 )),
             });
+        // Until the user is on that change, accepting is not what comes next.
+        let read_first = rewritten.is_some() && self.claim + 1 != rows;
         let answerable = self.is_demo()
             || self.is_worker(task.agent_id)
             || self.session_of(task.agent_id).is_some();
@@ -145,13 +147,13 @@ impl Alibi {
                                 .flex_col()
                                 .size_full()
                                 .px(px(28.))
-                                .pt(px(26.))
+                                .pt(px(if narrow { 12. } else { 26. }))
                                 .pb(px(20.))
                                 .child(
                                     div()
                                         .font_family(DISPLAY)
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(27.))
+                                        .text_size(px(if narrow { 21. } else { 27. }))
                                         .line_height(relative(1.2))
                                         .child(task.title.clone()),
                                 )
@@ -162,8 +164,8 @@ impl Alibi {
                                     div()
                                         .flex()
                                         .gap(px(10.))
-                                        .mt(px(20.))
-                                        .mb(px(18.))
+                                        .mt(px(if narrow { 10. } else { 20. }))
+                                        .mb(px(if narrow { 10. } else { 18. }))
                                         .child(div().pt(px(3.)).child(land(
                                             verdict_icon(verdict, 18., &p),
                                             SharedString::from(format!(
@@ -197,8 +199,8 @@ impl Alibi {
                                                         .named(text.clone(), &p)
                                                         .mt(px(4.))
                                                         .cursor_pointer()
-                                                        .text_color(p.muted)
-                                                        .hover(|s| s.text_color(p.text))
+                                                        .text_color(p.warn)
+                                                        .hover(|s| s.underline())
                                                         .child(text)
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
@@ -208,7 +210,6 @@ impl Alibi {
                                                 })),
                                         ),
                                 )
-                                .children(self.report_card(&task, cx).map(|card| card.mb(px(18.))))
                                 .child(self.places.glide(
                                     "claims",
                                     div().flex().flex_col(),
@@ -221,6 +222,7 @@ impl Alibi {
                                     },
                                     lines,
                                 ))
+                                .children(self.report_card(&task, cx).map(|card| card.mt(px(18.))))
                                 .child(self.how_it_went(&task, cx))
                                 .overflow_y_scrollbar(),
                         ),
@@ -236,7 +238,7 @@ impl Alibi {
                                 .flex_wrap()
                                 .gap(px(8.))
                                 .px(px(28.))
-                                .py(px(14.))
+                                .py(px(if narrow { 9. } else { 14. }))
                                 .border_t_1()
                                 .border_color(p.line)
                                 .child(
@@ -245,7 +247,7 @@ impl Alibi {
                                         "seal",
                                         last_word,
                                         "A",
-                                        verdict == Verdict::Proven,
+                                        verdict == Verdict::Proven && !read_first,
                                         &p,
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| this.stamp(cx))),

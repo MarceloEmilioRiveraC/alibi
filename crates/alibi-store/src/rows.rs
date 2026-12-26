@@ -143,8 +143,8 @@ impl Store {
         )?;
         self.read_past(&mut out)?;
         self.read(
-            "SELECT agent_id, context_percent, cost_usd, five_hour_percent, seven_day_percent
-             FROM usage",
+            "SELECT agent_id, context_percent, cost_usd, five_hour_percent, seven_day_percent,
+                    five_hour_resets, seven_day_resets, at FROM usage",
             &mut out,
             |r| {
                 Ok(Some(Change::Usage {
@@ -154,6 +154,9 @@ impl Store {
                         cost_usd: r.get(2)?,
                         five_hour_percent: r.get(3)?,
                         seven_day_percent: r.get(4)?,
+                        five_hour_resets: r.get(5)?,
+                        seven_day_resets: r.get(6)?,
+                        at: r.get(7)?,
                     },
                 }))
             },
@@ -344,13 +347,16 @@ fn write(c: &Connection, change: &Change) -> Result<()> {
         ),
         Change::Usage { agent_id, usage: u } => run(
             c,
-            "INSERT OR REPLACE INTO usage VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO usage VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 agent_id,
                 u.context_percent,
                 u.cost_usd,
                 u.five_hour_percent,
-                u.seven_day_percent
+                u.seven_day_percent,
+                u.five_hour_resets,
+                u.seven_day_resets,
+                u.at
             ],
         ),
         Change::Tree { cwd, hash } => run(

@@ -47,6 +47,7 @@ fn every_hook_is_in_the_settings_and_resume_keeps_the_id() {
         hook_url: "http://127.0.0.1:1/hook/t".into(),
         settings_dir: "C:/alibi".into(),
         mcp_config: None,
+        status_line: None,
     });
     assert_eq!(plan.args[..4], ["--resume", "abc", "--model", "haiku"]);
     assert!(!plan.args.contains(&"--session-id".to_string()));

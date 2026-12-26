@@ -238,5 +238,9 @@ pub struct Usage {
     pub context_percent: Option<f32>,
     pub cost_usd: Option<f32>,
     pub five_hour_percent: Option<f32>,
+    pub five_hour_resets: Option<Millis>,
     pub seven_day_percent: Option<f32>,
+    pub seven_day_resets: Option<Millis>,
+    /// When it was said. The limits belong to the account, so the last word counts.
+    pub at: Option<Millis>,
 }

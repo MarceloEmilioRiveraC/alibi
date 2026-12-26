@@ -12,6 +12,7 @@ use gpui_kit::*;
 use crate::app::{Alibi, View};
 use crate::live::{Start, folder_name, returned};
 use crate::motion::drop_in;
+use crate::settings::Closing;
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
@@ -38,6 +39,8 @@ pub enum Overlay {
     How,
     Yours,
     Others,
+    /// The window closes while agents work.
+    Leaving,
     Rename {
         session: Id,
         name: Entity<InputState>,
@@ -72,6 +75,7 @@ const LEADERS: [(&str, &str); 3] = [
 enum Run {
     Task(Id),
     Agent(Id),
+    Answer(Id),
     View(View),
     New,
     Settings,
@@ -139,6 +143,10 @@ impl Alibi {
             run,
         };
         let mut items: Vec<Item> = Vec::new();
+        for a in self.waiting_for_you() {
+            let asked = format!("{}: {}", a.name, self.doing_now(a));
+            items.push(item("question", &asked, "Answer".into(), Run::Answer(a.id)));
+        }
         for (t, v) in self.world.review_queue() {
             items.push(item(
                 verdict_name(v),
@@ -223,6 +231,7 @@ impl Alibi {
         match run {
             Run::Task(id) => self.open_task(id, cx),
             Run::Agent(id) => self.open_session_of(id, window, cx),
+            Run::Answer(id) => self.answer(id, window, cx),
             Run::View(view) => self.open_tab(view, cx),
             Run::New => self.new_session(window, cx),
             Run::Settings => self.open_settings(cx),
@@ -460,6 +469,62 @@ impl Alibi {
             )
     }
 
+    // ---- closing with agents at work
+
+    fn draw_leaving(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let standings = &self.now_all.standings;
+        let working = standings.values().filter(|s| **s == Standing::Working);
+        let title = match working.count() {
+            0 => "Your sessions are still open".to_string(),
+            1 => "1 agent is working".to_string(),
+            n => format!("{n} agents are working"),
+        };
+        let way = |id: &'static str, image, label, to: Closing, first: bool| {
+            button(id, image, label, "", first, &p).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.close_overlay(window, cx);
+                    if to == Closing::Stay {
+                        return this.hide(window);
+                    }
+                    this.calls.leaving = true;
+                    cx.quit();
+                },
+            ))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(24.))
+            .child(Self::sheet_title(&title))
+            .child(div().text_color(p.muted).child(
+                "Without the window they go on, and the icon beside the clock brings it back. \
+                 Stopped, each one waits where it was until you continue it.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .pt(px(12.))
+                    .when(self.calls.tray.is_some(), |d| {
+                        d.child(way("stay", "play", "Let them go on", Closing::Stay, true))
+                    })
+                    .child(way(
+                        "leave",
+                        "failed",
+                        "Stop them and close",
+                        Closing::Leave,
+                        false,
+                    ))
+                    .child(
+                        button("cancel", "close", "Cancel", "Esc", false, &p).on_click(
+                            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                        ),
+                    ),
+            )
+    }
+
     // ---- settings
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -522,6 +587,7 @@ impl Alibi {
             Overlay::How => (640., self.draw_how(cx).into_any_element()),
             Overlay::Yours => (800., self.draw_yours(cx).into_any_element()),
             Overlay::Others => (780., self.draw_others(cx).into_any_element()),
+            Overlay::Leaving => (460., self.draw_leaving(cx).into_any_element()),
             Overlay::Rename { name, .. } => (420., self.draw_rename(name, cx).into_any_element()),
         };
         Some(

@@ -13,7 +13,7 @@ pub use command::{
 };
 pub use files::{Fingerprinter, fingerprint, home, is_private, may_copy, place};
 pub use redact::redact;
-pub use rerun::{RerunResult, rerun};
+pub use rerun::{RerunResult, git_bash, rerun};
 pub use walk::{Act, Film, Walked, is_local, walk};
 
 #[derive(Debug, thiserror::Error)]

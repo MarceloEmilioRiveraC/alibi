@@ -6,7 +6,7 @@ use alibi_core::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::agents::{Filter, state_mark};
+use crate::agents::Filter;
 use crate::app::Alibi;
 use crate::strip::*;
 use crate::theme::px;
@@ -329,7 +329,7 @@ impl Alibi {
                                 .w(px(NAMES))
                                 .pl(px(16. + 16. * depth as f32))
                                 .pr(px(14.))
-                                .child(state_mark(a.state, &p))
+                                .child(self.mark_of(a, &p))
                                 .child(
                                     div()
                                         .flex_1()

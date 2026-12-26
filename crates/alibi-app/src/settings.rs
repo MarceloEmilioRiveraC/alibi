@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 
 use alibi_core::Id;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::tree::By;
+
+const FILE: &str = "settings.json";
 
 /// What is behind the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +19,25 @@ pub enum Behind {
     Solid,
     Wallpaper,
     Picture,
+}
+
+/// What closing the window does while agents work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Closing {
+    #[default]
+    Ask,
+    /// Only the window goes. The agents go on, and the icon beside the clock brings it back.
+    Stay,
+    Leave,
+}
+
+/// Where the window was.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub at: (f32, f32),
+    pub size: (f32, f32),
+    pub maximized: bool,
 }
 
 /// How the user arranged the list of sessions.
@@ -42,6 +64,10 @@ pub struct Settings {
     /// How big everything is, 1 being the usual, and how much room rows get.
     pub size: f32,
     pub room: f32,
+    /// How wide the list of sessions and the panel about an agent are.
+    pub side: f32,
+    pub side_shown: bool,
+    pub about: f32,
     pub behind: Behind,
     pub picture: Option<PathBuf>,
     pub arranged: Arranged,
@@ -50,8 +76,11 @@ pub struct Settings {
     pub require_proof: bool,
     /// Ask for a short report, with a recording if a page changed.
     pub ask_report: bool,
-    /// Flash the taskbar button when an agent needs an answer.
+    /// Say it, on the taskbar and beside the clock, when an agent asks or finishes.
     pub call_me: bool,
+    pub sound: bool,
+    pub closing: Closing,
+    pub place: Option<Place>,
     /// Days that finished work is kept.
     pub keep_days: u32,
     /// Workers running at once, with a model on this computer and with an account.
@@ -69,6 +98,9 @@ impl Default for Settings {
             motion: true,
             size: 1.,
             room: 1.,
+            side: crate::sidebar::WIDTH,
+            side_shown: true,
+            about: 380.,
             behind: Behind::Solid,
             picture: None,
             arranged: Arranged::default(),
@@ -76,6 +108,9 @@ impl Default for Settings {
             require_proof: false,
             ask_report: true,
             call_me: true,
+            sound: true,
+            closing: Closing::Ask,
+            place: None,
             keep_days: 30,
             local_workers: 1,
             other_workers: 4,
@@ -85,15 +120,51 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn load(dir: &Path) -> Self {
-        let text = std::fs::read_to_string(dir.join("settings.json")).unwrap_or_default();
-        serde_json::from_str(&text).unwrap_or_default()
+    /// What the user chose, and what is wrong with the file if somebody left a mistake in it.
+    /// One bad value does not take the others with it.
+    pub fn load(dir: &Path) -> (Self, Option<String>) {
+        let file = dir.join(FILE);
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            return (Self::default(), None);
+        };
+        let read = match serde_json::from_str::<Map<String, Value>>(&text) {
+            Ok(read) => read,
+            Err(e) => {
+                // The next save would write over it, and with it over every name and pin.
+                let kept = dir.join("settings.unread.json");
+                let _ = std::fs::write(&kept, text);
+                let why = format!(
+                    "settings.json could not be read ({e}), so this is the usual setup. Your file is kept in {}.",
+                    kept.display()
+                );
+                return (Self::default(), Some(why));
+            }
+        };
+        let mut chosen = Self::default();
+        let mut wrong = Vec::new();
+        for (name, value) in read {
+            let mut all = serde_json::to_value(&chosen).unwrap_or_default();
+            all[&name] = value;
+            match serde_json::from_value(all) {
+                Ok(better) => chosen = better,
+                Err(_) => wrong.push(name),
+            }
+        }
+        let problem = (!wrong.is_empty()).then(|| {
+            let names = wrong.join(", ");
+            format!("settings.json has a value that could not be used: {names}.")
+        });
+        (chosen, problem)
     }
 
     pub fn save(&self, dir: &Path) {
         if let Ok(text) = serde_json::to_string_pretty(self) {
             let _ = std::fs::create_dir_all(dir);
-            let _ = std::fs::write(dir.join("settings.json"), text);
+            // In one move, so closing in the middle never leaves half a file.
+            let new = dir.join("settings.new.json");
+            if std::fs::write(&new, text).is_ok() {
+                let _ = std::fs::rename(&new, dir.join(FILE));
+            }
         }
     }
 
@@ -101,5 +172,38 @@ impl Settings {
         self.recent.retain(|f| f != folder);
         self.recent.insert(0, folder.into());
         self.recent.truncate(8);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mistake_in_the_file_does_not_cost_the_rest() {
+        let dir = std::env::temp_dir().join(format!("alibi-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut mine = Settings {
+            size: 1.15,
+            ..Default::default()
+        };
+        mine.arranged.names.insert(7, "Cart".into());
+        mine.save(&dir);
+        let (read, problem) = Settings::load(&dir);
+        assert_eq!((read.size, problem), (1.15, None));
+
+        let good = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        let odd = good.replace("\"size\": 1.15", "\"size\": \"big\"");
+        assert_ne!(good, odd);
+        std::fs::write(dir.join(FILE), odd).unwrap();
+        let (read, problem) = Settings::load(&dir);
+        assert_eq!((read.size, read.arranged.names[&7].as_str()), (1., "Cart"));
+        assert!(problem.unwrap().contains("size"));
+
+        std::fs::write(dir.join(FILE), &good[..good.len() - 9]).unwrap();
+        assert!(Settings::load(&dir).1.is_some());
+        let kept = std::fs::read_to_string(dir.join("settings.unread.json")).unwrap();
+        assert_eq!(kept, good[..good.len() - 9]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

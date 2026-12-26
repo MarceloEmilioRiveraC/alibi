@@ -91,6 +91,9 @@ fn what_was_recorded_rebuilds_the_same_world() {
     let usage = Usage {
         context_percent: Some(40.5),
         cost_usd: Some(1.25),
+        five_hour_percent: Some(12.),
+        five_hour_resets: Some(9_000),
+        at: Some(8_000),
         ..Usage::default()
     };
     store

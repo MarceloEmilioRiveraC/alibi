@@ -103,7 +103,13 @@ impl Alibi {
         }
     }
 
-    fn lines(&mut self, key: &str, diff: bool) -> Option<Rc<[Line]>> {
+    /// The text of a proof in lines. What a program said is cut where the page ends, after
+    /// `wide` characters. Code keeps its shape, and is moved sideways.
+    fn lines(&mut self, key: &str, diff: bool, wide: usize) -> Option<Rc<[Line]>> {
+        if wide != self.page_wide {
+            self.page_wide = wide;
+            self.lines.clear();
+        }
         if let Some(lines) = self.lines.get(key) {
             return Some(lines.clone());
         }
@@ -112,7 +118,8 @@ impl Alibi {
         let lines: Rc<[Line]> = if diff {
             diff_lines(&text)
         } else {
-            output_lines(&text)
+            let lines = output_lines(&text).into_iter();
+            lines.flat_map(|line| wrap(line, wide)).collect()
         }
         .into();
         self.lines.insert(key.into(), lines.clone());
@@ -151,7 +158,13 @@ impl Alibi {
                 self.recording(e, window, cx).into_any_element()
             }
             (Some(e), _) if e.kind != EvidenceKind::Note || e.blob.is_some() => {
-                self.exhibit(e, cx).into_any_element()
+                let side = match self.settings.side_shown {
+                    true => px(self.settings.side),
+                    false => px(0.),
+                };
+                let all = window.viewport_size().width - side;
+                let wide = characters(if narrow { all } else { all * 0.48 }, window);
+                self.exhibit(e, wide, cx).into_any_element()
             }
             (note, Some(_)) => self.no_proof(note.as_ref(), cx).into_any_element(),
             (_, None) if self.world.edited(task) => self.changes(task, cx).into_any_element(),
@@ -276,7 +289,12 @@ impl Alibi {
             })
     }
 
-    fn exhibit(&mut self, e: &Evidence, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn exhibit(
+        &mut self,
+        e: &Evidence,
+        wide: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let p = palette(cx);
         let title = if e.kind == EvidenceKind::Files {
             e.summary.clone()
@@ -291,7 +309,7 @@ impl Alibi {
         let lines = e
             .blob
             .as_deref()
-            .and_then(|b| self.lines(b, e.kind == EvidenceKind::Files));
+            .and_then(|b| self.lines(b, e.kind == EvidenceKind::Files, wide));
         let detail = format!("{}, {}", checked_by(e), ago(e.created_at, self.now));
         let empty = lines.as_ref().is_none_or(|l| l.is_empty());
         div()
@@ -442,6 +460,44 @@ fn shape(picture: &Image) -> f32 {
         (ImageFormat::Png, Some(w), Some(h)) if h > 0. => w / h,
         _ => 16. / 10.,
     }
+}
+
+/// How many characters fit in a line of a page this wide.
+fn characters(width: Pixels, window: &Window) -> usize {
+    let text = window.text_system();
+    let size = px(12.5);
+    let one = text.advance(text.resolve_font(&font(MONO)), size, 'm');
+    let one = one.map_or(size * 0.6, |a| a.width);
+    // The margins, and the place of the scrollbar.
+    (((width - px(48.)) / one) as usize).max(24)
+}
+
+/// Cuts a long line at a space if there is one near the end. The rest goes under it, a little in.
+fn wrap(line: Line, wide: usize) -> Vec<Line> {
+    const IN: &str = "    ";
+    let mut out = Vec::new();
+    let mut rest = line.text.to_string();
+    while let Some((end, _)) = rest.char_indices().nth(wide) {
+        let near = rest[..end].rfind(' ').filter(|at| *at > end / 2);
+        let cut = near.map_or(end, |at| at + 1);
+        // Only spaces before it would make no progress.
+        let cut = if rest[..cut].trim().is_empty() {
+            end
+        } else {
+            cut
+        };
+        let next = format!("{IN}{}", rest[cut..].trim_start());
+        rest.truncate(cut);
+        out.push(Line {
+            text: std::mem::replace(&mut rest, next).into(),
+            ..line
+        });
+    }
+    out.push(Line {
+        text: rest.into(),
+        ..line
+    });
+    out
 }
 
 /// Text of any length: only the lines on screen are drawn.
@@ -631,5 +687,34 @@ mod tests {
             .map(|l| l.tone)
             .collect();
         assert!(tones == [Tone::Good, Tone::BadLine]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_long_line_is_cut_at_a_space_and_nothing_is_lost() {
+        let cut = |text: &str, wide| -> Vec<String> {
+            let line = Line {
+                text: text.to_string().into(),
+                tone: Tone::Bad,
+                number: None,
+            };
+            let all = wrap(line, wide);
+            assert!(all.iter().all(|l| l.tone == Tone::Bad));
+            all.iter().map(|l| l.text.to_string()).collect()
+        };
+        assert_eq!(cut("short", 24), ["short"]);
+        let text = "FAIL expiry.test.ts > rejects a coupon the day after it expires";
+        let lines = cut(text, 30);
+        assert!(lines.iter().all(|l| l.chars().count() <= 30), "{lines:?}");
+        let words = |t: &str| t.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert_eq!(words(&lines.join(" ")), words(text));
+        // One word that never ends, with characters of several bytes, and only spaces.
+        assert_eq!(cut(&"\u{e9}".repeat(70), 24).len(), 4);
+        assert!(cut(&" ".repeat(90), 24).len() < 6);
     }
 }

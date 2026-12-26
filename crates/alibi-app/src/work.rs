@@ -62,7 +62,11 @@ impl Alibi {
             return choice.text.clone();
         }
         if !a.state.is_live() {
-            return state_word(a.state).into();
+            let result = self.world.result(a.id).filter(|t| t.reviewed_at.is_none());
+            return match result.map(|t| self.world.verdict(t)) {
+                Some(verdict) => verdict_word(verdict).into(),
+                None => state_word(a.state).into(),
+            };
         }
         if self.crew.is_in_line(a.id) {
             return "Waiting for its turn".into();
@@ -110,10 +114,13 @@ impl Alibi {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = palette(cx);
-        let counts = self.world.counts();
-        let title = match counts.working {
-            0 => "No agent is working".to_string(),
-            n => format!("{} working", count(n, "agent", "agents")),
+        let waiting: Vec<Id> = self.waiting_for_you().iter().map(|a| a.id).collect();
+        let working = self.world.counts().working;
+        let title = match (waiting.len(), working) {
+            (0, 0) => "No agent is working".to_string(),
+            (0, n) => format!("{} working", count(n, "agent", "agents")),
+            (1, _) => "1 needs you".to_string(),
+            (n, _) => format!("{n} need you"),
         };
         let earlier = self.world.children(None).filter(|a| !open.contains(&a.id));
         let mut earlier: Vec<&Agent> = earlier.collect();
@@ -151,14 +158,16 @@ impl Alibi {
                                 .items_end()
                                 .justify_between()
                                 .gap(px(16.))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .child(page_title(&title))
-                                        .child(div().text_color(p.muted).child(places.join(", "))),
-                                )
+                                .child(div().min_w_0().child(page_title(&title)).child(
+                                    self.standing_line(
+                                        if waiting.is_empty() { 0 } else { working },
+                                        &places.join(", "),
+                                        cx,
+                                    ),
+                                ))
                                 .when(!open.is_empty() && !narrow, |d| d.child(self.legend(cx))),
                         )
+                        .children(self.who_waits(&waiting, cx))
                         .child(self.woven(&open, narrow, cx))
                         .when(!earlier.is_empty(), |d| {
                             d.child(div().h(px(18.)))
@@ -168,6 +177,144 @@ impl Alibi {
                 )
                 .overflow_y_scrollbar(),
         )
+    }
+
+    /// How the rest of the work stands: "1 check failed", "1 no evidence", "19 working in
+    /// storefront". Each result opens the first one like it.
+    fn standing_line(&self, working: usize, places: &str, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        let queue = self.world.review_queue();
+        // What failed or is in doubt has work left. What is proven only waits to be accepted.
+        let kinds = [
+            (Verdict::Failed, "failed"),
+            (Verdict::Unproven, "without evidence"),
+            (Verdict::Outdated, "out of date"),
+            (Verdict::Proven, "proven"),
+        ];
+        let results = kinds.into_iter().filter_map(|(kind, words)| {
+            let mut like = queue.iter().filter(|(_, v)| *v == kind);
+            let first = like.next()?.0.id;
+            let text = format!("{} {words}", like.count() + 1);
+            let chip = div()
+                .id(words)
+                .named(text.clone(), &p)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .text_color(if kind == Verdict::Proven {
+                    p.muted
+                } else {
+                    p.text
+                })
+                .hover(|s| s.text_color(p.text).underline())
+                .child(verdict_icon(kind, 14., &p))
+                .child(text)
+                .on_click(cx.listener(move |this, _, _, cx| this.open_task(first, cx)));
+            Some(chip)
+        });
+        let about = match (working, places) {
+            (0, places) => places.to_string(),
+            (n, "") => format!("{n} working"),
+            (n, places) => format!("{n} working in {places}"),
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_x(px(18.))
+            .gap_y(px(4.))
+            .mt(px(3.))
+            .children(results)
+            .when(!about.is_empty(), |d| {
+                d.child(div().text_color(p.muted).child(about))
+            })
+    }
+
+    /// Everyone who stopped for the user, before anything else, each with the way to answer.
+    fn who_waits(&self, waiting: &[Id], cx: &mut Context<Self>) -> Option<Div> {
+        const MOST: usize = 4;
+        let p = palette(cx);
+        let rows = waiting.iter().take(MOST).enumerate().filter_map(|(i, id)| {
+            let (id, a) = (*id, self.world.agents.get(id)?);
+            let boss = a.parent_id.and_then(|b| self.world.agents.get(&b));
+            let decides = self.world.decision(id);
+            let best = decides.and_then(|q| q.options.get(q.pick));
+            let row = div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(14.))
+                .py(px(9.))
+                .when(i > 0, |d| d.border_t_1().border_color(p.line))
+                .child(icon("question", 16., p.warn))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(self.doing_now(a)),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(p.muted)
+                                .child(match (boss, best) {
+                                    (_, Some(best)) => {
+                                        format!(
+                                            "{}, recommends: {}",
+                                            a.name,
+                                            best.label.to_lowercase()
+                                        )
+                                    }
+                                    (Some(boss), _) => format!("{}, for {}", a.name, boss.name),
+                                    _ => a.name.clone(),
+                                }),
+                        ),
+                )
+                .child(
+                    button(
+                        ("answer", id as u64),
+                        "back",
+                        if decides.is_some() {
+                            "Decide"
+                        } else {
+                            "Answer"
+                        },
+                        "",
+                        i == 0,
+                        &p,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.answer(id, window, cx))),
+                );
+            Some(row)
+        });
+        let rows: Vec<Div> = rows.collect();
+        let more = waiting.len().saturating_sub(MOST);
+        (!rows.is_empty()).then(|| {
+            div()
+                .mt(px(18.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(p.line)
+                .bg(p.hover.opacity(0.5))
+                .children(rows)
+                .when(more > 0, |d| {
+                    d.child(
+                        div()
+                            .px(px(14.))
+                            .py(px(8.))
+                            .border_t_1()
+                            .border_color(p.line)
+                            .text_size(px(12.))
+                            .text_color(p.muted)
+                            .child(format!("{more} more. Press N to go through all of them.")),
+                    )
+                })
+        })
     }
 
     fn earlier_row(&self, a: &Agent, cx: &mut Context<Self>) -> impl IntoElement + use<> {

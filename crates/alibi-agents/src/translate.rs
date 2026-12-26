@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use alibi_core::{
     Agent, AgentState, Change, Claim, ClaimSource, Event, EventKind, Evidence, Id, Level, Report,
-    Step, StepState, Task, new_id, now,
+    Step, StepState, Task, Usage, new_id, now,
 };
 use alibi_evidence::{home, redact};
 use serde_json::Value;
@@ -71,6 +71,7 @@ pub const SAME_WORK: &str = "[Alibi] ";
 
 pub struct Translator {
     main: Actor,
+    usage: Usage,
     children: HashMap<String, Actor>,
     calls: HashMap<String, Call>,
     spawns: Vec<Spawn>,
@@ -89,6 +90,7 @@ impl Translator {
                 task: None,
                 steps: Vec::new(),
             },
+            usage: Usage::default(),
             children: HashMap::new(),
             calls: HashMap::new(),
             spawns: Vec::new(),
@@ -117,6 +119,20 @@ impl Translator {
         let child = text(payload, "agent_id");
         let child = (!child.is_empty()).then_some(child);
         match text(payload, "hook_event_name") {
+            "AlibiUsage" => {
+                let usage = crate::line::usage(&payload["said"]);
+                // It is said after every message, and mostly it is the same.
+                if usage != self.usage {
+                    self.usage = usage;
+                    out.changes.push(Change::Usage {
+                        agent_id: self.main.agent.id,
+                        usage: Usage {
+                            at: Some(now()),
+                            ..usage
+                        },
+                    });
+                }
+            }
             "SessionStart" => self.session_start(payload, &mut out),
             "UserPromptSubmit" => self.prompt(payload, &mut out),
             "PreToolUse" => self.before_tool(child, payload, &mut out),

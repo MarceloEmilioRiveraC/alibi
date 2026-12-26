@@ -78,7 +78,8 @@ fn handle(mut request: Request, path: &str, sender: &Sender<Value>, gate: &Gate)
         .headers()
         .iter()
         .any(|h| h.field.equiv("Host") && is_loopback(h.value.as_str()));
-    if !local || request.url() != path || *request.method() != Method::Post {
+    let line = request.url().strip_prefix(path) == Some("/line");
+    if !local || !(line || request.url() == path) || *request.method() != Method::Post {
         return refuse(request, 404);
     }
     if request.body_length().is_some_and(|n| n as u64 > MAX_BODY) {
@@ -93,6 +94,10 @@ fn handle(mut request: Request, path: &str, sender: &Sender<Value>, gate: &Gate)
         return refuse(request, 413);
     }
     let mut value: Value = serde_json::from_slice(&body).unwrap_or_default();
+    if line {
+        // Not a hook, and it could carry the name of one.
+        value = json!({ "hook_event_name": "AlibiUsage", "said": value });
+    }
     let mut answer = "{}".to_string();
     if matches!(
         value["hook_event_name"].as_str(),

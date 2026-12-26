@@ -11,10 +11,12 @@ use alibi_core::*;
 use alibi_recorder::{Diff, Recorder};
 use alibi_sim::Simulator;
 use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::Options;
 use crate::agents::Filter;
+use crate::calls::Calls;
 use crate::crew::Crew;
 use crate::live::{Found, Live, Missing, Start};
 use crate::menu::{Menu, Undo};
@@ -25,6 +27,7 @@ use crate::parts::Parts;
 use crate::player::Player;
 use crate::settings::Settings;
 use crate::shelf::Shelf;
+use crate::sidebar::WIDTHS;
 use crate::theme::{BODY, palette, px};
 use crate::timeline::Timeline;
 use crate::trail::Trail;
@@ -48,6 +51,7 @@ actions!(
         ShowAgents,
         ShowTimeline,
         NextTheme,
+        ToggleSide,
         Find,
         NewSession,
         OpenSettings,
@@ -100,6 +104,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-3", ShowAgents, Some("Alibi")),
         KeyBinding::new("ctrl-4", ShowTimeline, Some("Alibi")),
         KeyBinding::new("ctrl-shift-t", NextTheme, Some("Alibi")),
+        KeyBinding::new("ctrl-b", ToggleSide, Some("Browse")),
+        KeyBinding::new("ctrl-shift-b", ToggleSide, Some("Alibi")),
     ]);
 }
 
@@ -165,6 +171,8 @@ pub struct Alibi {
     /// The small ones beside each finished session. Without a picture while it is made.
     pub small: HashMap<String, Option<Arc<RenderImage>>>,
     pub lines: HashMap<String, Rc<[crate::proof::Line]>>,
+    /// How many characters fit in a line of a proof.
+    pub page_wide: usize,
     pub diffs: HashMap<Id, Rc<Diff>>,
     /// Outputs and changes already asked for.
     pub asked: HashSet<String>,
@@ -197,6 +205,9 @@ pub struct Alibi {
     pub others: Others,
     /// The picture behind the window and where it came from.
     pub backdrop: Option<(PathBuf, Arc<RenderImage>)>,
+    pub calls: Calls,
+    /// The edge that the user is pulling.
+    edge: Option<Edge>,
     demo: Option<Simulator>,
     pub agent: Option<Id>,
     pub filter: Filter,
@@ -240,8 +251,9 @@ impl Alibi {
                 let every = |n: u32| turn / n != (turn - turns) / n;
                 let alive = this.update_in(cx, |this, window, cx| {
                     quick = this.is_busy();
-                    let news = this.listen(window) | this.answer_door(cx);
+                    let news = this.listen() | this.answer_door(cx);
                     heard |= news;
+                    this.hear_tray(window, cx);
                     unseen |= news;
                     // The first news shows at once. A stream of them, a few times a second.
                     if unseen && turn - seen >= CALM {
@@ -273,6 +285,9 @@ impl Alibi {
                     if this.ready && (std::mem::take(&mut heard) || !this.others.counts()) {
                         this.count_news();
                     }
+                    if this.ready {
+                        this.call_user(window);
+                    }
                     this.deliver(cx);
                     // With nothing new, a frame now and then keeps "12 s ago" honest.
                     if moved || this.timeline.playing || every(if quick { 20 } else { 100 }) {
@@ -288,6 +303,8 @@ impl Alibi {
         let (others, shut) = Others::load(&options.data, options.demo > 0);
         let mut this = Self {
             run: 0,
+            calls: Calls::new(options.tray, options.quiet),
+            edge: None,
             settings,
             data: options.data.clone(),
             recorder,
@@ -303,6 +320,7 @@ impl Alibi {
             pictures: HashMap::new(),
             small: HashMap::new(),
             lines: HashMap::new(),
+            page_wide: 0,
             diffs: HashMap::new(),
             asked: HashSet::new(),
             rerunning: HashSet::new(),
@@ -546,7 +564,81 @@ impl Alibi {
     }
 }
 
+/// What the user can make wider or narrower.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Side,
+    About,
+}
+
 impl Alibi {
+    /// The line between two parts of the window, to take hold of. Two presses put it back.
+    pub fn edge(&self, edge: Edge, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let held = self.edge == Some(edge);
+        let id = match edge {
+            Edge::Side => "side-edge",
+            Edge::About => "about-edge",
+        };
+        div().flex_none().relative().w_0().h_full().child(
+            div()
+                .id(id)
+                .absolute()
+                .top_0()
+                .left(px(-3.))
+                .w(px(6.))
+                .h_full()
+                .occlude()
+                .cursor_col_resize()
+                .when(held, |d| d.bg(p.info))
+                .hover(|s| s.bg(p.info.opacity(0.5)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if e.click_count > 1 {
+                            this.edge = None;
+                            let usual = Settings::default();
+                            return this.change(
+                                |s| match edge {
+                                    Edge::Side => s.side = usual.side,
+                                    Edge::About => s.about = usual.about,
+                                },
+                                cx,
+                            );
+                        }
+                        this.edge = Some(edge);
+                        cx.notify();
+                    }),
+                ),
+        )
+    }
+
+    fn pull_edge(&mut self, e: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        let Some(edge) = self.edge else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            return self.let_go(cx);
+        }
+        // In the units of the window, whatever size the user gave to everything.
+        let unit = f32::from(px(1.));
+        let (at, all) = (
+            f32::from(e.position.x) / unit,
+            f32::from(window.viewport_size().width) / unit,
+        );
+        let s = &mut self.settings;
+        match edge {
+            Edge::Side => s.side = at.clamp(WIDTHS.0, WIDTHS.1.min(all * 0.45)),
+            Edge::About => s.about = (all - at).clamp(300., (all * 0.5).max(300.)),
+        }
+        cx.notify();
+    }
+
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        if self.edge.take().is_some() {
+            self.change(|_| {}, cx);
+        }
+    }
+
     /// Whether something is open over the window.
     pub fn is_covered(&self) -> bool {
         self.overlay.is_some() || self.menu.is_some()
@@ -672,6 +764,17 @@ impl Render for Alibi {
             .on_action(cx.listener(|this, _: &ShowAgents, _, cx| this.show(View::Agents, cx)))
             .on_action(cx.listener(|this, _: &ShowTimeline, _, cx| this.show(View::Timeline, cx)))
             .on_action(cx.listener(|this, _: &NextTheme, _, cx| this.next_theme(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSide, _, cx| {
+                this.change(|s| s.side_shown ^= true, cx);
+            }))
+            .when(self.edge.is_some(), |d| {
+                d.cursor_col_resize()
+                    .on_mouse_move(cx.listener(|this, e, window, cx| this.pull_edge(e, window, cx)))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.let_go(cx)),
+                    )
+            })
             .flex()
             .flex_col()
             .size_full()
@@ -686,7 +789,10 @@ impl Render for Alibi {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.parts.side())
+                    .when(self.settings.side_shown, |d| {
+                        d.child(self.parts.side(self.settings.side))
+                            .child(self.edge(Edge::Side, cx))
+                    })
                     .child(
                         div()
                             .flex()

@@ -384,11 +384,16 @@ impl Palette {
         }
     }
 
+    /// Nobody knows yet. It stands out without the colour of what waits for the user.
+    pub fn doubt(&self) -> Hsla {
+        self.text.blend(self.muted.opacity(0.3))
+    }
+
     /// The mark of a verdict. Its words are neutral unless something is wrong: see `words`.
     pub fn verdict(&self, v: Verdict) -> Hsla {
         match v {
             Verdict::Proven => self.good,
-            Verdict::Outdated | Verdict::Unproven => self.warn,
+            Verdict::Outdated | Verdict::Unproven => self.doubt(),
             Verdict::Failed => self.bad,
         }
     }

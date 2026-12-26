@@ -112,6 +112,11 @@ impl Crew {
         self.members.get(&worker).is_some_and(Member::is_busy)
     }
 
+    /// Whether anybody works or waits its turn.
+    pub fn works(&self) -> bool {
+        self.members.values().any(Member::is_busy)
+    }
+
     pub fn can_stop(&self, worker: Id) -> bool {
         self.members.get(&worker).is_some_and(Member::can_stop)
     }

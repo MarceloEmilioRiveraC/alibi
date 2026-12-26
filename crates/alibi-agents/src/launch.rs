@@ -14,6 +14,8 @@ pub struct ClaudeOptions {
     /// A folder of Alibi's own.
     pub settings_dir: PathBuf,
     pub mcp_config: Option<PathBuf>,
+    /// From `line::status_line`.
+    pub status_line: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -73,6 +75,9 @@ pub fn claude(options: ClaudeOptions) -> LaunchPlan {
         ];
         settings["permissions"] =
             json!({ "allow": harmless.map(|tool| format!("mcp__alibi__{tool}")) });
+    }
+    if let Some(line) = options.status_line {
+        settings["statusLine"] = line;
     }
     let settings_json = settings.to_string();
     LaunchPlan {

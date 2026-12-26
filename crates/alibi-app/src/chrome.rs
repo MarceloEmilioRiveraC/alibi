@@ -1,12 +1,29 @@
 //! The bars around the content: title, views, window buttons, servers and usage.
 
+use alibi_core::Millis;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::agents::Filter;
 use crate::app::{Alibi, View};
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
+
+/// From here a limit is worth a colour, and when it comes back.
+const NEAR: f32 = 80.;
+
+/// How full something is, as a small bar.
+pub fn meter(percent: f32, wide: f32, color: Hsla, p: &Palette) -> Div {
+    let part = (percent / 100.).clamp(0., 1.);
+    div()
+        .flex_none()
+        .w(px(wide))
+        .h(px(4.))
+        .rounded_full()
+        .bg(p.line)
+        .child(div().h_full().w(relative(part)).rounded_full().bg(color))
+}
 
 impl Alibi {
     pub fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -50,7 +67,10 @@ impl Alibi {
                     .flex()
                     .items_center()
                     .gap(px(9.))
-                    .w(px(crate::sidebar::WIDTH))
+                    .map(|d| match self.settings.side_shown {
+                        true => d.w(px(self.settings.side)),
+                        false => d.pr(px(20.)),
+                    })
                     .h_full()
                     .pl(px(14.))
                     .child(icon("mark", 18., p.mark))
@@ -78,12 +98,7 @@ impl Alibi {
                     let total = match view {
                         View::Work => 0,
                         View::Review => self.world.review_queue().len(),
-                        View::Agents => self
-                            .world
-                            .agents
-                            .values()
-                            .filter(|a| self.is_demo() || a.state.is_live())
-                            .count(),
+                        View::Agents => self.family_order(Filter::All).len(),
                         View::Timeline => 0,
                     };
                     div()
@@ -177,19 +192,47 @@ impl Alibi {
             .child(control("close", WindowControlArea::Close, "close", "Close"))
     }
 
+    /// How much of the limits of the account is used, by the last session that said it. One that
+    /// started again since then is not known.
+    pub fn limits(&self) -> Vec<(&'static str, f32, Option<Millis>)> {
+        let said = self.world.agents.keys().map(|id| self.world.usage(*id));
+        let last = said
+            .filter(|u| u.five_hour_percent.is_some() || u.seven_day_percent.is_some())
+            .max_by_key(|u| u.at);
+        let Some(u) = last else { return Vec::new() };
+        let all = [
+            ("5 hour limit", u.five_hour_percent, u.five_hour_resets),
+            ("Weekly limit", u.seven_day_percent, u.seven_day_resets),
+        ];
+        let known = all
+            .into_iter()
+            .filter_map(|(name, used, resets)| Some((name, used?, resets)));
+        known
+            .filter(|(.., resets)| resets.is_none_or(|at| at > self.now))
+            .collect()
+    }
+
+    /// "at 14:05", or with the day when it is not today.
+    fn clock(&self, at: Millis) -> String {
+        let local = |at: Millis| at + self.zone_min * 60_000;
+        let (day, minutes) = (
+            local(at).div_euclid(86_400_000) - local(self.now).div_euclid(86_400_000),
+            local(at).rem_euclid(86_400_000) / 60_000,
+        );
+        let hour = format!("{:02}:{:02}", minutes / 60, minutes % 60);
+        match day {
+            0 => format!("at {hour}"),
+            1 => format!("tomorrow at {hour}"),
+            n => format!("in {n} days"),
+        }
+    }
+
     /// Nothing at all while there is nothing to tell.
     pub fn status_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let p = palette(cx);
-        let usage = self
-            .world
-            .agents
-            .values()
-            .filter(|a| a.parent_id.is_none())
-            .map(|a| self.world.usage(a.id))
-            .next();
-        let limits = usage.and_then(|u| Some((u.five_hour_percent?, u.seven_day_percent?)));
+        let limits = self.limits();
         let visiting = self.others.visiting(self.now);
-        if self.world.servers.is_empty() && limits.is_none() && visiting.is_none() {
+        if self.world.servers.is_empty() && limits.is_empty() && visiting.is_none() {
             return None;
         }
         let bar = div()
@@ -201,38 +244,66 @@ impl Alibi {
             .px(px(14.))
             .text_size(px(12.))
             .text_color(p.muted)
-            .children(self.world.servers.values().take(6).map(|s| {
-                let color = if s.healthy { p.muted } else { p.bad };
-                let detail = match (s.healthy, s.latency_ms, s.stopped_at) {
-                    (true, Some(ms), _) => format!(":{}, {ms} ms", s.port),
-                    (_, _, Some(at)) => format!("stopped {}", ago(at, self.now)),
-                    _ => format!(":{}, no answer", s.port),
-                };
+            // In a narrow window the servers give way.
+            .child(
                 div()
-                    .id(("server", s.port as usize))
                     .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(p.text))
-                    .child(icon("server", 13., color))
-                    .child(s.name.clone())
-                    .child(detail)
-            }))
-            .child(div().flex_1())
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap(px(18.))
+                    .children(self.world.servers.values().take(6).map(|s| {
+                        let color = if s.healthy { p.muted } else { p.bad };
+                        let detail = match (s.healthy, s.latency_ms, s.stopped_at) {
+                            (true, Some(ms), _) => format!(":{}, {ms} ms", s.port),
+                            (_, _, Some(at)) => format!("stopped {}", ago(at, self.now)),
+                            _ => format!(":{}, no answer", s.port),
+                        };
+                        div()
+                            .flex_none()
+                            .id(("server", s.port as usize))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(p.text))
+                            .on_click(cx.listener({
+                                let place = format!("http://localhost:{}", s.port);
+                                move |this, _, _, cx| {
+                                    if !this.is_demo() {
+                                        cx.open_url(&place);
+                                    }
+                                }
+                            }))
+                            .child(icon("server", 13., color))
+                            .child(s.name.clone())
+                            .child(detail)
+                    })),
+            )
             .children(visiting.map(|text| {
                 div()
                     .id("visiting")
+                    .flex_none()
                     .named(text.clone(), &p)
                     .cursor_pointer()
                     .hover(|s| s.text_color(p.text))
                     .child(text)
                     .on_click(cx.listener(|this, _, _, cx| this.open_others(cx)))
             }))
-            .when_some(limits, |bar, (five, week)| {
-                bar.child(format!("5 hour limit {five:.0}%"))
-                    .child(format!("Weekly limit {week:.0}%"))
-            });
+            .children(limits.into_iter().map(|(name, used, resets)| {
+                let near = used >= NEAR;
+                let resets = resets.map(|at| format!("back {}", self.clock(at)));
+                let color = if near { p.warn } else { p.muted };
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(name)
+                    .child(meter(used, 46., color, &p))
+                    .child(div().text_color(color).child(format!("{used:.0} %")))
+                    .children(resets.filter(|_| near))
+            }));
         Some(bar)
     }
 }

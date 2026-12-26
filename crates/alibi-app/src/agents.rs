@@ -6,12 +6,15 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::Alibi;
+use crate::app::{Alibi, Edge};
+use crate::chrome::meter;
 use crate::live::Start;
 use crate::motion::pulse;
+use crate::sidebar::{standing_color, standing_mark};
 use crate::strip::*;
 use crate::theme::px;
 use crate::theme::*;
+use crate::tree::Now;
 use crate::ui::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -42,10 +45,10 @@ impl Filter {
         }
     }
 
-    fn keeps(self, a: &Agent) -> bool {
+    fn keeps(self, a: &Agent, standing: Standing) -> bool {
         match self {
             Filter::All | Filter::Earlier => true,
-            Filter::NeedsYou => a.state == AgentState::NeedsYou,
+            Filter::NeedsYou => standing.waits(),
             Filter::Working => matches!(a.state, AgentState::Working | AgentState::Starting),
             Filter::Local => a.is_local,
         }
@@ -61,21 +64,24 @@ impl Alibi {
     /// Sessions followed by the agents they launched, at any depth.
     pub fn family_order(&self, filter: Filter) -> Vec<(Id, usize)> {
         fn visit(
-            world: &World,
+            (world, now): (&World, &Now),
             open: &dyn Fn(Id) -> bool,
             parent: Option<Id>,
             depth: usize,
             filter: Filter,
             out: &mut Vec<(Id, usize)>,
         ) {
-            for a in world.children(parent) {
+            let mut all: Vec<&Agent> = world.children(parent).collect();
+            // Whoever stopped for the user goes first, and with them their session.
+            all.sort_by_key(|a| !now.family(a.id).waits());
+            for a in all {
                 let at = out.len();
                 if depth == 0 && !open(a.id) {
                     continue;
                 }
                 out.push((a.id, depth));
-                visit(world, open, Some(a.id), depth + 1, filter, out);
-                if out.len() == at + 1 && !filter.keeps(a) {
+                visit((world, now), open, Some(a.id), depth + 1, filter, out);
+                if out.len() == at + 1 && !filter.keeps(a, now.standing(a.id)) {
                     out.pop();
                 }
             }
@@ -83,7 +89,7 @@ impl Alibi {
         let mut out = Vec::new();
         let earlier = filter == Filter::Earlier;
         visit(
-            &self.world,
+            (&self.world, &self.now_all),
             &|id| self.is_open(id) != earlier,
             None,
             0,
@@ -146,7 +152,9 @@ impl Alibi {
                                 let total = self
                                     .family_order(f)
                                     .iter()
-                                    .filter(|(id, _)| f.keeps(&self.world.agents[id]))
+                                    .filter(|(id, _)| {
+                                        f.keeps(&self.world.agents[id], self.now_all.standing(*id))
+                                    })
                                     .count();
                                 div()
                                     .id(f.label())
@@ -183,7 +191,13 @@ impl Alibi {
                             .into_any_element()
                     }),
             )
-            .children(self.agent.map(|_| self.parts.about(wide)))
+            .when(wide && self.agent.is_some(), |d| {
+                d.child(self.edge(Edge::About, cx))
+            })
+            .children(
+                self.agent
+                    .map(|_| self.parts.about(wide.then_some(self.settings.about))),
+            )
             .into_any_element()
     }
 
@@ -265,7 +279,10 @@ impl Alibi {
                     )
                     .child(div().flex_1().min_h_0().child(terminal)),
             )
-            .when(side, |d| d.child(self.parts.about(true)))
+            .when(side, |d| {
+                d.child(self.edge(Edge::About, cx))
+                    .child(self.parts.about(Some(self.settings.about)))
+            })
     }
 
     /// Opens a closed session again, with everything it remembers.
@@ -356,13 +373,15 @@ impl Alibi {
     ) -> AnyElement {
         let p = palette(cx);
         let now = self.now;
-        let wide = window.viewport_size().width > px(980.);
+        // What it does says more than the small strip, so the strip goes first.
+        let wide = window.viewport_size().width > px(1240.);
         let row = || {
             let (id, depth) = *self.rows.get(i)?;
             let a = self.world.agents.get(&id)?;
             let events = self.world.events(id);
             let on = self.agent == Some(id);
             let doing = self.doing_now(a);
+            let standing = self.now_all.standing(id);
             let lead = depth == 0;
             Some(
                 div()
@@ -387,11 +406,11 @@ impl Alibi {
                                 AgentState::Working => {
                                     pulse(self.is_fresh(id), p.muted, p.info).into_any_element()
                                 }
-                                state => state_mark(state, &p),
+                                _ => self.mark_of(a, &p),
                             })
                             .child(
                                 div()
-                                    .w(px(208. - 18. * depth as f32))
+                                    .w(px(200. - 18. * depth as f32))
                                     .flex_none()
                                     .truncate()
                                     .font_weight(if lead {
@@ -406,11 +425,7 @@ impl Alibi {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(if a.state == AgentState::NeedsYou {
-                                        p.warn
-                                    } else {
-                                        p.muted
-                                    })
+                                    .text_color(standing_color(standing, &p))
                                     .child(doing),
                             )
                             .when(wide, |d| {
@@ -421,7 +436,7 @@ impl Alibi {
                                         now,
                                         p,
                                     )
-                                    .w(px(120.))
+                                    .w(px(76.))
                                     .flex_none()
                                     .h(px(16.)),
                                 )
@@ -432,7 +447,7 @@ impl Alibi {
                                     .items_center()
                                     .justify_end()
                                     .gap(px(6.))
-                                    .w(px(104.))
+                                    .w(px(92.))
                                     .flex_none()
                                     .text_size(px(12.))
                                     .text_color(p.muted)
@@ -526,6 +541,7 @@ impl Alibi {
                             )
                             .child(div().mt(px(4.)).text_color(p.muted).child(who(a)))
                             .children(boss.map(|b| div().text_color(p.muted).child(b)))
+                            .children(self.spent(id, &p))
                             .when_some(self.world.question(id), |d, q| {
                                 d.child(
                                     div()
@@ -719,6 +735,42 @@ impl Alibi {
                     ),
             )
             .into_any_element()
+    }
+}
+
+impl Alibi {
+    /// How full its memory is and what it cost, as far as its program says.
+    fn spent(&self, id: Id, p: &Palette) -> Option<Div> {
+        let usage = self.world.usage(id);
+        let context = usage.context_percent;
+        let cost = usage.cost_usd.filter(|cost| *cost > 0.);
+        (context.is_some() || cost.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .mt(px(10.))
+                .text_size(px(12.))
+                .text_color(p.muted)
+                .when_some(context, |d, used| {
+                    d.child("Context")
+                        .child(meter(used, 70., p.muted, p))
+                        .child(format!("{used:.0} % used"))
+                })
+                // What the program counts, at list prices. With a plan nothing of it is charged.
+                .when_some(cost, |d, cost| {
+                    d.child(div().ml(px(8.)).child(format!("about ${cost:.2}")))
+                })
+        })
+    }
+
+    /// The result of whoever finished, or else how it is.
+    pub fn mark_of(&self, a: &Agent, p: &Palette) -> AnyElement {
+        match self.now_all.standing(a.id) {
+            Standing::Working | Standing::Quiet => state_mark(a.state, p),
+            s => standing_mark(s, p),
+        }
     }
 }
 

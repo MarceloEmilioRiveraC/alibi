@@ -405,8 +405,11 @@ impl Simulator {
                 let usage = Usage {
                     context_percent: Some(22. + 17. * index as f32),
                     cost_usd: Some(1.18 + 0.9 * index as f32),
-                    five_hour_percent: None,
-                    seven_day_percent: None,
+                    five_hour_percent: Some(62.),
+                    five_hour_resets: Some(now + 96 * MINUTE),
+                    seven_day_percent: Some(31.),
+                    at: Some(now),
+                    ..Usage::default()
                 };
                 out.push(Change::Usage {
                     agent_id: agent.id,

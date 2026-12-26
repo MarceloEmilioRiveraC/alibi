@@ -5,6 +5,7 @@ extern crate gpui_kit as gpui;
 mod agents;
 mod app;
 mod assets;
+mod calls;
 mod chrome;
 mod crew;
 mod how;
@@ -26,6 +27,7 @@ mod terminal;
 mod theme;
 mod timeline;
 mod trail;
+mod tray;
 mod tree;
 mod ui;
 mod weave;
@@ -58,6 +60,10 @@ pub struct Options {
     pub away: bool,
     /// Extra arguments for Claude Code, after `--`.
     pub extra: Vec<String>,
+    /// Whether there is an icon beside the clock.
+    pub tray: bool,
+    /// Started with Windows: only the icon, until the user wants the window.
+    pub quiet: bool,
 }
 
 /// `%LOCALAPPDATA%\Alibi`, never inside a project.
@@ -84,7 +90,10 @@ fn options() -> Options {
         problem: None,
         away: false,
         extra: Vec::new(),
+        tray: true,
+        quiet: false,
     };
+    let mut tray = None;
     let mut colours = String::new();
     let mut looks: Vec<(String, String)> = Vec::new();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -108,6 +117,8 @@ fn options() -> Options {
             "--prompt" => o.prompt = Some(value.clone()),
             "--model" => o.model = Some(value.clone()),
             "--away" => o.away = number > 0,
+            "--tray" => tray = Some(number > 0),
+            "--quiet" => o.quiet = number > 0,
             "--work" => o.work = number,
             "--sheet" => o.sheet = value.clone(),
             "--view" => o.view = app::View::named(value),
@@ -115,8 +126,9 @@ fn options() -> Options {
         }
     }
     if o.demo == 0 {
-        o.settings = settings::Settings::load(&o.data);
-        o.problem = theme::find_looks(&o.data);
+        let (settings, wrong) = settings::Settings::load(&o.data);
+        o.settings = settings;
+        o.problem = theme::find_looks(&o.data).or(wrong);
     }
     for (name, value) in looks {
         let part = value.parse().unwrap_or(100.) / 100.;
@@ -130,6 +142,8 @@ fn options() -> Options {
             }
         }
     }
+    o.tray = tray.unwrap_or(o.demo == 0 && !o.away);
+    o.quiet &= o.tray;
     if !colours.is_empty() {
         o.settings.colours = colours;
     }
@@ -231,6 +245,33 @@ fn without_window() -> bool {
     true
 }
 
+/// Where the window was the last time, if a screen still shows that place. Else in the middle.
+fn place(options: &Options, cx: &App) -> WindowBounds {
+    let usual = Bounds::centered(None, size(px(options.size.0), px(options.size.1)), cx);
+    let Some(last) = options.settings.place.filter(|_| !options.away) else {
+        return WindowBounds::Windowed(usual);
+    };
+    let bounds = Bounds::new(
+        point(px(last.at.0), px(last.at.1)),
+        size(px(last.size.0.max(860.)), px(last.size.1.max(560.))),
+    );
+    // Enough of the bar on top to take hold of it.
+    let bar = Bounds::new(bounds.origin, size(bounds.size.width, px(40.)));
+    let seen = |d: &std::rc::Rc<dyn PlatformDisplay>| {
+        let seen = d.bounds().intersect(&bar).size;
+        seen.width > px(160.) && seen.height > px(20.)
+    };
+    let bounds = if cx.displays().iter().any(seen) {
+        bounds
+    } else {
+        usual
+    };
+    match last.maximized {
+        true => WindowBounds::Maximized(bounds),
+        false => WindowBounds::Windowed(bounds),
+    }
+}
+
 fn main() {
     if without_window() {
         return;
@@ -245,11 +286,11 @@ fn main() {
             theme::apply(&options.theme, &options.settings.colours, cx);
             motion::allow(options.settings.motion, cx);
             app::bind_keys(cx);
-            let bounds = Bounds::centered(None, size(px(options.size.0), px(options.size.1)), cx);
+            let bounds = place(&options, cx);
             let window = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(bounds),
                 focus: !options.away,
-                show: !options.away,
+                show: !options.away && !options.quiet,
                 window_min_size: Some(size(px(860.), px(560.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Alibi".into()),
@@ -260,7 +301,13 @@ fn main() {
             };
             let away = options.away.then_some(options.size);
             let opened = gpui_kit::open_window(window, cx, move |window, cx| {
-                cx.new(|cx| app::Alibi::new(options, window, cx))
+                let alibi = cx.new(|cx| app::Alibi::new(options, window, cx));
+                let closes = alibi.downgrade();
+                window.on_window_should_close(cx, move |window, cx| {
+                    let closes = closes.update(cx, |alibi, cx| alibi.closes(window, cx));
+                    closes.unwrap_or(true)
+                });
+                alibi
             });
             cx.spawn(async move |cx| {
                 let Ok((window, _)) = opened.await else {

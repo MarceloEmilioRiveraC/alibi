@@ -74,8 +74,8 @@ impl Parts {
         self.title.clone().cached(place).into_any_element()
     }
 
-    pub fn side(&self) -> AnyElement {
-        let place = place().flex_none().h_full().w(px(crate::sidebar::WIDTH));
+    pub fn side(&self, width: f32) -> AnyElement {
+        let place = place().flex_none().h_full().w(px(width));
         self.side.clone().cached(place).into_any_element()
     }
 
@@ -92,11 +92,11 @@ impl Parts {
             .into_any_element()
     }
 
-    /// The panel about one agent: beside the page, or under it in a narrow window.
-    pub fn about(&self, wide: bool) -> AnyElement {
+    /// The panel about one agent: beside the page and as wide as given, or under it.
+    pub fn about(&self, wide: Option<f32>) -> AnyElement {
         let place = match wide {
-            true => place().flex_none().w(px(380.)).h_full(),
-            false => place().flex_none().w_full().h(relative(0.45)),
+            Some(width) => place().flex_none().w(px(width)).h_full(),
+            None => place().flex_none().w_full().h(relative(0.45)),
         };
         self.about.clone().cached(place).into_any_element()
     }

@@ -158,6 +158,11 @@ impl Alibi {
             hook_url: receiver.url().into(),
             settings_dir: private,
             mcp_config: config,
+            status_line: alibi_agents::line::status_line(
+                receiver.url(),
+                &start.folder,
+                alibi_agents::line::home().as_deref(),
+            ),
         });
         plan.write_settings()?;
         let mut args = plan.args.clone();
@@ -267,7 +272,7 @@ impl Alibi {
     pub fn is_busy(&self) -> bool {
         const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
         let asked = |r: &alibi_recorder::Recorder| r.last_asked().elapsed() < WAIT;
-        !self.live.is_empty()
+        self.has_company()
             || self.is_demo()
             || !self.ready
             || self.others.is_on()
@@ -275,7 +280,7 @@ impl Alibi {
             || self.recorder.as_ref().is_some_and(asked)
     }
 
-    pub fn listen(&mut self, window: &Window) -> bool {
+    pub fn listen(&mut self) -> bool {
         let mut heard = Vec::new();
         let mut asked = Vec::new();
         let mut ended = false;
@@ -360,13 +365,7 @@ impl Alibi {
         }
         heard.extend(self.crew_moves());
         let mut any = !heard.is_empty();
-        let mut call = false;
         for (root, news) in heard {
-            call |= news.changes.iter().any(|c| match c {
-                Change::AgentState { state, .. } => *state == AgentState::NeedsYou,
-                Change::Task(t) => t.finished_at.is_some(),
-                _ => false,
-            });
             let ended: Vec<Task> = (news.changes.iter())
                 .filter_map(|c| match c {
                     Change::Task(t) if t.finished_at.is_some() => Some(t.clone()),
@@ -415,9 +414,6 @@ impl Alibi {
         while let Ok(found) = self.ports.1.try_recv() {
             any = true;
             self.servers_found(found);
-        }
-        if call && self.settings.call_me && !window.is_window_active() {
-            flash(window);
         }
         if any {
             self.update_missing();
@@ -938,7 +934,28 @@ pub fn window_handle(window: &Window) -> Option<windows::Win32::Foundation::HWND
     }
 }
 
-fn flash(window: &Window) {
+pub fn show(window: &Window, shown: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    };
+    let Some(hwnd) = window_handle(window) else {
+        return;
+    };
+    // SAFETY: plain calls on our own open window.
+    unsafe {
+        let how = match shown {
+            true if IsIconic(hwnd).as_bool() => SW_RESTORE,
+            true => SW_SHOW,
+            false => SW_HIDE,
+        };
+        let _ = ShowWindow(hwnd, how);
+        if shown {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+pub fn flash(window: &Window) {
     use windows::Win32::UI::WindowsAndMessaging::{
         FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx,
     };

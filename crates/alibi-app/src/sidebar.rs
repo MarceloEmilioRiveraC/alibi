@@ -15,6 +15,8 @@ use crate::tree::{Group, Sorting};
 use crate::ui::*;
 
 pub const WIDTH: f32 = 292.;
+/// The narrowest and the widest the user can make it.
+pub const WIDTHS: (f32, f32) = (220., 480.);
 
 /// The few letters that say how something stands, at the end of its row.
 pub fn standing_word(s: Standing) -> &'static str {
@@ -22,7 +24,7 @@ pub fn standing_word(s: Standing) -> &'static str {
         Standing::Asks => "asks you",
         Standing::Decides => "decide",
         Standing::Failed => "failed",
-        Standing::Unproven => "no proof",
+        Standing::Unproven => "no evidence",
         Standing::Outdated => "out of date",
         Standing::Proven => "proven",
         Standing::Working => "working",
@@ -30,12 +32,12 @@ pub fn standing_word(s: Standing) -> &'static str {
     }
 }
 
-fn standing_mark(s: Standing, p: &Palette) -> AnyElement {
+pub fn standing_mark(s: Standing, p: &Palette) -> AnyElement {
     let (name, color) = match s {
         Standing::Asks | Standing::Decides => ("question", p.warn),
         Standing::Failed => ("failed", p.bad),
-        Standing::Unproven => ("unproven", p.warn),
-        Standing::Outdated => ("outdated", p.warn),
+        Standing::Unproven => ("unproven", p.doubt()),
+        Standing::Outdated => ("outdated", p.doubt()),
         Standing::Proven => ("proven", p.good),
         Standing::Working => return crate::agents::state_mark(AgentState::Working, p),
         Standing::Quiet => ("ring", p.muted.opacity(0.5)),
@@ -43,9 +45,10 @@ fn standing_mark(s: Standing, p: &Palette) -> AnyElement {
     icon(name, 14., color).into_any_element()
 }
 
-fn standing_color(s: Standing, p: &Palette) -> Hsla {
+pub fn standing_color(s: Standing, p: &Palette) -> Hsla {
     match s {
-        Standing::Asks | Standing::Decides | Standing::Unproven | Standing::Outdated => p.warn,
+        Standing::Asks | Standing::Decides => p.warn,
+        Standing::Unproven | Standing::Outdated => p.doubt(),
         Standing::Failed => p.bad,
         _ => p.muted,
     }
@@ -173,7 +176,7 @@ impl Alibi {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(WIDTH))
+            .w_full()
             .h_full()
             .when(waiting > 0, |d| {
                 let text = match waiting {

@@ -3,6 +3,7 @@
 pub mod door;
 pub mod keys;
 pub mod launch;
+pub mod line;
 mod mcp;
 mod process;
 mod receiver;
