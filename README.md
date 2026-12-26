@@ -9,7 +9,7 @@
 A native Windows app that sits next to your coding agents, records what they really did, and
 shows you which of their claims have evidence behind them.
 
-<img src="docs/media/review.png" alt="Alibi's Review tab: finished work on the left, what the agent claims in the middle with a verdict for each claim, and the output that proves it on the right" width="960">
+<img src="docs/media/review.png" alt="Alibi's Review tab: finished work on the left, what the agent claims in the middle with a verdict for each claim, and what changed in the code on the right" width="960">
 
 </div>
 
@@ -27,11 +27,10 @@ sentence: **who saw it?**
 
 You accept the work, run its checks again, or send it back with the reasons already written. Go
 through the change file by file and mark what you read. Click a line to say something about it, and
-all your comments go back together. **Copy proof**
-puts the claims, their verdicts and what shows them in the clipboard, ready for a pull request.
-**Commit** saves the files of that work in git, with what was checked, and what was not, written in
-the message.
-Accepting work that failed, or that nothing proves, takes a second press.
+all your comments go back together. **Copy proof** puts the claims, their verdicts and what shows
+them in the clipboard, ready for a pull request. **Commit** saves the files of that work in git,
+with what was checked, and what was not, written in the message. Accepting or committing work that
+failed, or that nothing proves, takes a second press.
 
 <img src="docs/media/work.png" alt="Alibi's Work tab: on the left every session grouped by project, and on the right a thread for each agent, coloured by what it was doing" width="960">
 
@@ -165,15 +164,15 @@ Inside a terminal the keys belong to the agent, so find and new session are `Ctr
 
 ## Size and speed
 
-Measured on 2026-12-25 on one Windows 11 computer, with the release build:
+Measured on 2026-12-26 on one Windows 11 computer, with the release build:
 
 | | |
 |---|---|
-| Opens in | 0.24 to 0.56 s (1.5 s the very first time) |
-| Memory | 75 MB with 30 agents, 82 MB with 100, 213 MB with a history of 516,000 steps |
-| Processor, with 30 agents at work | 2.5 % of one core in Review |
-| Processor, watching 100 agents at work | 9.2 % of one core |
-| Zip | 14 MB |
+| Opens in | 0.34 to 0.58 s (1.4 s the first time) |
+| Memory | 76 MB with 30 agents, 82 to 91 MB with 100, 135 MB with a history of 516,000 steps |
+| Processor, with 30 agents at work | 1.9 % of one core in Review |
+| Processor, watching 100 agents at work | 5.3 % of one core |
+| Zip | 15 MB |
 
 ## What it does not do
 
