@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use alibi_core::{
     Agent, AgentState, Change, Claim, ClaimSource, Event, EventKind, Evidence, Id, Level, Report,
-    Step, StepState, Task, new_id, now,
+    Step, StepState, Task, Usage, new_id, now,
 };
 use alibi_evidence::{home, redact};
 use serde_json::Value;
@@ -71,6 +71,7 @@ pub const SAME_WORK: &str = "[Alibi] ";
 
 pub struct Translator {
     main: Actor,
+    usage: Usage,
     children: HashMap<String, Actor>,
     calls: HashMap<String, Call>,
     spawns: Vec<Spawn>,
@@ -89,6 +90,7 @@ impl Translator {
                 task: None,
                 steps: Vec::new(),
             },
+            usage: Usage::default(),
             children: HashMap::new(),
             calls: HashMap::new(),
             spawns: Vec::new(),
@@ -117,6 +119,20 @@ impl Translator {
         let child = text(payload, "agent_id");
         let child = (!child.is_empty()).then_some(child);
         match text(payload, "hook_event_name") {
+            "AlibiUsage" => {
+                let usage = crate::line::usage(&payload["said"]);
+                // It is said after every message, and mostly it is the same.
+                if usage != self.usage {
+                    self.usage = usage;
+                    out.changes.push(Change::Usage {
+                        agent_id: self.main.agent.id,
+                        usage: Usage {
+                            at: Some(now()),
+                            ..usage
+                        },
+                    });
+                }
+            }
             "SessionStart" => self.session_start(payload, &mut out),
             "UserPromptSubmit" => self.prompt(payload, &mut out),
             "PreToolUse" => self.before_tool(child, payload, &mut out),
@@ -251,7 +267,17 @@ impl Translator {
         out.changes
     }
 
+    /// It shows a question before it says anything, like whether to trust the folder.
+    pub fn held(&mut self, question: &str) -> Translation {
+        let mut out = Translation::default();
+        self.ask(None, question.into(), &mut out);
+        out
+    }
+
     fn session_start(&mut self, payload: &Value, out: &mut Translation) {
+        if self.main.agent.state == AgentState::NeedsYou {
+            set_state(&mut self.main.agent, AgentState::Starting, out);
+        }
         let agent = &mut self.main.agent;
         let id = text(payload, "session_id");
         if !id.is_empty() {
@@ -345,7 +371,7 @@ impl Translator {
             kind => kind,
         };
         let mut event = event(agent_id, kind, tool, summary);
-        event.path = path;
+        event.path = path.map(Into::into);
         out.changes.push(Change::Event(event.clone()));
         if is_spawn(tool) {
             self.spawns.push(Spawn {
@@ -398,7 +424,7 @@ impl Translator {
             // Its start was missed.
             None => {
                 let mut event = event(agent_id, kind, tool, summary);
-                event.path = path;
+                event.path = path.map(Into::into);
                 event.at -= took;
                 (event, text(payload, "cwd").to_string())
             }
@@ -414,7 +440,7 @@ impl Translator {
                 Some(code) => format!("exit code {code}"),
                 None => short(error, 80),
             };
-            event.summary = format!("{} ({why})", event.summary);
+            event.summary = format!("{} ({why})", event.summary).into();
         }
         let event_id = event.id;
         out.changes.push(Change::Event(event));
@@ -593,7 +619,7 @@ impl Translator {
             if own {
                 let mut event = call.event.clone();
                 event.kind = EventKind::Error;
-                event.summary += " (not done)";
+                event.summary = format!("{} (not done)", event.summary).into();
                 out.changes.push(Change::Event(event));
             }
             !own
@@ -689,6 +715,7 @@ fn start_task(actor: &mut Actor, title: String, out: &mut Translation) -> Id {
         created_at: now(),
         finished_at: None,
         reviewed_at: None,
+        outcome: None,
     };
     let id = task.id;
     out.changes.push(Change::Task(task.clone()));
@@ -720,9 +747,9 @@ fn event(agent_id: Id, kind: EventKind, tool: &str, summary: String) -> Event {
         at: now(),
         duration_ms: 0,
         kind,
-        tool: tool.to_string(),
+        tool: tool.into(),
         path: None,
-        summary,
+        summary: summary.into(),
     }
 }
 
@@ -891,6 +918,13 @@ fn exit_code(tool: &str, response: &Value, failed: bool, error: &str) -> Option<
 }
 
 fn title(prompt: &str) -> String {
+    // Who sent it is in the step itself. The title says what it is about.
+    let prompt = match prompt.split_once("through Alibi") {
+        Some((from, rest)) if from.contains(" from the program \"") => {
+            rest.split_once(": ").map_or(prompt, |(_, what)| what)
+        }
+        _ => prompt,
+    };
     let line = prompt.lines().map(str::trim).find(|l| !l.is_empty());
     line.map_or_else(|| "Untitled task".into(), |l| short(l, 80))
 }

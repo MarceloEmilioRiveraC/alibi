@@ -78,7 +78,7 @@ def main():
             z.write(file, f"Alibi/{name}")
         z.writestr("Alibi/THIRD-PARTY.txt", text)
     digest = hashlib.sha256(out.read_bytes()).hexdigest()
-    (out.parent / (out.name + ".sha256")).write_text(f"{digest}  {out.name}\n")
+    (out.parent / (out.name + ".sha256")).write_text(f"{digest}  {out.name}\n", newline="\n")
     print(out, f"{out.stat().st_size / 1e6:.1f} MB", digest, sep="\n")
     print(len(bare), "crates carry no license text:", *bare, sep="\n  ")
 

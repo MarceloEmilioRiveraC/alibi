@@ -6,7 +6,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use alibi_core::Millis;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::theme::px;
+use crate::ui::icon;
 
 /// A key under a finger: quick, with a small bounce when let go.
 const KEY: SpringConfig = SpringConfig::new(900., 30., 1.);
@@ -88,10 +93,24 @@ pub fn knock(icon: Svg, id: impl Into<ElementId>) -> AnimationElement<Svg> {
     })
 }
 
-/// The dot of a working agent. It gives off a ring each time the agent takes a step.
-pub fn pulse(id: ElementId, rest: Hsla, color: Hsla) -> impl IntoElement {
-    let ring = Animation::new(Duration::from_millis(500))
-        .with_easing(settle)
+/// Paints many small shapes as one: the window gives them one place among the rest instead of
+/// looking for one for each. Out of sight, nothing is painted.
+pub fn together(area: Bounds<Pixels>, window: &mut Window, paint: impl FnOnce(&mut Window)) {
+    if window.content_mask().bounds.intersects(&area) {
+        window.paint_layer(paint);
+    }
+}
+
+/// How long the dot of an agent shows that it took a step.
+pub const FRESH: Millis = 1_000;
+
+/// The dot of a working agent. It gives off a ring while its last step is `fresh`. The graphics
+/// card moves the ring, so the window is not drawn again for it, however many agents work.
+pub fn pulse(fresh: bool, rest: Hsla, color: Hsla) -> impl IntoElement {
+    let ring = TimedTransformation::new(Duration::from_millis(700))
+        .from(Transformation::scale(size_of(0.44)).with_alpha(0.9))
+        .to(Transformation::default().with_alpha(0.))
+        .with_scale_easing(Easing::EaseOutQuint)
         .with_max_fps(20.);
     div()
         .size(px(14.))
@@ -99,16 +118,10 @@ pub fn pulse(id: ElementId, rest: Hsla, color: Hsla) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            div()
-                .absolute()
-                .rounded_full()
-                .border_1()
-                .with_animation(id, ring, move |d, t| {
-                    d.size(px(7. + 9. * t))
-                        .border_color(color.opacity(0.9 * (1. - t)))
-                }),
-        )
+        .when(fresh, |d| {
+            let ring = icon("pulse", 16., color).with_timed_transformation(ring);
+            d.child(ring.absolute().top(px(-1.)).left(px(-1.)))
+        })
         .child(div().size(px(7.)).rounded_full().bg(rest))
 }
 
@@ -239,7 +252,8 @@ impl RenderOnce for Key {
         let down = *held.read(cx) || tapped;
         let (press, let_go, leave) = (held.clone(), held.clone(), held);
         let edge = self.edge;
-        self.face
+        let face = self
+            .face
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 press.update(cx, |held, cx| {
                     *held = true;
@@ -259,16 +273,19 @@ impl RenderOnce for Key {
                         cx.notify();
                     }
                 });
-            })
-            .with_spring(
-                name("press"),
-                SpringAnimation::new(KEY).with_epsilon(0.02).to(down),
-                move |face, phase| {
-                    let up = (2. * (1. - phase.0)).clamp(0., 3.);
-                    face.top(px(2. * phase.0))
-                        .shadow(vec![BoxShadow::new(px(0.), px(up), edge)])
-                },
-            )
+            });
+        crate::ui::in_sight(face).with_spring(
+            name("press"),
+            SpringAnimation::new(KEY).with_epsilon(0.02).to(down),
+            move |mut face, phase| {
+                let up = (2. * (1. - phase.0)).clamp(0., 3.);
+                let pressed = StyleRefinement::default()
+                    .top(px(2. * phase.0))
+                    .shadow(vec![BoxShadow::new(px(0.), px(up), edge)]);
+                face.interactivity().base_style.refine(&pressed);
+                face
+            },
+        )
     }
 }
 

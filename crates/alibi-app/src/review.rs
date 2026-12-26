@@ -6,13 +6,16 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::Alibi;
+use crate::keys::hint;
+use crate::menu::Undo;
 use crate::motion::*;
 use crate::strip::*;
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 
 /// The verdict in one sentence, always saying what was checked and never that it is "correct".
-fn sentence(world: &World, task: &Task) -> String {
+pub fn sentence(world: &World, task: &Task) -> String {
     let claims = world.claims(task.id).iter();
     let claims: Vec<_> = claims.filter(|c| !world.is_look(c.id)).collect();
     let total = claims.len();
@@ -80,7 +83,19 @@ impl Alibi {
         let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)).cloned() else {
             return self.nothing_to_review(cx).into_any_element();
         };
+        let (id, by) = (task.id, task.agent_id);
+        let said = self.remarks.get(&id).map_or(0, Vec::len) + self.half_said(id);
         let narrow = window.viewport_size().width < px(1120.);
+        // In a tight page the buttons drop their keys, so that they stay in one row.
+        let side = self.side_width(window);
+        let page = window.viewport_size().width - px(side);
+        let tight = page * if narrow { 1. } else { 0.52 } < px(500.);
+        let hint = |name| match tight {
+            true => String::new(),
+            false => hint(name),
+        };
+        // Then the verdict and why are one line, so that a warning under them fits.
+        let short = narrow && window.viewport_size().height < px(700.);
         let verdict = self.world.verdict(&task);
         let agent = self.world.agents.get(&task.agent_id);
         let boss = agent
@@ -110,6 +125,32 @@ impl Alibi {
                     more.len() + 1
                 )),
             });
+        // Said here because the list of them can be under the end of the page.
+        let missing = self.world.report(id).map_or(0, |r| r.missing.len());
+        let left = (missing > 0).then(|| {
+            let things = count(missing, "thing", "things");
+            format!("The agent says it left {things} missing or not checked.")
+        });
+        let took = task.accepted_at().is_some();
+        let accepted = task.reviewed_at.map(|at| {
+            let when = ago(at, self.now);
+            match task.accepted_as().filter(|v| *v != verdict) {
+                _ if !took => format!("You sent this back {when}."),
+                Some(then) => {
+                    let then = verdict_word(then).to_lowercase();
+                    format!("You accepted this {when}. Then it was: {then}.")
+                }
+                None => format!("You accepted this {when}."),
+            }
+        });
+        // While writing in a short window, there is only room for what is written.
+        let room = !(narrow && self.is_writing() && window.viewport_size().height < px(700.));
+        let asks = self.world.decision(by).is_some();
+        // Until the user is on that change, accepting is not what comes next.
+        let read_first = rewritten.is_some() && self.claim + 1 != rows;
+        if edited && self.claim + 1 == rows && self.diffs.contains_key(&id) {
+            self.seen.insert(id);
+        }
         let answerable = self.is_demo()
             || self.is_worker(task.agent_id)
             || self.session_of(task.agent_id).is_some();
@@ -117,6 +158,21 @@ impl Alibi {
             Verdict::Proven => "Accept",
             _ => "Accept anyway",
         };
+
+        // The end of the page fades, so that what goes on under the buttons is seen to go on.
+        let fade = (self.veils(&p).1 >= 1.).then(|| {
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(px(26.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(p.ground.opacity(0.), 0.),
+                    linear_color_stop(p.ground, 1.),
+                ))
+        });
 
         let mut lines: Vec<AnyElement> = Vec::new();
         for (i, claim) in claims.iter().enumerate() {
@@ -138,31 +194,80 @@ impl Alibi {
                     .min_w_0()
                     .min_h_0()
                     .child(
-                        div().flex_1().min_h_0().child(
+                        div().relative().flex_1().min_h_0().children(fade).child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .size_full()
                                 .px(px(28.))
-                                .pt(px(26.))
+                                .pt(px(if narrow { 12. } else { 26. }))
                                 .pb(px(20.))
                                 .child(
                                     div()
                                         .font_family(DISPLAY)
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(27.))
+                                        .text_size(px(if narrow { 21. } else { 27. }))
                                         .line_height(relative(1.2))
                                         .child(task.title.clone()),
                                 )
-                                .children(
-                                    about.map(|a| div().mt(px(6.)).text_color(p.muted).child(a)),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        // Under it when they do not fit beside it.
+                                        .flex_wrap()
+                                        .gap(px(6.))
+                                        .mt(px(6.))
+                                        .text_color(p.muted)
+                                        .child(div().flex_auto().flex_shrink_0().children(about))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_none()
+                                                .ml(px(-7.))
+                                                .gap(px(6.))
+                                                .child(
+                                                    quiet_button(
+                                                        "copy-proof",
+                                                        "copy",
+                                                        "Copy proof",
+                                                        &p,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.copy_proof(id, cx)
+                                                    })),
+                                                )
+                                                .when(edited, |d| {
+                                                    d.child(
+                                                        quiet_button(
+                                                            "commit", "commit", "Commit", &p,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.open_commit(id, window, cx)
+                                                            },
+                                                        )),
+                                                    )
+                                                })
+                                                .child(
+                                                    quiet_button(
+                                                        "open-code",
+                                                        "folder",
+                                                        "Open code",
+                                                        &p,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.open_in_editor(by, None, cx)
+                                                    })),
+                                                ),
+                                        ),
                                 )
                                 .child(
                                     div()
                                         .flex()
                                         .gap(px(10.))
-                                        .mt(px(20.))
-                                        .mb(px(18.))
+                                        .mt(px(if narrow { 10. } else { 20. }))
+                                        .mb(px(if narrow { 10. } else { 18. }))
                                         .child(div().pt(px(3.)).child(land(
                                             verdict_icon(verdict, 18., &p),
                                             SharedString::from(format!(
@@ -176,20 +281,40 @@ impl Alibi {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_size(px(16.))
-                                                .child(
-                                                    div()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .child(verdict_word(verdict)),
-                                                )
-                                                .child(div().child(sentence(&self.world, &task)))
+                                                .text_size(px(if short { 14. } else { 16. }))
+                                                .when(!short, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .child(verdict_word(verdict)),
+                                                    )
+                                                })
+                                                .child({
+                                                    let text = sentence(&self.world, &task);
+                                                    let all = format!(
+                                                        "{}. {text}",
+                                                        verdict_word(verdict)
+                                                    );
+                                                    let seen =
+                                                        if short { all.clone() } else { text };
+                                                    spoken("verdict", all).child(seen)
+                                                })
+                                                .children(accepted.into_iter().chain(left).map(
+                                                    |text| {
+                                                        div()
+                                                            .mt(px(2.))
+                                                            .text_color(p.muted)
+                                                            .child(text)
+                                                    },
+                                                ))
                                                 .children(rewritten.map(|text| {
                                                     div()
                                                         .id("rewritten")
+                                                        .named(text.clone(), &p)
                                                         .mt(px(4.))
                                                         .cursor_pointer()
-                                                        .text_color(p.muted)
-                                                        .hover(|s| s.text_color(p.text))
+                                                        .text_color(p.warn)
+                                                        .hover(|s| s.underline())
                                                         .child(text)
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
@@ -199,7 +324,7 @@ impl Alibi {
                                                 })),
                                         ),
                                 )
-                                .children(self.report_card(&task, cx).map(|card| card.mb(px(18.))))
+                                .children(self.asks_card(&task, cx).map(|card| card.mb(px(14.))))
                                 .child(self.places.glide(
                                     "claims",
                                     div().flex().flex_col(),
@@ -212,6 +337,7 @@ impl Alibi {
                                     },
                                     lines,
                                 ))
+                                .children(self.report_card(&task, cx).map(|card| card.mt(px(18.))))
                                 .child(self.how_it_went(&task, cx))
                                 .overflow_y_scrollbar(),
                         ),
@@ -226,31 +352,47 @@ impl Alibi {
                                 .flex_none()
                                 .flex_wrap()
                                 .gap(px(8.))
-                                .px(px(28.))
-                                .py(px(14.))
+                                .px(px(if tight { 18. } else { 28. }))
+                                .py(px(if narrow { 9. } else { 14. }))
                                 .border_t_1()
                                 .border_color(p.line)
-                                .child(
-                                    button(
-                                        "accept",
-                                        "seal",
-                                        last_word,
-                                        "A",
-                                        verdict == Verdict::Proven,
-                                        &p,
+                                .when(took, |d| {
+                                    d.child(
+                                        button("unaccept", "back", "Take it back", "", false, &p)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(what) = this.unaccept(id, cx) {
+                                                    this.did(Undo::Said(what));
+                                                }
+                                                cx.notify();
+                                            })),
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| this.stamp(cx))),
-                                )
+                                })
+                                .when(!took, |d| {
+                                    d.child(
+                                        button(
+                                            "accept",
+                                            "seal",
+                                            last_word,
+                                            &hint("accept"),
+                                            verdict == Verdict::Proven
+                                                && !read_first
+                                                && said == 0
+                                                && !asks,
+                                            &p,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| this.stamp(cx))),
+                                    )
+                                })
                                 .child(
                                     button(
                                         "again",
                                         "again",
-                                        if busy {
-                                            "Running checks"
+                                        if busy { "Checking" } else { "Check again" },
+                                        &if busy {
+                                            String::new()
                                         } else {
-                                            "Run checks again"
+                                            hint("check_again")
                                         },
-                                        if busy { "" } else { "R" },
                                         recheck,
                                         &p,
                                     )
@@ -265,9 +407,12 @@ impl Alibi {
                                     button(
                                         "back",
                                         "back",
-                                        "Send back",
-                                        "S",
-                                        !recheck && verdict != Verdict::Proven,
+                                        &match said {
+                                            0 => "Send back".to_string(),
+                                            n => format!("Send back ({n})"),
+                                        },
+                                        &hint("send_back"),
+                                        said > 0 || !recheck && verdict != Verdict::Proven,
                                         &p,
                                     )
                                     .on_click(cx.listener(
@@ -277,7 +422,7 @@ impl Alibi {
                         )
                     }),
             )
-            .child(self.proof(&task, picked.as_ref(), narrow, window, cx))
+            .children(room.then(|| self.proof(&task, picked.as_ref(), narrow, window, cx)))
             .into_any_element()
     }
 
@@ -303,8 +448,10 @@ impl Alibi {
                 "Nothing was run or shown".to_string(),
             ),
         };
-        div()
+        let row = div()
             .id(("claim", index))
+            .named(format!("{}, {}", c.text, verdict_word(v)), &p)
+            .aria_selected(on)
             .flex()
             .gap(px(12.))
             .mx(px(-12.))
@@ -354,7 +501,8 @@ impl Alibi {
                         _ => who,
                     }),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.pick_claim(index, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick_claim(index, cx)));
+        in_sight(row)
     }
 
     /// What the agent changed: always there to read, never counted as proof.
@@ -379,8 +527,10 @@ impl Alibi {
             .diffs
             .get(&task.id)
             .map(|d| format!("{} added, {} removed", d.added, d.removed));
-        div()
+        let row = div()
             .id("changes")
+            .named("What it changed", &p)
+            .aria_selected(on)
             .flex()
             .items_center()
             .gap(px(12.))
@@ -398,7 +548,8 @@ impl Alibi {
                     .child(format!("Changed {}", count(files.len(), "file", "files"))),
             )
             .children(size.map(|s| div().text_size(px(12.)).text_color(p.muted).child(s)))
-            .on_click(cx.listener(move |this, _, _, cx| this.pick_claim(index, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick_claim(index, cx)));
+        in_sight(row)
     }
 
     fn how_it_went(&self, task: &Task, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -406,8 +557,9 @@ impl Alibi {
         let (from, to) = (task.created_at, task.finished_at.unwrap_or(self.now));
         let events = self.world.task_events(task);
         let agent = task.agent_id;
-        div()
+        let row = div()
             .id("work")
+            .named("How it went", &p)
             .mt(px(26.))
             .cursor_pointer()
             .child(
@@ -431,7 +583,8 @@ impl Alibi {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.agent = Some(agent);
                 this.show(crate::app::View::Agents, cx);
-            }))
+            }));
+        in_sight(row)
     }
 
     fn nothing_to_review(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

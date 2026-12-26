@@ -9,11 +9,17 @@ pub struct ClaudeOptions {
     /// The session to continue. `None` starts a new one.
     pub resume: Option<String>,
     pub model: Option<String>,
+    /// How long it thinks. Empty is what Claude Code does by itself.
+    pub effort: String,
+    /// What the user wants every agent to know.
+    pub instructions: String,
     /// `Receiver::url`.
     pub hook_url: String,
     /// A folder of Alibi's own.
     pub settings_dir: PathBuf,
     pub mcp_config: Option<PathBuf>,
+    /// From `line::status_line`.
+    pub status_line: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -54,6 +60,12 @@ pub fn claude(options: ClaudeOptions) -> LaunchPlan {
     if let Some(model) = options.model {
         arg("--model", model);
     }
+    if !options.effort.is_empty() {
+        arg("--effort", options.effort);
+    }
+    if !options.instructions.trim().is_empty() {
+        arg("--append-system-prompt", options.instructions);
+    }
     let settings_path = options.settings_dir.join(format!("{session_id}.json"));
     arg("--settings", settings_path.display().to_string());
     if let Some(config) = &options.mcp_config {
@@ -73,6 +85,9 @@ pub fn claude(options: ClaudeOptions) -> LaunchPlan {
         ];
         settings["permissions"] =
             json!({ "allow": harmless.map(|tool| format!("mcp__alibi__{tool}")) });
+    }
+    if let Some(line) = options.status_line {
+        settings["statusLine"] = line;
     }
     let settings_json = settings.to_string();
     LaunchPlan {

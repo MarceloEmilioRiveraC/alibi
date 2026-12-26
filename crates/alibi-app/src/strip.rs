@@ -5,7 +5,8 @@ use std::rc::Rc;
 use alibi_core::*;
 use gpui_kit::*;
 
-use crate::motion::rise;
+use crate::motion::{rise, together};
+use crate::theme::px;
 use crate::theme::*;
 
 #[derive(Clone, Copy)]
@@ -68,38 +69,40 @@ pub fn rising_strip(
         move |area, _, window, _| {
             let span = (to - from).max(1) as f32;
             let x = |t: Millis| area.size.width * ((t.clamp(from, to) - from) as f32 / span);
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(area.left(), area.top() + area.size.height - px(1.)),
-                    size(area.size.width, px(1.)),
-                ),
-                p.line,
-            ));
-            let mut painted = [px(-1.); 2];
-            for bar in bars.iter() {
-                let low = bar.kind == EventKind::Read || bar.kind == EventKind::Prompt;
-                let (left, right) = (x(bar.at), x(bar.until).max(x(bar.at) + px(1.5)));
-                // Hundreds of steps can share a pixel: draw it once.
-                let lane = &mut painted[low as usize];
-                if right <= *lane {
-                    continue;
-                }
-                let left = left.max(*lane);
-                *lane = right;
-                let height = if low {
-                    area.size.height * 0.36
-                } else {
-                    area.size.height
-                };
-                let height = height * rise(drawn, left / area.size.width);
+            together(area, window, |window| {
                 window.paint_quad(fill(
                     Bounds::new(
-                        point(area.left() + left, area.top() + area.size.height - height),
-                        size((right - left - px(0.5)).max(px(1.)), height),
+                        point(area.left(), area.top() + area.size.height - px(1.)),
+                        size(area.size.width, px(1.)),
                     ),
-                    p.event(bar.kind),
+                    p.line,
                 ));
-            }
+                let mut painted = [px(-1.); 2];
+                for bar in bars.iter() {
+                    let low = bar.kind == EventKind::Read || bar.kind == EventKind::Prompt;
+                    let (left, right) = (x(bar.at), x(bar.until).max(x(bar.at) + px(1.5)));
+                    // Hundreds of steps can share a pixel: draw it once.
+                    let lane = &mut painted[low as usize];
+                    if right <= *lane {
+                        continue;
+                    }
+                    let left = left.max(*lane);
+                    *lane = right;
+                    let height = if low {
+                        area.size.height * 0.36
+                    } else {
+                        area.size.height
+                    };
+                    let height = height * rise(drawn, left / area.size.width);
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(area.left() + left, area.top() + area.size.height - height),
+                            size((right - left - px(0.5)).max(px(1.)), height),
+                        ),
+                        p.event(bar.kind),
+                    ));
+                }
+            });
         },
     )
 }
@@ -108,7 +111,7 @@ pub fn rising_strip(
 pub fn tally(events: &[Event]) -> String {
     let n = |k: EventKind| events.iter().filter(|e| e.kind == k).count();
     let with = |tools: &[&str]| {
-        let used = events.iter().filter(|e| tools.contains(&e.tool.as_str()));
+        let used = events.iter().filter(|e| tools.contains(&&*e.tool));
         used.count()
     };
     [

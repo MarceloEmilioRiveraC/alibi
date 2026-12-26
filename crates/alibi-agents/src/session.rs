@@ -98,6 +98,32 @@ pub struct Session {
     master: Box<dyn MasterPty + Send>,
 }
 
+/// `cmd.exe` ends a line at a line break and gives a meaning to some signs, even inside quotes.
+/// Words for an agent say the same without them. The path of a file has to stay as it is, so one
+/// with such a sign cannot be used.
+fn for_cmd(arg: &str) -> Result<String, String> {
+    let path = Path::new(arg);
+    if path.is_absolute() && path.exists() {
+        return match arg.contains(['%', '&', '^', '!']) {
+            true => Err(format!("a script cannot be given this path: {arg}")),
+            false => Ok(arg.into()),
+        };
+    }
+    let plain = arg.chars().map(|c| match c {
+        '\n' | '\r' => ' ',
+        '"' => '\'',
+        '%' => '\u{ff05}',
+        '&' => '\u{ff06}',
+        '<' => '\u{ff1c}',
+        '>' => '\u{ff1e}',
+        '^' => '\u{ff3e}',
+        '|' => '\u{ff5c}',
+        '!' => '\u{ff01}',
+        c => c,
+    });
+    Ok(plain.collect())
+}
+
 impl Session {
     pub fn start(program: &str, args: &[String], cwd: &Path, size: Size) -> Result<Self, String> {
         let err = |e: &dyn std::fmt::Display| format!("could not start {program}: {e}");
@@ -108,10 +134,15 @@ impl Session {
         let script = found
             .extension()
             .is_some_and(|e| !e.eq_ignore_ascii_case("exe"));
+        let plain: Vec<String>;
+        let mut args = args;
         let mut command = if script {
             let mut shell = CommandBuilder::new("cmd.exe");
-            shell.args(["/d", "/c"]);
+            // With `call`, the quotes around a program in a folder with spaces are not lost.
+            shell.args(["/d", "/c", "call"]);
             shell.arg(&found);
+            plain = args.iter().map(|a| for_cmd(a)).collect::<Result<_, _>>()?;
+            args = &plain;
             shell
         } else {
             CommandBuilder::new(&found)
@@ -242,6 +273,35 @@ impl Session {
         out.trim_end().to_string()
     }
 
+    /// What is written in the box where Claude Code takes the next message, wherever the user
+    /// has scrolled to. Nothing when the box is not there, as while it shows a list or a question.
+    pub fn box_text(&self) -> Option<String> {
+        let term = lock(&self.term);
+        let grid = term.grid();
+        let row = |line: usize| {
+            let row = &grid[Line(line as i32)];
+            let cell = |column| &row[Column(column)];
+            // An example in grey is not something the user wrote.
+            let grey = |column| cell(column).flags.contains(Flags::DIM);
+            let mut text = String::new();
+            for column in 0..term.columns() {
+                // The cursor can stand on the first letter of the example.
+                let cursor = cell(column).flags.contains(Flags::INVERSE)
+                    && column + 1 < term.columns()
+                    && grey(column + 1);
+                if grey(column) || cursor {
+                    text.push(' ');
+                    continue;
+                }
+                text.push(cell(column).c);
+                text.extend(cell(column).zerowidth().into_iter().flatten());
+            }
+            text
+        };
+        let rows: Vec<String> = (0..term.screen_lines()).map(row).collect();
+        written_in_box(&rows)
+    }
+
     /// Moves through the scrollback. Positive goes back in time.
     pub fn scroll(&self, lines: i32) {
         lock(&self.term).scroll_display(Scroll::Delta(lines));
@@ -319,4 +379,40 @@ pub fn find(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .flat_map(|dir| ["exe", "cmd"].map(|ext| dir.join(program).with_extension(ext)))
         .find(|path| path.is_file())
+}
+
+/// The box is the last thing between two lines, and starts with the mark of the prompt.
+fn written_in_box(rows: &[String]) -> Option<String> {
+    let is_line = |row: &String| row.starts_with(&"\u{2500}".repeat(10));
+    let end = rows.iter().rposition(is_line)?;
+    let start = rows[..end].iter().rposition(is_line)?;
+    let inside = rows.get(start + 1..end)?;
+    let first = inside.first()?.strip_prefix('\u{276f}')?;
+    let rest = inside[1..].iter().map(String::as_str);
+    let lines: Vec<&str> = std::iter::once(first).chain(rest).map(str::trim).collect();
+    Some(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_box_is_read_only_when_it_is_there() {
+        let line = "\u{2500}".repeat(40);
+        let screen = |inside: &[&str]| {
+            let mut rows = vec!["\u{276f} an older message".to_string(), line.clone()];
+            rows.extend(inside.iter().map(|r| r.to_string()));
+            rows.extend([line.clone(), "  auto mode on".into()]);
+            rows
+        };
+        let read = |inside: &[&str]| written_in_box(&screen(inside));
+        assert_eq!(read(&["\u{276f}\u{a0}   "]).as_deref(), Some(""));
+        assert_eq!(read(&["\u{276f} abc", "  "]).as_deref(), Some("abc\n"));
+        // A new line and nothing else is a draft too.
+        assert_eq!(read(&["\u{276f} ", "  "]).as_deref(), Some("\n"));
+        assert_eq!(read(&["  Do you want to go on?", "\u{276f} 1. Yes"]), None);
+        let menu = ["  Select model", "\u{276f} 7. Haiku", "  enter to save"];
+        assert_eq!(written_in_box(&menu.map(Into::into)), None);
+    }
 }

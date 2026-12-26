@@ -3,16 +3,18 @@
 use std::ops::Range;
 
 use alibi_core::*;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::agents::{Filter, state_mark};
-use crate::app::Alibi;
+use crate::agents::Filter;
+use crate::app::{Alibi, View};
 use crate::strip::*;
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 
-const NAMES: f32 = 232.;
+const NAMES: f32 = 262.;
 const ROW: f32 = 34.;
 
 pub struct Timeline {
@@ -23,6 +25,12 @@ pub struct Timeline {
     /// The moment being looked at. `None` is the present.
     pub marker: Option<Millis>,
     pub playing: bool,
+    /// When they left the last time that they were away.
+    pub away: Option<Millis>,
+    /// Everything that happened, and not only the last of it.
+    all_news: bool,
+    /// As much time as everybody on the page needs.
+    whole: bool,
     area: Bounds<Pixels>,
 }
 
@@ -33,6 +41,9 @@ impl Default for Timeline {
             end: None,
             marker: None,
             playing: false,
+            away: None,
+            all_news: false,
+            whole: false,
             area: Bounds::default(),
         }
     }
@@ -63,6 +74,15 @@ impl Timeline {
     }
 }
 
+/// Something worth knowing after being away.
+struct News {
+    at: Millis,
+    agent: Id,
+    task: Option<Id>,
+    what: String,
+    look: (&'static str, Hsla),
+}
+
 /// Clock time in the user's own zone, without a date library.
 fn clock(at: Millis, offset_min: i64) -> String {
     let minutes = (at / 60_000 + offset_min).rem_euclid(24 * 60);
@@ -83,12 +103,23 @@ impl Alibi {
             old.into_iter()
                 .filter(|(id, _)| self.world.agents[id].ended_at.is_some_and(|at| at > from)),
         );
+        if self.timeline.whole {
+            let first = self
+                .rows
+                .iter()
+                .filter_map(|(id, _)| self.world.agents.get(id));
+            let first = first.map(|a| a.started_at).min().unwrap_or(self.now);
+            // A little room before the first one.
+            self.timeline.span = ((self.now - first) * 51 / 50).max(5 * 60_000);
+        }
         let marker = self.timeline.marker;
         let zone = self.zone_min;
+        let page = window.viewport_size().width - px(self.side_width(window) + NAMES);
+        let most = ((page / px(70.)) as i64).clamp(2, 9);
         let step = [1, 2, 5, 10, 15, 30, 60, 120, 240]
             .into_iter()
             .map(|m| m * 60_000)
-            .find(|s| (to - from) / s <= 9)
+            .find(|s| (to - from) / s <= most)
             .unwrap_or(480 * 60_000);
         let ticks: Vec<Millis> = (from / step + 1..=to / step).map(|n| n * step).collect();
         let place = move |t: Millis| relative((t - from) as f32 / (to - from) as f32);
@@ -145,24 +176,37 @@ impl Alibi {
                     })
                     .child(div().flex_1())
                     .children(
-                        [("15 min", 15), ("45 min", 45), ("3 h", 180), ("12 h", 720)].map(
-                            |(label, minutes)| {
-                                let on = self.timeline.span == minutes * 60_000;
-                                div()
-                                    .id(label)
-                                    .px(px(10.))
-                                    .py(px(4.))
-                                    .rounded(px(6.))
-                                    .cursor_pointer()
-                                    .when(on, |d| d.bg(p.select))
-                                    .when(!on, |d| d.text_color(p.muted).hover(|s| s.bg(p.hover)))
-                                    .child(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                        [
+                            ("15 min", 15),
+                            ("45 min", 45),
+                            ("3 h", 180),
+                            ("12 h", 720),
+                            ("All", 0),
+                        ]
+                        .map(|(label, minutes)| {
+                            let on = match self.timeline.whole {
+                                true => minutes == 0,
+                                false => self.timeline.span == minutes * 60_000,
+                            };
+                            div()
+                                .id(label)
+                                .named(label, &p)
+                                .aria_selected(on)
+                                .px(px(10.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .when(on, |d| d.bg(p.select))
+                                .when(!on, |d| d.text_color(p.muted).hover(|s| s.bg(p.hover)))
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.timeline.whole = minutes == 0;
+                                    if minutes > 0 {
                                         this.timeline.span = minutes * 60_000;
-                                        cx.notify();
-                                    }))
-                            },
-                        ),
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
                     ),
             )
             .child(
@@ -186,6 +230,7 @@ impl Alibi {
                                     .absolute()
                                     .left(place(*t))
                                     .ml(px(-16.))
+                                    .whitespace_nowrap()
                                     .child(clock(*t, zone))
                             })),
                     ),
@@ -226,6 +271,7 @@ impl Alibi {
                     )
                     .child(
                         uniform_list("rows", self.rows.len(), cx.processor(Self::tracks))
+                            .track_scroll(&self.agents_scroll)
                             .size_full(),
                     )
                     .when_some(marker, |d, m| {
@@ -261,7 +307,271 @@ impl Alibi {
                         }
                     })),
             )
+            .child(self.news(from, marker.unwrap_or(self.now), window, cx))
             .child(self.moment(marker.unwrap_or(self.now), cx))
+    }
+
+    /// The arrows move through the time, a sixtieth of the page each.
+    pub fn step_time(&mut self, by: i64, cx: &mut Context<Self>) {
+        if self.view != View::Timeline {
+            return;
+        }
+        let (from, to) = self.timeline.range(self.now);
+        let at = self.timeline.marker.unwrap_or(to) + by * self.timeline.span / 60;
+        self.timeline.playing = false;
+        self.timeline.marker = (at < to - 1_000).then_some(at.max(from));
+        cx.notify();
+    }
+
+    /// What was asked, failed, was finished or accepted in that time, the last one first.
+    fn news_between(&self, from: Millis, to: Millis, p: &Palette) -> Vec<News> {
+        let mut all = Vec::new();
+        let within = |at: &Millis| (from..=to).contains(at);
+        for (id, _) in &self.rows {
+            let events = self.world.events(*id);
+            let first = events.partition_point(|e| e.at < from);
+            for e in events[first..].iter().take_while(|e| e.at <= to) {
+                if e.kind == EventKind::Waiting {
+                    all.push(News {
+                        at: e.at,
+                        agent: *id,
+                        task: None,
+                        what: format!("asked you: {}", e.summary),
+                        look: ("question", p.warn),
+                    });
+                }
+            }
+        }
+        for t in self.world.tasks.values() {
+            if t.finished_at.is_none_or(|at| at < from) {
+                continue;
+            }
+            let mut add = |at, what, look| {
+                all.push(News {
+                    at,
+                    agent: t.agent_id,
+                    task: Some(t.id),
+                    what,
+                    look,
+                })
+            };
+            if let Some(at) = t.finished_at.filter(within) {
+                let v = self.world.verdict(t);
+                let (how, look) = match v {
+                    _ if self.world.claims(t.id).is_empty() && !self.world.edited(t) => {
+                        ("", ("ring", p.muted))
+                    }
+                    Verdict::Proven => (", proven", (verdict_name(v), p.verdict(v))),
+                    Verdict::Failed => (", and a check failed", (verdict_name(v), p.verdict(v))),
+                    Verdict::Outdated => (
+                        ", and the code changed later",
+                        (verdict_name(v), p.verdict(v)),
+                    ),
+                    Verdict::Unproven => (", without evidence", (verdict_name(v), p.verdict(v))),
+                };
+                add(
+                    at,
+                    format!("finished \u{201c}{}\u{201d}{how}", t.title),
+                    look,
+                );
+            }
+            if let Some(at) = t.sent_back_at().filter(within) {
+                let what = format!("\u{201c}{}\u{201d} was sent back", t.title);
+                add(at, what, ("back", p.muted));
+            }
+            if let Some(at) = t.accepted_at().filter(within) {
+                let v = t.accepted_as().unwrap_or_else(|| self.world.verdict(t));
+                let (how, color) = match v {
+                    Verdict::Proven => (String::new(), p.good),
+                    v => (format!(", {}", verdict_word(v).to_lowercase()), p.warn),
+                };
+                let what = format!("\u{201c}{}\u{201d} was accepted{how}", t.title);
+                add(at, what, ("seal", color));
+            }
+            for claim in self.world.claims(t.id) {
+                for e in self.world.evidence(claim.id) {
+                    if !e.passed && e.kind != EvidenceKind::Note && within(&e.created_at) {
+                        let what = format!("a check failed: {}", e.summary);
+                        add(e.created_at, what, ("failed", p.bad));
+                    }
+                }
+            }
+        }
+        all.sort_by_key(|n| std::cmp::Reverse(n.at));
+        all
+    }
+
+    /// How many of the agents on the page worked and waited at that moment.
+    fn busy_at(&self, at: Millis) -> (usize, usize) {
+        let (mut working, mut waiting) = (0, 0);
+        for (id, _) in &self.rows {
+            let events = self.world.events(*id);
+            let last = events.partition_point(|e| e.at <= at).checked_sub(1);
+            let ended = self.world.agents[id].ended_at.is_some_and(|end| end <= at);
+            let asked = self
+                .world
+                .decision(*id)
+                .and_then(|_| self.world.result(*id));
+            if asked.is_some_and(|t| t.finished_at.is_some_and(|end| end <= at)) {
+                waiting += 1;
+                continue;
+            }
+            match last.map(|i| events[i].kind).filter(|_| !ended) {
+                None | Some(EventKind::Done | EventKind::Error) => {}
+                Some(EventKind::Waiting) => waiting += 1,
+                Some(_) => working += 1,
+            }
+        }
+        (working, waiting)
+    }
+
+    /// The answer to "what happened while I was away?", up to the moment that is looked at.
+    fn news(
+        &self,
+        from: Millis,
+        at: Millis,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let all = self.news_between(from, at, &p);
+        let fits = match window.viewport_size().height {
+            h if h < px(620.) => 2,
+            h if h < px(900.) => 5,
+            _ => 8,
+        };
+        let (working, waiting) = self.busy_at(at);
+        let mut then = vec![format!("{working} working")];
+        if waiting > 0 {
+            then.push(format!("{waiting} waiting for you"));
+        }
+        let more = all.len().saturating_sub(fits);
+        let open = self.timeline.all_news && more > 0;
+        // Between what they saw and what they did not.
+        let away = self.timeline.away.map(|left| {
+            let new = all.iter().take_while(|n| n.at > left).count();
+            (new, format!("You left at {}", clock(left, self.zone_min)))
+        });
+        let shown = if open { all.len().min(300) } else { fits };
+        let tall = window.viewport_size().height * 0.4;
+        let quiet = all.is_empty();
+        let rows = all.into_iter().take(shown).enumerate().map(|(i, n)| {
+            let name = self.world.agents.get(&n.agent).map(|a| a.name.clone());
+            let name = name.unwrap_or_default();
+            let (agent, task) = (n.agent, n.task);
+            let row = div()
+                .id(("news", i))
+                .named(format!("{name} {}, {}", n.what, ago(n.at, self.now)), &p)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .child(
+                    div()
+                        .w(px(40.))
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(p.muted)
+                        .child(clock(n.at, self.zone_min)),
+                )
+                .child(icon(n.look.0, 14., n.look.1))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(200.))
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(n.what))
+                .on_click(cx.listener(move |this, _, window, cx| match task {
+                    Some(task) => this.open_task(task, cx),
+                    None => this.open_agent(agent, window, cx),
+                }));
+            let left = away.as_ref().filter(|(new, _)| *new == i && i > 0);
+            let left = left.map(|(_, text)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .text_size(px(12.))
+                    .text_color(p.info)
+                    .child(text.clone())
+                    .child(div().flex_1().h(px(1.)).bg(p.info.opacity(0.35)))
+            });
+            div().flex_none().children(left).child(in_sight(row))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .px(px(8.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(p.line)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                        match self.timeline.marker {
+                            Some(at) => format!("What happened until {}", clock(at, self.zone_min)),
+                            None => "What happened".to_string(),
+                        },
+                    ))
+                    .child(div().flex_1().text_color(p.muted).child(then.join(", ")))
+                    .when(more > 0, |d| {
+                        d.child(
+                            div()
+                                .id("all-news")
+                                .named(
+                                    if open {
+                                        "Show fewer"
+                                    } else {
+                                        "Show all of them"
+                                    },
+                                    &p,
+                                )
+                                .px(px(6.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .text_color(p.muted)
+                                .hover(|s| s.bg(p.hover).text_color(p.text))
+                                .child(match open {
+                                    true => "Show fewer".to_string(),
+                                    false => format!("Show {more} before these"),
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.timeline.all_news ^= true;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .when(quiet, |d| {
+                d.child(
+                    div()
+                        .px(px(8.))
+                        .text_color(p.muted)
+                        .child("Nobody asked, finished or failed in this time."),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .when(open, |d| d.h(tall))
+                    .children(rows)
+                    .overflow_y_scrollbar(),
+            )
     }
 
     fn move_marker(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -315,9 +625,17 @@ impl Alibi {
                         .items_center()
                         .h(px(ROW))
                         .pr(px(20.))
-                        .when(self.agent == Some(id), |d| d.bg(p.hover.opacity(0.6)))
+                        .when(self.agent == Some(id), |d| d.bg(p.hover))
                         .child(
                             div()
+                                .id(("name", id as u64))
+                                .named(format!("Open {}", a.name), &p)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_agent(id, window, cx)
+                                }))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.hover))
+                                .h_full()
                                 .flex()
                                 .flex_none()
                                 .items_center()
@@ -325,7 +643,7 @@ impl Alibi {
                                 .w(px(NAMES))
                                 .pl(px(16. + 16. * depth as f32))
                                 .pr(px(14.))
-                                .child(state_mark(a.state, &p))
+                                .child(self.mark_of(a, &p))
                                 .child(
                                     div()
                                         .flex_1()
@@ -398,7 +716,19 @@ impl Alibi {
                     .gap(px(6.))
                     .text_size(px(12.))
                     .text_color(p.muted)
-                    .child(div().size(px(8.)).rounded(px(2.)).bg(p.event(kind)))
+                    // As it is in the tracks, where reading is low.
+                    .child(
+                        div().size(px(9.)).flex().items_end().child(
+                            div()
+                                .w_full()
+                                .rounded(px(2.))
+                                .bg(p.event(kind))
+                                .h(match kind {
+                                    EventKind::Read => px(4.),
+                                    _ => px(9.),
+                                }),
+                        ),
+                    )
                     .child(label)
             }))
     }

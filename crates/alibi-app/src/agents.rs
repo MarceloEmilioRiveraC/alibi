@@ -1,18 +1,21 @@
 //! Every agent, whoever launched it, and what the picked one is doing right now.
 
-use std::ops::Range;
-
 use alibi_core::*;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::Alibi;
+use crate::app::{Alibi, Edge};
+use crate::chrome::meter;
 use crate::live::Start;
+use crate::menu::Of;
 use crate::motion::pulse;
+use crate::sidebar::{standing_color, standing_mark};
 use crate::strip::*;
+use crate::theme::px;
 use crate::theme::*;
+use crate::tree::Now;
 use crate::ui::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -43,16 +46,18 @@ impl Filter {
         }
     }
 
-    fn keeps(self, a: &Agent) -> bool {
+    fn keeps(self, a: &Agent, standing: Standing) -> bool {
         match self {
             Filter::All | Filter::Earlier => true,
-            Filter::NeedsYou => a.state == AgentState::NeedsYou,
+            Filter::NeedsYou => standing.waits(),
             Filter::Working => matches!(a.state, AgentState::Working | AgentState::Starting),
             Filter::Local => a.is_local,
         }
     }
 }
 
+/// How tall an agent is in the list.
+pub const ROW: f32 = 38.;
 /// Minutes shown in the small strip of each row.
 const RECENT: Millis = 12 * 60_000;
 
@@ -60,21 +65,24 @@ impl Alibi {
     /// Sessions followed by the agents they launched, at any depth.
     pub fn family_order(&self, filter: Filter) -> Vec<(Id, usize)> {
         fn visit(
-            world: &World,
+            (world, now): (&World, &Now),
             open: &dyn Fn(Id) -> bool,
             parent: Option<Id>,
             depth: usize,
             filter: Filter,
             out: &mut Vec<(Id, usize)>,
         ) {
-            for a in world.children(parent) {
+            let mut all: Vec<&Agent> = world.children(parent).collect();
+            // Whoever stopped for the user goes first, and with them their session.
+            all.sort_by_key(|a| !now.family(a.id).waits());
+            for a in all {
                 let at = out.len();
                 if depth == 0 && !open(a.id) {
                     continue;
                 }
                 out.push((a.id, depth));
-                visit(world, open, Some(a.id), depth + 1, filter, out);
-                if out.len() == at + 1 && !filter.keeps(a) {
+                visit((world, now), open, Some(a.id), depth + 1, filter, out);
+                if out.len() == at + 1 && !filter.keeps(a, now.standing(a.id)) {
                     out.pop();
                 }
             }
@@ -82,7 +90,7 @@ impl Alibi {
         let mut out = Vec::new();
         let earlier = filter == Filter::Earlier;
         visit(
-            &self.world,
+            (&self.world, &self.now_all),
             &|id| self.is_open(id) != earlier,
             None,
             0,
@@ -121,6 +129,20 @@ impl Alibi {
                 .map(|a| a.id)
                 .or(self.rows.first().map(|r| r.0));
         }
+        if std::mem::take(&mut self.show_agent) {
+            let place = |this: &Self| this.rows.iter().position(|(id, _)| Some(*id) == this.agent);
+            for filter in [self.filter, Filter::All, Filter::Earlier] {
+                if place(self).is_some() {
+                    break;
+                }
+                self.filter = filter;
+                self.rows = self.family_order(filter);
+            }
+            if let Some(at) = place(self) {
+                self.agents_scroll
+                    .scroll_to_item(at, ScrollStrategy::Center);
+            }
+        }
         let wide = window.viewport_size().width > px(1080.);
         div()
             .flex()
@@ -145,10 +167,14 @@ impl Alibi {
                                 let total = self
                                     .family_order(f)
                                     .iter()
-                                    .filter(|(id, _)| f.keeps(&self.world.agents[id]))
+                                    .filter(|(id, _)| {
+                                        f.keeps(&self.world.agents[id], self.now_all.standing(*id))
+                                    })
                                     .count();
                                 div()
                                     .id(f.label())
+                                    .named(format!("{} {total}", f.label()), &p)
+                                    .aria_selected(on)
                                     .flex()
                                     .gap(px(6.))
                                     .px(px(11.))
@@ -161,6 +187,11 @@ impl Alibi {
                                     .child(div().text_color(p.muted).child(total.to_string()))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.filter = f;
+                                        // The panel tells about somebody in the list.
+                                        let rows = this.family_order(f);
+                                        if !rows.iter().any(|(id, _)| Some(*id) == this.agent) {
+                                            this.agent = rows.first().map(|(id, _)| *id);
+                                        }
                                         cx.notify();
                                     }))
                             })),
@@ -173,14 +204,32 @@ impl Alibi {
                             .child("No agent matches this filter.")
                             .into_any_element()
                     } else {
-                        uniform_list("agents", self.rows.len(), cx.processor(Self::agent_rows))
+                        let rows = cx.processor(|this, range, _, cx| this.parts.rows(range, cx));
+                        uniform_list("agents", self.rows.len(), rows)
                             .flex_1()
                             .track_scroll(&self.agents_scroll)
                             .into_any_element()
                     }),
             )
-            .children(self.agent.map(|id| self.agent_panel(id, wide, cx)))
+            .when(wide && self.agent.is_some(), |d| {
+                d.child(self.edge(Edge::About, cx))
+            })
+            .children(
+                self.agent
+                    .map(|_| self.parts.about(wide.then_some(self.settings.about))),
+            )
             .into_any_element()
+    }
+
+    /// What there is to know about the agent that is chosen, or the one whose terminal is open.
+    pub fn about_agent(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let wide = window.viewport_size().width > px(1080.);
+        let id = self.agent.or(self.terminal);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .children(id.map(|id| self.agent_panel(id, wide, cx)))
     }
 
     /// The terminal of a session, with the agents it launched beside it.
@@ -196,7 +245,6 @@ impl Alibi {
         let ended = self.session_of(id).is_none();
         let workers = self.world.children(Some(id)).count();
         let side = window.viewport_size().width > px(1080.);
-        let shown = self.agent.unwrap_or(id);
         div()
             .flex()
             .size_full()
@@ -251,7 +299,10 @@ impl Alibi {
                     )
                     .child(div().flex_1().min_h_0().child(terminal)),
             )
-            .when(side, |d| d.child(self.agent_panel(shown, true, cx)))
+            .when(side, |d| {
+                d.child(self.edge(Edge::About, cx))
+                    .child(self.parts.about(Some(self.settings.about)))
+            })
     }
 
     /// Opens a closed session again, with everything it remembers.
@@ -272,6 +323,7 @@ impl Alibi {
             // The same one it had, not whatever is the default today.
             model: Some(a.model).filter(|m| !m.is_empty()),
             prompt,
+            effort: String::new(),
             again: Some(id),
         };
         self.start_session(start, window, cx);
@@ -334,108 +386,130 @@ impl Alibi {
             })
     }
 
-    fn agent_rows(
+    pub fn agent_row(
         &mut self,
-        range: Range<usize>,
+        i: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> AnyElement {
         let p = palette(cx);
         let now = self.now;
-        let wide = window.viewport_size().width > px(980.);
-        range
-            .filter_map(|i| {
-                let (id, depth) = *self.rows.get(i)?;
-                let a = self.world.agents.get(&id)?;
-                let events = self.world.events(id);
-                let on = self.agent == Some(id);
-                let doing = self.doing_now(a);
-                let lead = depth == 0;
-                Some(
-                    div()
-                        .w_full()
-                        .px(px(8.))
-                        .child(
-                            div()
-                                .id(("agent", id as u64))
-                                .flex()
-                                .items_center()
-                                .gap(px(12.))
-                                .h(px(38.))
-                                .pl(px(10. + 18. * depth as f32))
-                                .pr(px(10.))
-                                .rounded(px(7.))
-                                .cursor_pointer()
-                                .when(on, |d| d.bg(p.select))
-                                .when(!on, |d| d.hover(|s| s.bg(p.hover)))
-                                .child(match a.state {
-                                    AgentState::Working => pulse(
-                                        ("step", events.last().map_or(id, |e| e.id) as u64).into(),
-                                        p.muted,
-                                        p.info,
+        // What it does says more than the small strip, so the strip goes first.
+        let wide = window.viewport_size().width > px(1500.);
+        let row = || {
+            let (id, depth) = *self.rows.get(i)?;
+            let a = self.world.agents.get(&id)?;
+            let events = self.world.events(id);
+            let on = self.agent == Some(id);
+            let doing = self.doing_now(a);
+            let standing = self.now_all.standing(id);
+            let lead = depth == 0;
+            // Since when it waits, was last seen doing something, or is over.
+            let since = match a.ended_at.filter(|_| !a.state.is_live()) {
+                Some(at) => at,
+                None => events.last().map_or(a.started_at, |e| e.at),
+            };
+            Some(
+                div()
+                    .w_full()
+                    .px(px(8.))
+                    .child(
+                        div()
+                            .id(("agent", id as u64))
+                            .named(format!("{}, {}", a.name, state_word(a.state)), &p)
+                            .aria_selected(on)
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .h(px(ROW))
+                            .pl(px(10. + 18. * depth as f32))
+                            .pr(px(10.))
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .when(on, |d| d.bg(p.select))
+                            .when(!on, |d| d.hover(|s| s.bg(p.hover)))
+                            .child(match a.state {
+                                AgentState::Working => {
+                                    pulse(self.is_fresh(id), p.muted, p.info).into_any_element()
+                                }
+                                _ => self.mark_of(a, &p),
+                            })
+                            .child(
+                                div()
+                                    .w(px(200. - 18. * depth as f32))
+                                    .flex_none()
+                                    .truncate()
+                                    .font_weight(if lead {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .child(a.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(standing_color(standing, &p))
+                                    .child(doing),
+                            )
+                            // Who asks something gets the room to say it.
+                            .when(wide && !standing.waits(), |d| {
+                                d.child(
+                                    strip(
+                                        bars(events, now - RECENT, now, now),
+                                        now - RECENT,
+                                        now,
+                                        p,
                                     )
-                                    .into_any_element(),
-                                    state => state_mark(state, &p),
-                                })
-                                .child(
-                                    div()
-                                        .w(px(208. - 18. * depth as f32))
-                                        .flex_none()
-                                        .truncate()
-                                        .font_weight(if lead {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .child(a.name.clone()),
+                                    .w(px(76.))
+                                    .flex_none()
+                                    .h(px(16.)),
                                 )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(if a.state == AgentState::NeedsYou {
-                                            p.warn
-                                        } else {
-                                            p.muted
-                                        })
-                                        .child(doing),
+                            })
+                            .child(
+                                div()
+                                    .w(px(74.))
+                                    .flex_none()
+                                    .text_right()
+                                    .text_size(px(12.))
+                                    .text_color(match standing.waits() {
+                                        true => standing_color(standing, &p),
+                                        false => p.muted,
+                                    })
+                                    .child(ago(since, now)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(px(6.))
+                                    .w(px(92.))
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .text_color(p.muted)
+                                    .when(a.is_local, |d| d.child(icon("chip", 13., p.muted)))
+                                    .child(div().truncate().child(model_name(&a.model))),
+                            )
+                            .when(lead, |d| {
+                                d.on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                        this.open_menu(Of::Session(id), e.position, window, cx)
+                                    }),
                                 )
-                                .when(wide, |d| {
-                                    d.child(
-                                        strip(
-                                            bars(events, now - RECENT, now, now),
-                                            now - RECENT,
-                                            now,
-                                            p,
-                                        )
-                                        .w(px(120.))
-                                        .flex_none()
-                                        .h(px(16.)),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .gap(px(6.))
-                                        .w(px(104.))
-                                        .flex_none()
-                                        .text_size(px(12.))
-                                        .text_color(p.muted)
-                                        .when(a.is_local, |d| d.child(icon("chip", 13., p.muted)))
-                                        .child(div().truncate().child(model_name(&a.model))),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.agent = Some(id);
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element(),
-                )
-            })
-            .collect()
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.agent = Some(id);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            )
+        };
+        row().unwrap_or_else(|| Empty.into_any_element())
     }
 
     /// One agent seen directly, without asking the one that launched it.
@@ -460,6 +534,11 @@ impl Alibi {
             .values()
             .rfind(|t| t.agent_id == id && t.finished_at.is_some())
             .map(|t| t.id);
+        let accepted =
+            task.filter(|t| (self.world.tasks.get(t)).is_some_and(|t| t.accepted_at().is_some()));
+        // It has no line of its own to write in.
+        let inside = (a.kind == "claude" && a.parent_id.is_some() && a.state.is_live())
+            .then_some("It works inside the session that launched it, so that is the one to write to or to stop.");
         let mut files: Vec<(&str, usize)> = Vec::new();
         for path in events
             .iter()
@@ -486,8 +565,9 @@ impl Alibi {
             .flex()
             .flex_col()
             .flex_none()
-            .when(wide, |d| d.w(px(380.)).h_full().border_l_1())
-            .when(!wide, |d| d.w_full().h(relative(0.45)).border_t_1())
+            .size_full()
+            .when(wide, |d| d.border_l_1())
+            .when(!wide, |d| d.border_t_1())
             .bg(p.sheet)
             .border_color(p.line)
             .child(
@@ -513,6 +593,38 @@ impl Alibi {
                             )
                             .child(div().mt(px(4.)).text_color(p.muted).child(who(a)))
                             .children(boss.map(|b| div().text_color(p.muted).child(b)))
+                            .when_some(self.world.decision(id), |d, choice| {
+                                d.child(
+                                    div()
+                                        .mt(px(16.))
+                                        .p(px(14.))
+                                        .rounded(px(8.))
+                                        .bg(p.hover)
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(p.warn)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("Waiting for you"),
+                                        )
+                                        .child(
+                                            div()
+                                                .mt(px(4.))
+                                                .text_size(px(14.))
+                                                .child(choice.text.clone()),
+                                        )
+                                        .child(
+                                            div().flex().mt(px(12.)).child(
+                                                button("decide", "back", "Decide", "", true, &p)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.answer(id, window, cx)
+                                                        },
+                                                    )),
+                                            ),
+                                        ),
+                                )
+                            })
                             .when_some(self.world.question(id), |d, q| {
                                 d.child(
                                     div()
@@ -544,9 +656,14 @@ impl Alibi {
                                                         true,
                                                         &p,
                                                     )
+                                                    .track_focus(&self.to_answer)
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
-                                                            this.open_session_of(id, window, cx)
+                                                            if this.is_demo() {
+                                                                this.problem = Some("This is the demo: there is no terminal behind this question.".into());
+                                                                return cx.notify();
+                                                            }
+                                                            this.answer(id, window, cx)
                                                         },
                                                     )),
                                                 ),
@@ -554,6 +671,8 @@ impl Alibi {
                                         }),
                                 )
                             })
+                            .children(inside.map(|t| div().mt(px(12.)).text_color(p.muted).child(t)))
+                            .children(self.spent(id, &p))
                             .when_some(
                                 task.filter(|t| {
                                     self.world.review_queue().iter().any(|(q, _)| q.id == *t)
@@ -561,7 +680,7 @@ impl Alibi {
                                 |d, t| {
                                     d.child(
                                         div().flex().mt(px(16.)).child(
-                                            button("see", "seal", "Review its work", "", true, &p)
+                                            button("see", "seal", "Review its work", "", self.world.decision(id).is_none(), &p)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.open_task(t, cx)
                                                 })),
@@ -569,6 +688,38 @@ impl Alibi {
                                     )
                                 },
                             )
+                            .when_some(accepted, |d, t| {
+                                d.child(
+                                    div().flex().mt(px(16.)).child(
+                                        button("see", "seal", "What you accepted", "", false, &p)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_task(t, cx)
+                                            })),
+                                    ),
+                                )
+                            })
+                            .when(self.settings.arranged.archived.contains(&id), |d| {
+                                d.child(
+                                    div().flex().mt(px(16.)).child(
+                                        button(
+                                            "unarchive",
+                                            "back",
+                                            "Take out of the archive",
+                                            "",
+                                            false,
+                                            &p,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.change(
+                                                    |s| _ = s.arranged.archived.remove(&id),
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                    ),
+                                )
+                            })
                             .when(resumable, |d| {
                                 d.child(
                                     div().flex().mt(px(16.)).child(
@@ -614,13 +765,13 @@ impl Alibi {
                                 },
                             )
                             .children(self.is_worker(id).then(|| self.worker_controls(id, cx)))
-                            .when_some(self.crew.branch(id), |d, branch| {
+                            .when_some(self.own_branch(a), |d, branch| {
                                 d.child(head("Its own branch")).child(
                                     div()
                                         .truncate()
                                         .font_family(MONO)
                                         .text_size(px(12.5))
-                                        .child(branch.to_string()),
+                                        .child(branch),
                                 )
                             })
                             .when_some(self.crew.said(id), |d, said| {
@@ -645,8 +796,16 @@ impl Alibi {
                             })
                             .when(!files.is_empty(), |d| {
                                 d.child(head("Files it changed")).children(
-                                    files.iter().take(6).map(|(f, n)| {
+                                    files.iter().take(6).enumerate().map(|(i, (f, n))| {
+                                        let file = f.to_string();
                                         div()
+                                            .id(("changed", i))
+                                            .named(format!("Open {}", self.short_path(f)), &p)
+                                            .cursor_pointer()
+                                            .hover(|s| s.underline())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_in_editor(id, Some((&file, None)), cx)
+                                            }))
                                             .flex()
                                             .justify_between()
                                             .gap(px(10.))
@@ -672,8 +831,8 @@ impl Alibi {
                             .children(events.iter().rev().take(40).map(|e| {
                                 let time = match e.duration_ms {
                                     0 if Some(e.id) == last && a.state.is_live() => "now".into(),
-                                    0..1000 => String::new(),
-                                    ms => lasted(ms),
+                                    0..10_000 => ago(e.at, self.now),
+                                    ms => format!("took {}, {}", lasted(ms), ago(e.at, self.now)),
                                 };
                                 div()
                                     .flex()
@@ -706,6 +865,44 @@ impl Alibi {
                     ),
             )
             .into_any_element()
+    }
+}
+
+impl Alibi {
+    /// How full its memory is and what it cost, as far as its program says.
+    fn spent(&self, id: Id, p: &Palette) -> Option<Div> {
+        let usage = self.world.usage(id);
+        let context = usage.context_percent;
+        let cost = usage.cost_usd.filter(|cost| *cost > 0.);
+        // Some models report more than there is, for a moment.
+        let context = context.map(|used| used.min(100.));
+        (context.is_some() || cost.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .mt(px(10.))
+                .text_size(px(12.))
+                .text_color(p.muted)
+                .when_some(context, |d, used| {
+                    d.child("Context")
+                        .child(meter(used, 70., p.muted, p))
+                        .child(format!("{used:.0} % used"))
+                })
+                // What the program counts, at list prices. With a plan nothing of it is charged.
+                .when_some(cost, |d, cost| {
+                    d.child(div().ml(px(8.)).child(format!("about ${cost:.2}")))
+                })
+        })
+    }
+
+    /// The result of whoever finished, or else how it is.
+    pub fn mark_of(&self, a: &Agent, p: &Palette) -> AnyElement {
+        match self.now_all.standing(a.id) {
+            Standing::Working | Standing::Quiet => state_mark(a.state, p),
+            s => standing_mark(s, p),
+        }
     }
 }
 

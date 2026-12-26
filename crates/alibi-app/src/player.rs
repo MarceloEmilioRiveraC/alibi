@@ -11,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::Alibi;
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 
@@ -83,13 +84,17 @@ impl Player {
 
 fn unpack(jpeg: &[u8]) -> Option<Arc<RenderImage>> {
     let picture = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).ok()?;
-    let mut picture = picture.into_rgba8();
+    Some(ready(picture.into_rgba8()))
+}
+
+/// Turns a picture into one the window can draw at once.
+pub fn ready(mut picture: image::RgbaImage) -> Arc<RenderImage> {
     // The window wants blue first.
     for pixel in picture.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let frames = smallvec::SmallVec::from_elem(image::Frame::new(picture), 1);
-    Some(Arc::new(RenderImage::new(frames)))
+    Arc::new(RenderImage::new(frames))
 }
 
 impl Alibi {
@@ -174,6 +179,7 @@ impl Alibi {
 
         let screen = div()
             .id("screen")
+            .named(if playing { "Pause" } else { "Play" }, &p)
             .relative()
             .w_full()
             .aspect_ratio(16. / 10.)
@@ -219,6 +225,7 @@ impl Alibi {
             .child(
                 div()
                     .id("play")
+                    .named(if playing { "Pause" } else { "Play" }, &p)
                     .p(px(6.))
                     .rounded(px(6.))
                     .cursor_pointer()
@@ -241,6 +248,8 @@ impl Alibi {
             };
             div()
                 .id(("film-step", i))
+                .named(s.label.clone(), &p)
+                .aria_selected(i == step)
                 .flex()
                 .gap(px(10.))
                 .px(px(8.))

@@ -1,15 +1,37 @@
 //! The bars around the content: title, views, window buttons, servers and usage.
 
+use alibi_core::Millis;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::agents::Filter;
 use crate::app::{Alibi, View};
+use crate::keys::hint;
+use crate::prefs::Page;
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
+
+/// From here a limit is worth a colour, and when it comes back.
+const NEAR: f32 = 80.;
+
+/// How full something is, as a small bar.
+pub fn meter(percent: f32, wide: f32, color: Hsla, p: &Palette) -> Div {
+    let part = (percent / 100.).clamp(0., 1.);
+    div()
+        .flex_none()
+        .w(px(wide))
+        .h(px(4.))
+        .rounded_full()
+        .bg(p.line)
+        .child(div().h_full().w(relative(part)).rounded_full().bg(color))
+}
 
 impl Alibi {
     pub fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let side = self.side_width(window) > 0.;
+        let waiting = self.waiting_for_you().len();
         let project = match self.world.projects.len() {
             0 => String::new(),
             1 => self
@@ -20,32 +42,41 @@ impl Alibi {
                 .collect(),
             n => format!("{n} projects"),
         };
-        let control = |id: &'static str, area: WindowControlArea, name: &'static str| {
-            let close = area == WindowControlArea::Close;
-            div()
-                .id(id)
-                .window_control_area(area)
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(46.))
-                .h_full()
-                .hover(move |s| s.bg(if close { rgb(0xc42b1c).into() } else { p.hover }))
-                .child(icon(name, 16., p.text))
-        };
+        let control =
+            |id: &'static str, area: WindowControlArea, name: &'static str, label: &'static str| {
+                let close = area == WindowControlArea::Close;
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .window_control_area(area)
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(46.))
+                    .h_full()
+                    .hover(move |s| s.bg(if close { rgb(0xc42b1c).into() } else { p.hover }))
+                    .child(icon(name, 16., p.text))
+            };
         div()
             .flex()
             .flex_none()
             .items_center()
+            .w_full()
             .h(px(44.))
+            .tab_index(2)
+            .tab_group()
             .child(
                 div()
                     .window_control_area(WindowControlArea::Drag)
                     .flex()
                     .items_center()
                     .gap(px(9.))
-                    .w(px(286.))
+                    .map(|d| match side {
+                        true => d.w(px(self.settings.side)),
+                        false => d.pr(px(12.)),
+                    })
                     .h_full()
                     .pl(px(14.))
                     .child(icon("mark", 18., p.mark))
@@ -56,8 +87,52 @@ impl Alibi {
                             .text_size(px(16.))
                             .child("Alibi"),
                     )
-                    .child(div().ml(px(4.)).text_color(p.muted).child(project)),
+                    .when(!self.tiny, |d| {
+                        d.child(div().ml(px(4.)).text_color(p.muted).child(project))
+                    }),
             )
+            .when(!side, |d| {
+                d.child(
+                    div()
+                        .id("show-side")
+                        .named("Show the sidebar", &p)
+                        .occlude()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(28.))
+                        .mr(px(6.))
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .child(icon("side", 16., p.muted))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
+                )
+                // The sidebar would say it.
+                .when(waiting > 0, |d| {
+                    d.child(
+                        div()
+                            .id("title-waiting")
+                            .named(format!("{waiting} need you. Go to the next one"), &p)
+                            .occlude()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .h(px(26.))
+                            .px(px(9.))
+                            .mr(px(8.))
+                            .rounded(px(7.))
+                            .bg(p.warn.opacity(0.15))
+                            .hover(|s| s.bg(p.warn.opacity(0.24)))
+                            .cursor_pointer()
+                            .child(icon("question", 14., p.warn))
+                            .child(waiting.to_string())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.next_waiting(window, cx)),
+                            ),
+                    )
+                })
+            })
             .child(self.places.glide(
                 "views",
                 div().flex().h_full(),
@@ -73,16 +148,14 @@ impl Alibi {
                     let total = match view {
                         View::Work => 0,
                         View::Review => self.world.review_queue().len(),
-                        View::Agents => self
-                            .world
-                            .agents
-                            .values()
-                            .filter(|a| self.is_demo() || a.state.is_live())
-                            .count(),
+                        View::Agents => self.family_order(Filter::All).len(),
                         View::Timeline => 0,
                     };
                     div()
                         .id(view.label())
+                        .named(view.label(), &p)
+                        .role(Role::Tab)
+                        .aria_selected(on)
                         .occlude()
                         .flex()
                         .items_center()
@@ -120,6 +193,7 @@ impl Alibi {
             .child(
                 div()
                     .id("search")
+                    .named("Find or run", &p)
                     .occlude()
                     .flex()
                     .items_center()
@@ -135,12 +209,13 @@ impl Alibi {
                     .text_color(p.muted)
                     .child(icon("search", 14., p.muted))
                     .child(div().pr(px(28.)).child("Find or run"))
-                    .child(key_hint("Ctrl K", &p))
+                    .child(key_hint(&hint("find"), &p))
                     .on_click(cx.listener(|this, _, window, cx| this.find_or_run(window, cx))),
             )
             .child(
                 div()
                     .id("settings")
+                    .named("Settings", &p)
                     .occlude()
                     .flex()
                     .items_center()
@@ -151,31 +226,77 @@ impl Alibi {
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
                     .child(icon("gear", 16., p.muted))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(Page::Looks, window, cx)
+                    })),
             )
-            .child(control("min", WindowControlArea::Min, "min"))
+            .child(control("min", WindowControlArea::Min, "min", "Minimize"))
             .child(control(
                 "max",
                 WindowControlArea::Max,
                 if window.is_maximized() { "file" } else { "max" },
+                if window.is_maximized() {
+                    "Restore"
+                } else {
+                    "Maximize"
+                },
             ))
-            .child(control("close", WindowControlArea::Close, "close"))
+            .child(control("close", WindowControlArea::Close, "close", "Close"))
+    }
+
+    /// How much of the limits of the account is used, by the last session that said it. One that
+    /// started again since then is not known.
+    pub fn limits(&self) -> Vec<(&'static str, f32, Option<Millis>)> {
+        let said = self.world.agents.keys().map(|id| self.world.usage(*id));
+        let last = said
+            .filter(|u| u.five_hour_percent.is_some() || u.seven_day_percent.is_some())
+            .max_by_key(|u| u.at);
+        let Some(u) = last else { return Vec::new() };
+        let all = [
+            ("5 hour limit", u.five_hour_percent, u.five_hour_resets),
+            ("Weekly limit", u.seven_day_percent, u.seven_day_resets),
+        ];
+        let known = all
+            .into_iter()
+            .filter_map(|(name, used, resets)| Some((name, used?, resets)));
+        known
+            .filter(|(.., resets)| resets.is_none_or(|at| at > self.now))
+            .collect()
+    }
+
+    /// "at 14:05", or with the day when it is not today.
+    fn clock(&self, at: Millis) -> String {
+        let local = |at: Millis| at + self.zone_min * 60_000;
+        let (day, minutes) = (
+            local(at).div_euclid(86_400_000) - local(self.now).div_euclid(86_400_000),
+            local(at).rem_euclid(86_400_000) / 60_000,
+        );
+        let hour = format!("{:02}:{:02}", minutes / 60, minutes % 60);
+        match day {
+            0 => format!("at {hour}"),
+            1 => format!("tomorrow at {hour}"),
+            n => format!("in {n} days"),
+        }
     }
 
     /// Nothing at all while there is nothing to tell.
-    pub fn status_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let p = palette(cx);
-        let usage = self
-            .world
-            .agents
-            .values()
-            .filter(|a| a.parent_id.is_none())
-            .map(|a| self.world.usage(a.id))
-            .next();
-        let limits = usage.and_then(|u| Some((u.five_hour_percent?, u.seven_day_percent?)));
-        if self.world.servers.is_empty() && limits.is_none() {
+        let limits = self.limits();
+        let tight = window.viewport_size().width < px(1000.);
+        let visiting = self.others.visiting(self.now);
+        if self.world.servers.is_empty() && limits.is_empty() && visiting.is_none() {
             return None;
         }
+        // One that stopped is news. The others only say that all is well.
+        let mut servers: Vec<_> = self.world.servers.values().collect();
+        servers.sort_by_key(|s| s.healthy);
+        // Where they do not fit, a name that is cut says less than how many there are.
+        let well = servers.iter().filter(|s| s.healthy).count();
+        let well = (tight && well > 1).then(|| {
+            servers.retain(|s| !s.healthy);
+            format!("{well} servers running")
+        });
         let bar = div()
             .flex()
             .flex_none()
@@ -183,31 +304,79 @@ impl Alibi {
             .gap(px(18.))
             .h(px(30.))
             .px(px(14.))
+            .tab_index(3)
+            .tab_group()
             .text_size(px(12.))
             .text_color(p.muted)
-            .children(self.world.servers.values().take(6).map(|s| {
-                let color = if s.healthy { p.muted } else { p.bad };
-                let detail = match (s.healthy, s.latency_ms, s.stopped_at) {
-                    (true, Some(ms), _) => format!(":{}, {ms} ms", s.port),
-                    (_, _, Some(at)) => format!("stopped {}", ago(at, self.now)),
-                    _ => format!(":{}, no answer", s.port),
-                };
+            // In a narrow window the servers give way.
+            .child(
                 div()
-                    .id(("server", s.port as usize))
                     .flex()
-                    .items_center()
-                    .gap(px(7.))
+                    .flex_auto()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap(px(18.))
+                    .children(well.map(|text| div().flex_none().child(text)))
+                    .children(servers.into_iter().take(6).map(|s| {
+                        let color = if s.healthy { p.muted } else { p.bad };
+                        let detail = match (s.healthy, s.latency_ms, s.stopped_at) {
+                            (true, Some(ms), _) => format!(":{}, {ms} ms", s.port),
+                            (_, _, Some(at)) => format!("stopped {}", ago(at, self.now)),
+                            _ => format!(":{}, no answer", s.port),
+                        };
+                        div()
+                            .min_w(px(22.))
+                            .id(("server", s.port as usize))
+                            .named(format!("Open {}, {detail}", s.name), &p)
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(p.text))
+                            .on_click(cx.listener({
+                                let place = format!("http://localhost:{}", s.port);
+                                move |this, _, _, cx| {
+                                    if !this.is_demo() {
+                                        cx.open_url(&place);
+                                    }
+                                }
+                            }))
+                            .child(icon("server", 13., color))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("{} {detail}", s.name)),
+                            )
+                    })),
+            )
+            .children(visiting.filter(|_| !tight).map(|text| {
+                div()
+                    .id("visiting")
+                    .min_w_0()
+                    .truncate()
+                    .named(text.clone(), &p)
                     .cursor_pointer()
                     .hover(|s| s.text_color(p.text))
-                    .child(icon("server", 13., color))
-                    .child(s.name.clone())
-                    .child(detail)
+                    .child(text)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(Page::Others, window, cx)
+                    }))
             }))
-            .child(div().flex_1())
-            .when_some(limits, |bar, (five, week)| {
-                bar.child(format!("5 hour limit {five:.0}%"))
-                    .child(format!("Weekly limit {week:.0}%"))
-            });
+            .children(limits.into_iter().map(|(name, used, resets)| {
+                let near = used >= NEAR;
+                let resets = resets.map(|at| format!("back {}", self.clock(at)));
+                let color = if near { p.warn } else { p.muted };
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(name)
+                    .child(meter(used, 46., color, &p))
+                    .child(div().text_color(color).child(format!("{used:.0} %")))
+                    .children(resets.filter(|_| near))
+            }));
         Some(bar)
     }
 }

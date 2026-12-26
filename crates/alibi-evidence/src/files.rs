@@ -195,7 +195,7 @@ fn is_ignored(dir: &Path, root: &Path, inside: &Path) -> bool {
     }
 }
 
-fn git(dir: &Path) -> Command {
+pub(crate) fn git(dir: &Path) -> Command {
     let mut command = quiet("git");
     // A repository's own settings must not make git start a program for us.
     command

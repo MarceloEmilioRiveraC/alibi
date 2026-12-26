@@ -2,6 +2,7 @@
 //! something, and running them again.
 
 mod command;
+mod commit;
 mod files;
 mod redact;
 mod rerun;
@@ -11,9 +12,10 @@ pub use command::{
     Check, all_tests_passed, can_rerun, check_of, checks_of, some_test_passed, summarise,
     usual_claim,
 };
+pub use commit::{Ready, commit, to_commit};
 pub use files::{Fingerprinter, fingerprint, home, is_private, may_copy, place};
 pub use redact::redact;
-pub use rerun::{RerunResult, rerun};
+pub use rerun::{RerunResult, git_bash, rerun};
 pub use walk::{Act, Film, Walked, is_local, walk};
 
 #[derive(Debug, thiserror::Error)]

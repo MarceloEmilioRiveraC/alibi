@@ -17,6 +17,8 @@ use gpui_kit::*;
 
 use crate::agents::Filter;
 use crate::app::{Alibi, View};
+use crate::menu::Undo;
+use crate::overlay::Draft;
 use crate::terminal::Terminal;
 
 pub struct Live {
@@ -28,6 +30,10 @@ pub struct Live {
     claims: Option<McpServer>,
     translator: Translator,
     closed: bool,
+    /// It said it is running, so whatever it asked before starting is answered.
+    pub ready: bool,
+    /// It asks something before starting, and that was written down.
+    held: bool,
     /// Claims the agent repeated, by the id it was given, and the one that stands for them.
     same: HashMap<Id, Id>,
 }
@@ -98,26 +104,53 @@ pub struct Start {
     pub name: String,
     pub model: Option<String>,
     pub prompt: Option<String>,
+    /// Empty for what Claude Code does by itself.
+    pub effort: String,
     /// Continue this closed session instead of starting one.
     pub again: Option<Id>,
 }
 
+impl Live {
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+}
+
 impl Alibi {
-    pub fn start_session(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
-        match self.try_start(&start, cx) {
+    /// Whether it started. If not, the problem says why.
+    pub fn start_session(
+        &mut self,
+        start: Start,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let started = self.try_start(&start, cx);
+        let there = started.is_ok();
+        match started {
             Ok(id) => {
-                self.settings.used(&start.folder);
+                self.settings.used(&self.origin(&start.folder));
                 self.settings.save(&self.data);
-                self.overlay = None;
                 self.filter = Filter::All;
-                self.open_session_of(id, window, cx);
+                // Somebody who goes on with a closed session is looking at it.
+                if start.again.is_none() && self.is_composing() {
+                    let name = self
+                        .world
+                        .agents
+                        .get(&id)
+                        .map_or("The session", |a| &a.name);
+                    let said = format!("\u{201c}{name}\u{201d} is open. It is in the list.");
+                    self.did(crate::menu::Undo::Said(said));
+                } else {
+                    self.open_session_of(id, window, cx);
+                }
             }
             Err(problem) => self.problem = Some(problem),
         }
         cx.notify();
+        there
     }
 
-    fn try_start(&mut self, start: &Start, cx: &mut Context<Self>) -> Result<Id, String> {
+    pub fn try_start(&mut self, start: &Start, cx: &mut Context<Self>) -> Result<Id, String> {
         let root = start.folder.display().to_string();
         if !start.folder.is_dir() {
             return Err(format!("{root} is not a folder"));
@@ -145,9 +178,16 @@ impl Alibi {
         let plan = claude(ClaudeOptions {
             resume,
             model: start.model.clone(),
+            effort: start.effort.clone(),
+            instructions: self.settings.instructions.clone(),
             hook_url: receiver.url().into(),
             settings_dir: private,
             mcp_config: config,
+            status_line: alibi_agents::line::status_line(
+                receiver.url(),
+                &start.folder,
+                alibi_agents::line::home().as_deref(),
+            ),
         });
         plan.write_settings()?;
         let mut args = plan.args.clone();
@@ -200,6 +240,8 @@ impl Alibi {
             claims,
             translator: Translator::new(agent),
             closed: false,
+            ready: false,
+            held: false,
             same: HashMap::new(),
         };
         self.live.insert(id, live);
@@ -209,7 +251,31 @@ impl Alibi {
         Ok(id)
     }
 
+    /// Closes a session, with everything it started.
+    pub fn end_session(&mut self, id: Id, cx: &mut Context<Self>) {
+        if self.live.remove(&id).is_none() {
+            return;
+        }
+        if self.terminal == Some(id) {
+            self.terminal = None;
+        }
+        let children = self.world.children(Some(id)).filter(|c| c.state.is_live());
+        let family = children.map(|c| c.id).filter(|c| !self.crew.is_busy(*c));
+        let at = now();
+        let close = |agent_id| Change::AgentState {
+            agent_id,
+            state: AgentState::Closed,
+            at,
+        };
+        let changes = [id].into_iter().chain(family).map(close).collect();
+        self.record(changes);
+        self.tie_loose_ends();
+        cx.notify();
+    }
+
     pub fn project_at(&self, folder: &Path) -> Project {
+        // A copy of a project is still that project.
+        let folder = &self.origin(folder);
         let path = folder.display().to_string();
         let known = self.world.projects.values().find(|p| p.path == path);
         known.cloned().unwrap_or_else(|| Project {
@@ -229,13 +295,32 @@ impl Alibi {
     }
 
     /// Takes in everything that arrived since the last look. Returns whether there was any.
-    pub fn listen(&mut self, window: &Window) -> bool {
+    /// Whether something can arrive at any moment.
+    pub fn is_busy(&self) -> bool {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+        let asked = |r: &alibi_recorder::Recorder| r.last_asked().elapsed() < WAIT;
+        self.has_company()
+            || self.is_demo()
+            || !self.ready
+            || self.others.is_on()
+            || !self.rerunning.is_empty()
+            || self.recorder.as_ref().is_some_and(asked)
+    }
+
+    pub fn listen(&mut self) -> bool {
         let mut heard = Vec::new();
         let mut asked = Vec::new();
         let mut ended = false;
         for (id, live) in &mut self.live {
             while let Ok(payload) = live.receiver.events().try_recv() {
+                live.ready |= payload["hook_event_name"] == "SessionStart";
                 heard.push((live.root.clone(), live.translator.translate(&payload)));
+            }
+            let mute = !live.ready && !live.held && !live.closed;
+            if mute && crate::others::shows_a_choice(&live.session.screen()) {
+                live.held = true;
+                let question = "It asks something before it starts. Answer in its terminal";
+                heard.push((live.root.clone(), live.translator.held(question)));
             }
             if let Some(claims) = &live.claims {
                 asked.extend(claims.asked().try_iter().map(|a| (*id, a)));
@@ -307,13 +392,7 @@ impl Alibi {
         }
         heard.extend(self.crew_moves());
         let mut any = !heard.is_empty();
-        let mut call = false;
         for (root, news) in heard {
-            call |= news.changes.iter().any(|c| match c {
-                Change::AgentState { state, .. } => *state == AgentState::NeedsYou,
-                Change::Task(t) => t.finished_at.is_some(),
-                _ => false,
-            });
             let ended: Vec<Task> = (news.changes.iter())
                 .filter_map(|c| match c {
                     Change::Task(t) if t.finished_at.is_some() => Some(t.clone()),
@@ -363,9 +442,6 @@ impl Alibi {
             any = true;
             self.servers_found(found);
         }
-        if call && self.settings.call_me && !window.is_window_active() {
-            flash(window);
-        }
         if any {
             self.update_missing();
         }
@@ -377,6 +453,7 @@ impl Alibi {
             Answer::Loaded(changes) => {
                 self.apply(changes);
                 self.ready = true;
+                self.loaded = true;
                 self.tie_loose_ends();
                 self.look_at_all();
             }
@@ -390,7 +467,12 @@ impl Alibi {
                 self.keep_blob(key, bytes);
             }
             Answer::Diff(task, diff) => {
-                self.diffs.insert(task, diff.into());
+                let old = self.diffs.insert(task, diff.into());
+                if old.is_none_or(|old| old.text != self.diffs[&task].text) {
+                    self.seen.remove(&task);
+                }
+                // They were laid out from the one before.
+                self.lines.remove(&format!("diff {task}"));
             }
             Answer::RerunDone(task) => {
                 self.rerunning.remove(&task);
@@ -669,17 +751,21 @@ impl Alibi {
         agent
     }
 
-    /// Whether the session is open now, one of its workers is still busy, or this is the demo.
+    /// Whether the session is open now or one of its workers is still busy.
     pub fn is_open(&self, agent: Id) -> bool {
+        if self.is_demo() {
+            let live = |a: &Agent| a.state.is_live() || self.world.result(agent).is_some();
+            return self.world.agents.get(&agent).is_some_and(live);
+        }
         let mut workers = self.world.children(Some(agent));
-        self.is_demo()
-            || self.live.contains_key(&agent)
+        self.live.contains_key(&agent)
             || self.crew.leads(agent)
             || workers.any(|w| self.crew.is_busy(w.id))
     }
 
     pub fn open_session_of(&mut self, agent: Id, window: &mut Window, cx: &mut Context<Self>) {
         self.agent = Some(agent);
+        self.show_agent = true;
         self.view = View::Agents;
         self.terminal = self.session_of(agent).filter(|_| !self.is_worker(agent));
         self.take_keys(window, cx);
@@ -714,6 +800,18 @@ impl Alibi {
                 Some("It is asking you something in its terminal. Answer that first.".into());
             return false;
         }
+        // What is written there already would go with it.
+        let written = live
+            .session
+            .box_text()
+            .is_some_and(|t| !t.trim().is_empty());
+        if written || session_id.is_some_and(|id| self.others.typing.contains(&id)) {
+            self.problem = Some(
+                "Something is written in its terminal and not sent. Send it or delete it first."
+                    .into(),
+            );
+            return false;
+        }
         let session = live.session.clone();
         session.paste(&text);
         cx.spawn(async move |_, cx| {
@@ -728,14 +826,64 @@ impl Alibi {
     }
 
     /// Answers what the agent asked when it finished `task`, and lets it go on with that work.
+    /// Sends one of the answers it offered, after a moment to change one's mind.
+    pub fn reply_soon(
+        &mut self,
+        id: Id,
+        answer: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agent = self.world.tasks.get(&id).map(|t| t.agent_id);
+        let hears = move |this: &Self| {
+            this.is_demo()
+                || agent.is_some_and(|a| this.is_worker(a) || this.session_of(a).is_some())
+        };
+        // To start its session again changes the page, which should not happen later.
+        if !hears(self) {
+            return self.reply(id, answer, window, cx);
+        }
+        let at = now();
+        self.unsent.insert(id, (answer.clone(), at));
+        self.did(Undo::Answered(id, answer));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let wait = std::time::Duration::from_millis(crate::menu::REGRET as u64);
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.unsent.get(&id).is_none_or(|(_, since)| *since != at) {
+                    return;
+                }
+                let Some((answer, _)) = this.unsent.remove(&id) else {
+                    return;
+                };
+                this.done
+                    .retain(|u| !matches!(u, Undo::Answered(of, _) if *of == id));
+                if hears(this) {
+                    this.reply(id, answer, window, cx);
+                } else {
+                    let why =
+                        "The session ended before your answer went. It is kept in the question.";
+                    this.problem = Some(why.into());
+                    this.drafts.insert(Draft::Note(id, true), answer);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn reply(&mut self, id: Id, answer: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.unsent.remove(&id);
         let (Some(mut report), Some(task)) = (
             self.world.report(id).cloned(),
             self.world.tasks.get(&id).cloned(),
         ) else {
+            self.problem = Some("That work is gone, so nobody read your answer.".into());
             return;
         };
         let Some(choice) = &mut report.question else {
+            self.problem = Some("It does not ask that any more. Send it back to tell it.".into());
             return;
         };
         let agent = task.agent_id;
@@ -870,7 +1018,28 @@ pub fn window_handle(window: &Window) -> Option<windows::Win32::Foundation::HWND
     }
 }
 
-fn flash(window: &Window) {
+pub fn show(window: &Window, shown: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    };
+    let Some(hwnd) = window_handle(window) else {
+        return;
+    };
+    // SAFETY: plain calls on our own open window.
+    unsafe {
+        let how = match shown {
+            true if IsIconic(hwnd).as_bool() => SW_RESTORE,
+            true => SW_SHOW,
+            false => SW_HIDE,
+        };
+        let _ = ShowWindow(hwnd, how);
+        if shown {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+pub fn flash(window: &Window) {
     use windows::Win32::UI::WindowsAndMessaging::{
         FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx,
     };

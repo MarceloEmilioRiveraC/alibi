@@ -9,11 +9,14 @@ use gpui_kit::*;
 use crate::agents::state_mark;
 use crate::app::{Alibi, View};
 use crate::motion::*;
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 
 /// Sessions of other days shown under the open ones.
 const EARLIER: usize = 12;
+/// Finished work with a problem that gets a row of its own.
+const TROUBLED: usize = 4;
 
 /// One mark per step: done, under way, to come.
 pub fn steps_bar(steps: &[Step], p: &Palette) -> Div {
@@ -22,7 +25,7 @@ pub fn steps_bar(steps: &[Step], p: &Palette) -> Div {
         .w_full()
         .gap(px(3.))
         .children(steps.iter().map(|s| {
-            div().flex_1().h(px(3.)).rounded_full().bg(match s.state {
+            div().flex_1().h(px(4.)).rounded_full().bg(match s.state {
                 StepState::Done => p.muted,
                 StepState::Doing => p.text,
                 StepState::Todo => p.select,
@@ -36,18 +39,6 @@ impl Alibi {
         self.show(View::Work, cx);
     }
 
-    /// Every agent below this one.
-    fn crew_of(&self, lead: Id) -> Vec<&Agent> {
-        let mut all: Vec<&Agent> = self.world.children(Some(lead)).collect();
-        let mut at = 0;
-        while let Some(a) = all.get(at) {
-            let below: Vec<&Agent> = self.world.children(Some(a.id)).collect();
-            all.extend(below);
-            at += 1;
-        }
-        all
-    }
-
     /// "Step 3 of 6", once there is a plan.
     pub fn progress(&self, agent: Id) -> Option<String> {
         let total = self.world.plan(agent).len();
@@ -55,6 +46,12 @@ impl Alibi {
             Some((at, _)) => format!("Step {} of {total}", at + 1),
             None => format!("All {total} steps done"),
         })
+    }
+
+    /// Whether it took a step just now.
+    pub fn is_fresh(&self, agent: Id) -> bool {
+        let last = self.world.events(agent).last();
+        last.is_some_and(|e| self.now - e.at < FRESH)
     }
 
     /// What an agent is on, in one line: what it asks, its step, or the last thing it did.
@@ -67,7 +64,14 @@ impl Alibi {
             return choice.text.clone();
         }
         if !a.state.is_live() {
-            return state_word(a.state).into();
+            let result = self.world.result(a.id).filter(|t| t.reviewed_at.is_none());
+            return match result.map(|t| self.world.verdict(t)) {
+                Some(verdict) => verdict_word(verdict).into(),
+                None => match a.ended_at {
+                    Some(at) => format!("{} {}", state_word(a.state), ago(at, self.now)),
+                    None => state_word(a.state).into(),
+                },
+            };
         }
         if self.crew.is_in_line(a.id) {
             return "Waiting for its turn".into();
@@ -82,11 +86,6 @@ impl Alibi {
         )
     }
 
-    /// Whether it stopped for something only the user can say.
-    pub fn asks(&self, a: &Agent) -> bool {
-        a.state == AgentState::NeedsYou || self.world.decision(a.id).is_some()
-    }
-
     /// Everyone who waits for the user, those who are stopped in the middle first.
     pub fn waiting_for_you(&self) -> Vec<&Agent> {
         let mut all = self.world.needs_you();
@@ -95,34 +94,55 @@ impl Alibi {
         all
     }
 
-    pub fn work_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn work_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         if self.world.agents.is_empty() {
             return self.welcome(cx).into_any_element();
         }
-        match self.work.and_then(|id| self.world.agents.get(&id)) {
-            Some(lead) => self.work_page(lead, cx).into_any_element(),
-            None => self.all_work(cx).into_any_element(),
+        if let Some(lead) = self.work.and_then(|id| self.world.agents.get(&id)) {
+            return self.work_page(lead, cx).into_any_element();
         }
+        let leads = self.world.children(None).map(|a| a.id);
+        let open: Vec<Id> = leads.filter(|id| self.is_open(*id)).collect();
+        self.fetch_pictures(&open, window, cx);
+        let narrow = window.viewport_size().width < px(1120.);
+        self.all_work(&open, narrow, cx).into_any_element()
     }
 
-    fn all_work(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn all_work(
+        &self,
+        open: &[Id],
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let p = palette(cx);
-        let counts = self.world.counts();
-        let ready = self.world.review_queue().len();
-        let title = match counts.working {
-            0 => "No agent is working".to_string(),
-            n => format!("{} working", count(n, "agent", "agents")),
+        let waiting: Vec<Id> = self.waiting_for_you().iter().map(|a| a.id).collect();
+        let working = self.world.counts().working;
+        // Who needs the user is in the sidebar and right under this, so the title tells the rest.
+        let title = match (waiting.len(), working) {
+            (0, 0) => "No agent is working".to_string(),
+            (_, n) if n > 0 => format!("{} working", count(n, "agent", "agents")),
+            (1, _) => "1 needs you".to_string(),
+            (n, _) => format!("{n} need you"),
         };
-        let rest: Vec<String> = [
-            (self.waiting_for_you().len(), "waiting for you"),
-            (ready, "ready to review"),
-        ]
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, what)| format!("{n} {what}"))
-        .collect();
-        let (open, mut earlier): (Vec<&Agent>, Vec<&Agent>) =
-            self.world.children(None).partition(|a| self.is_open(a.id));
+        let earlier = self.world.children(None).filter(|a| !open.contains(&a.id));
+        let mut earlier: Vec<&Agent> = earlier.collect();
+        let open: Vec<&Agent> = open
+            .iter()
+            .filter_map(|id| self.world.agents.get(id))
+            .collect();
+        let mut places: Vec<&str> = Vec::new();
+        for a in open.iter().rev() {
+            let project = self.world.projects.get(&a.project_id);
+            if let Some(name) = project.map(|p| p.name.as_str())
+                && !places.contains(&name)
+            {
+                places.push(name);
+            }
+        }
         earlier.reverse();
         earlier.truncate(EARLIER);
 
@@ -134,22 +154,29 @@ impl Alibi {
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(920.))
+                        .max_w(px(1180.))
                         .px(px(28.))
                         .pt(px(18.))
                         .pb(px(24.))
-                        .child(page_title(&title))
-                        .when(!rest.is_empty(), |d| {
-                            d.child(div().text_color(p.muted).child(rest.join(", ")))
-                        })
-                        .child(div().h(px(14.)))
-                        .children(
-                            open.iter()
-                                .enumerate()
-                                .map(|(i, a)| self.work_row(a, i, cx).into_any_element()),
+                        .child(
+                            div()
+                                .flex()
+                                .items_end()
+                                .justify_between()
+                                .gap(px(16.))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .child(page_title(&title))
+                                        .child(self.standing_line(&places.join(", "), cx)),
+                                )
+                                .when(!open.is_empty() && !narrow, |d| d.child(self.legend(cx))),
                         )
+                        .children(self.who_waits(&waiting, cx))
+                        .child(self.woven(&open, narrow, cx))
                         .when(!earlier.is_empty(), |d| {
-                            d.child(small_title("Earlier", &p))
+                            d.child(div().h(px(18.)))
+                                .child(small_title("Earlier", &p))
                                 .children(earlier.iter().map(|a| self.earlier_row(a, cx)))
                         }),
                 )
@@ -157,97 +184,199 @@ impl Alibi {
         )
     }
 
-    fn work_row(
-        &self,
-        a: &Agent,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    /// How the finished work stands: "1 failed", "4 proven". Each one opens the first like it.
+    /// What has a row of its own below is not counted here too.
+    fn standing_line(&self, places: &str, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
-        let id = a.id;
-        let crew = self.crew_of(id);
-        let of = |state: fn(AgentState) -> bool| crew.iter().filter(|w| state(w.state)).count();
-        let waiting = of(|s| s == AgentState::NeedsYou);
-        let working = of(|s| matches!(s, AgentState::Working | AgentState::Starting));
-        let finished = of(|s| !s.is_live());
-        let people: Vec<String> = [(working, "working"), (finished, "finished")]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, what)| format!("{n} {what}"))
-            .collect();
-        let row = div()
-            .id(("work", id as u64))
+        let queue = self.world.review_queue();
+        // What failed or is in doubt has work left. What is proven only waits to be accepted.
+        let kinds = [
+            (Verdict::Failed, "failed"),
+            (Verdict::Unproven, "without evidence"),
+            (Verdict::Outdated, "out of date"),
+            (Verdict::Proven, "proven"),
+        ];
+        let rows = queue.iter().filter(|(_, v)| *v != Verdict::Proven).count() <= TROUBLED;
+        let kinds = kinds.into_iter();
+        let kinds = kinds.filter(|(kind, _)| !rows || *kind == Verdict::Proven);
+        let results = kinds.filter_map(|(kind, words)| {
+            let mut like = queue.iter().filter(|(_, v)| *v == kind);
+            let first = like.next()?.0.id;
+            let text = format!("{} {words}", like.count() + 1);
+            let chip = div()
+                .id(words)
+                .named(text.clone(), &p)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .text_color(if kind == Verdict::Proven {
+                    p.muted
+                } else {
+                    p.text
+                })
+                .hover(|s| s.text_color(p.text).underline())
+                .child(verdict_icon(kind, 14., &p))
+                .child(text)
+                .on_click(cx.listener(move |this, _, _, cx| this.open_task(first, cx)));
+            Some(chip)
+        });
+        div()
             .flex()
-            .gap(px(12.))
-            .mx(px(-12.))
-            .px(px(12.))
-            .py(px(14.))
-            .rounded(px(8.))
-            .cursor_pointer()
-            .hover(|s| s.bg(p.hover))
-            .child(div().pt(px(4.)).child(state_mark(a.state, &p)))
-            .child(
+            .flex_wrap()
+            .gap_x(px(18.))
+            .gap_y(px(4.))
+            .mt(px(3.))
+            .when(!places.is_empty(), |d| {
+                d.child(div().text_color(p.muted).child(places.to_string()))
+            })
+            .children(results)
+    }
+
+    /// Finished work that failed or shows nothing: the next thing the user has to do something about.
+    fn in_trouble(&self, first: bool, cx: &mut Context<Self>) -> Vec<Div> {
+        let p = palette(cx);
+        let queue = self.world.review_queue();
+        // Who asks about it has a row already.
+        let all = queue
+            .iter()
+            .filter(|(t, v)| *v != Verdict::Proven && self.world.decision(t.agent_id).is_none());
+        all.take(TROUBLED)
+            .enumerate()
+            .map(|(i, (task, verdict))| {
+                let id = task.id;
+                let text = crate::review::sentence(&self.world, task);
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(14.))
+                    .py(px(9.))
+                    .when(i > 0 || !first, |d| d.border_t_1().border_color(p.line))
+                    .child(verdict_icon(*verdict, 16., &p))
                     .child(
                         div()
-                            .flex()
-                            .justify_between()
-                            .gap(px(12.))
+                            .flex_1()
+                            .min_w_0()
                             .child(
                                 div()
-                                    .min_w_0()
                                     .truncate()
-                                    .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(a.name.clone()),
+                                    .child(task.title.clone()),
                             )
                             .child(
                                 div()
-                                    .flex_none()
+                                    .truncate()
+                                    .text_size(px(12.))
                                     .text_color(p.muted)
-                                    .child(self.progress(id).unwrap_or_default()),
+                                    .child(text),
                             ),
                     )
                     .child(
-                        div()
-                            .truncate()
-                            .when(self.asks(a), |d| d.text_color(p.warn))
-                            .child(self.doing_now(a)),
+                        button(("look", id as u64), "right", "Review", "", false, &p)
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_task(id, cx))),
                     )
-                    .when(!self.world.plan(id).is_empty(), |d| {
-                        d.child(div().py(px(9.)).child(steps_bar(self.world.plan(id), &p)))
-                    })
-                    .child(
+            })
+            .collect()
+    }
+
+    /// Everyone who stopped for the user, before anything else, each with the way to answer. Then
+    /// the work that is not right.
+    fn who_waits(&self, waiting: &[Id], cx: &mut Context<Self>) -> Option<Div> {
+        const MOST: usize = 4;
+        let p = palette(cx);
+        let rows = waiting.iter().take(MOST).enumerate().filter_map(|(i, id)| {
+            let (id, a) = (*id, self.world.agents.get(id)?);
+            let boss = a.parent_id.and_then(|b| self.world.agents.get(&b));
+            let decides = self.world.decision(id);
+            let best = decides.and_then(|q| q.options.get(q.pick));
+            let row = div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(14.))
+                .py(px(9.))
+                .when(i > 0, |d| d.border_t_1().border_color(p.line))
+                .child(icon("question", 16., p.warn))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(self.doing_now(a)),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(p.muted)
+                                .child(match (boss, best) {
+                                    (_, Some(best)) => {
+                                        format!(
+                                            "{}, recommends: {}",
+                                            a.name,
+                                            best.label.to_lowercase()
+                                        )
+                                    }
+                                    (Some(boss), _) => format!("{}, for {}", a.name, boss.name),
+                                    _ => a.name.clone(),
+                                }),
+                        ),
+                )
+                .child(
+                    button(
+                        ("answer", id as u64),
+                        "back",
+                        if decides.is_some() {
+                            "Decide"
+                        } else {
+                            "Answer"
+                        },
+                        "",
+                        i == 0,
+                        &p,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.answer(id, window, cx))),
+                );
+            Some(row)
+        });
+        let mut rows: Vec<Div> = rows.collect();
+        let more = waiting.len().saturating_sub(MOST);
+        if more == 0 {
+            rows.extend(self.in_trouble(rows.is_empty(), cx));
+        }
+        (!rows.is_empty()).then(|| {
+            div()
+                .mt(px(18.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(p.line)
+                .bg(p.hover.opacity(0.5))
+                .children(rows)
+                .when(more > 0, |d| {
+                    d.child(
                         div()
-                            .flex()
-                            .gap(px(12.))
+                            .px(px(14.))
+                            .py(px(8.))
+                            .border_t_1()
+                            .border_color(p.line)
                             .text_size(px(12.))
                             .text_color(p.muted)
-                            .when(waiting > 0, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(p.warn)
-                                        .child(format!("{waiting} waiting for you")),
-                                )
-                            })
-                            .children(people)
-                            .child(div().flex_1())
-                            .child(lasted(a.ended_at.unwrap_or(self.now) - a.started_at)),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.open_work(id, cx)));
-        arrive(row, ("work-in", id as u64), index, point(px(0.), px(12.)))
+                            .child(format!("{more} more. Press N to go through all of them.")),
+                    )
+                })
+        })
     }
 
     fn earlier_row(&self, a: &Agent, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
         let id = a.id;
-        div()
+        let row = div()
             .id(("earlier", id as u64))
+            .named(a.name.clone(), &p)
             .flex()
             .justify_between()
             .mx(px(-12.))
@@ -263,7 +392,8 @@ impl Alibi {
                     .text_color(p.muted)
                     .child(ago(a.ended_at.unwrap_or(a.started_at), self.now)),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.open_work(id, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_work(id, cx)));
+        in_sight(row)
     }
 
     /// One piece of work: its plan from top to bottom, and who is on each step.
@@ -395,6 +525,7 @@ impl Alibi {
                 .rounded(px(10.))
                 .border_1()
                 .border_color(p.line)
+                .children(self.asks_card(task, cx).map(|card| card.mb(px(16.))))
                 .children(self.report_card(task, cx).map(|card| card.mb(px(16.))))
                 .child(
                     div()
@@ -431,10 +562,7 @@ impl Alibi {
         let mark = match step.state {
             StepState::Done => icon("seal", 14., p.muted).into_any_element(),
             StepState::Todo => icon("ring", 14., p.muted.opacity(0.5)).into_any_element(),
-            StepState::Doing => {
-                let seen = self.world.events(lead).last().map_or(lead, |e| e.id);
-                pulse(("step-now", seen as u64).into(), p.text, p.info).into_any_element()
-            }
+            StepState::Doing => pulse(self.is_fresh(lead), p.text, p.info).into_any_element(),
         };
         let time = match (step.started_at, step.ended_at) {
             (Some(from), Some(to)) => lasted(to - from),
@@ -504,6 +632,9 @@ impl Alibi {
 
     /// The task of an agent that waits for a verdict, if there is one.
     fn to_review(&self, agent: Id) -> Option<(&Task, Verdict)> {
+        if !self.now_all.standing(agent).is_pending() {
+            return None;
+        }
         let mut queue = self.world.review_queue().into_iter();
         queue.find(|(t, _)| t.agent_id == agent)
     }
@@ -529,8 +660,9 @@ impl Alibi {
             ),
         };
         let plan = self.world.plan(id);
-        div()
+        let row = div()
             .id(("worker", id as u64))
+            .named(format!("{}, {doing}", a.name), &p)
             .flex()
             .items_center()
             .gap(px(10.))
@@ -562,6 +694,7 @@ impl Alibi {
             .on_click(cx.listener(move |this, _, window, cx| match ready {
                 Some((task, _)) => this.open_task(task, cx),
                 None => this.open_session_of(id, window, cx),
-            }))
+            }));
+        in_sight(row)
     }
 }

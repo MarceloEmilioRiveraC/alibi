@@ -1,5 +1,8 @@
 //! Writing changes and reading them back.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use alibi_core::*;
 use rusqlite::{Connection, Params, Row, params};
 
@@ -75,7 +78,8 @@ impl Store {
             }))
         })?;
         self.read(
-            "SELECT id, agent_id, title, created_at, finished_at, reviewed_at FROM tasks
+            "SELECT id, agent_id, title, created_at, finished_at, reviewed_at, outcome
+             FROM tasks
              ORDER BY id",
             &mut out,
             |r| {
@@ -86,6 +90,7 @@ impl Store {
                     created_at: r.get(3)?,
                     finished_at: r.get(4)?,
                     reviewed_at: r.get(5)?,
+                    outcome: (r.get::<_, Option<String>>(6)?).and_then(|o| Outcome::parse(&o)),
                 })))
             },
         )?;
@@ -138,29 +143,10 @@ impl Store {
                 })))
             },
         )?;
+        self.read_past(&mut out)?;
         self.read(
-            "SELECT id, agent_id, at, duration_ms, kind, tool, path, summary FROM events
-             ORDER BY at, id",
-            &mut out,
-            |r| {
-                let Some(kind) = EventKind::parse(&r.get::<_, String>(4)?) else {
-                    return Ok(None);
-                };
-                Ok(Some(Change::Event(Event {
-                    id: r.get(0)?,
-                    agent_id: r.get(1)?,
-                    at: r.get(2)?,
-                    duration_ms: r.get(3)?,
-                    kind,
-                    tool: r.get(5)?,
-                    path: r.get(6)?,
-                    summary: r.get(7)?,
-                })))
-            },
-        )?;
-        self.read(
-            "SELECT agent_id, context_percent, cost_usd, five_hour_percent, seven_day_percent
-             FROM usage",
+            "SELECT agent_id, context_percent, cost_usd, five_hour_percent, seven_day_percent,
+                    five_hour_resets, seven_day_resets, at FROM usage",
             &mut out,
             |r| {
                 Ok(Some(Change::Usage {
@@ -170,6 +156,9 @@ impl Store {
                         cost_usd: r.get(2)?,
                         five_hour_percent: r.get(3)?,
                         seven_day_percent: r.get(4)?,
+                        five_hour_resets: r.get(5)?,
+                        seven_day_resets: r.get(6)?,
+                        at: r.get(7)?,
                     },
                 }))
             },
@@ -186,6 +175,56 @@ impl Store {
                 [AgentState::Closed.as_str(), state.as_str()],
             )?;
         }
+        Ok(())
+    }
+
+    /// What each agent did, in one piece. A name that comes again and again is kept once.
+    fn read_past(&self, out: &mut Vec<Change>) -> Result<()> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, agent_id, at, duration_ms, kind, tool, path, summary FROM events
+             ORDER BY agent_id, at, id",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut names: HashSet<Arc<str>> = HashSet::new();
+        let mut once = |name: &str| match names.get(name) {
+            Some(known) => known.clone(),
+            None => {
+                let new: Arc<str> = name.into();
+                names.insert(new.clone());
+                new
+            }
+        };
+        let mut read = |r: &Row| -> rusqlite::Result<Option<Event>> {
+            let Some(kind) = EventKind::parse(r.get_ref(4)?.as_str()?) else {
+                return Ok(None);
+            };
+            Ok(Some(Event {
+                id: r.get(0)?,
+                agent_id: r.get(1)?,
+                at: r.get(2)?,
+                duration_ms: r.get(3)?,
+                kind,
+                tool: once(r.get_ref(5)?.as_str()?),
+                path: r.get_ref(6)?.as_str_or_null()?.map(&mut once),
+                summary: r.get_ref(7)?.as_str()?.into(),
+            }))
+        };
+        let mut events: Vec<Event> = Vec::new();
+        let mut close = |events: &mut Vec<Event>| {
+            if let Some(agent_id) = events.first().map(|e| e.agent_id) {
+                let mut events = std::mem::take(events);
+                events.shrink_to_fit();
+                out.push(Change::Past { agent_id, events });
+            }
+        };
+        while let Some(row) = rows.next()? {
+            let Ok(Some(event)) = read(row) else { continue };
+            if events.first().is_some_and(|e| e.agent_id != event.agent_id) {
+                close(&mut events);
+            }
+            events.push(event);
+        }
+        close(&mut events);
         Ok(())
     }
 
@@ -253,14 +292,15 @@ fn write(c: &Connection, change: &Change) -> Result<()> {
         ),
         Change::Task(t) => run(
             c,
-            "INSERT OR REPLACE INTO tasks VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR REPLACE INTO tasks VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 t.id,
                 t.agent_id,
                 t.title,
                 t.created_at,
                 t.finished_at,
-                t.reviewed_at
+                t.reviewed_at,
+                t.outcome.map(Outcome::as_str)
             ],
         ),
         Change::Plan { agent_id, steps } => run(
@@ -310,13 +350,16 @@ fn write(c: &Connection, change: &Change) -> Result<()> {
         ),
         Change::Usage { agent_id, usage: u } => run(
             c,
-            "INSERT OR REPLACE INTO usage VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO usage VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 agent_id,
                 u.context_percent,
                 u.cost_usd,
                 u.five_hour_percent,
-                u.seven_day_percent
+                u.seven_day_percent,
+                u.five_hour_resets,
+                u.seven_day_resets,
+                u.at
             ],
         ),
         Change::Tree { cwd, hash } => run(
@@ -324,7 +367,8 @@ fn write(c: &Connection, change: &Change) -> Result<()> {
             "INSERT OR REPLACE INTO trees VALUES (?1, ?2)",
             [cwd, hash],
         ),
-        // A question and a server only mean something while the program runs.
-        Change::Waiting { .. } | Change::Server(_) => Ok(()),
+        // A question and a server only mean something while the program runs, and the past was
+        // read from here.
+        Change::Waiting { .. } | Change::Server(_) | Change::Past { .. } => Ok(()),
     }
 }

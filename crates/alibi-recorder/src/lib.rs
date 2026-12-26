@@ -3,6 +3,7 @@
 
 mod diff;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +18,7 @@ use alibi_evidence::{
 };
 pub use alibi_evidence::{Act as ShowStep, Film, Walked, can_rerun, home, usual_claim};
 use alibi_store::Store;
+pub use diff::file_in;
 
 /// A fingerprint no folder has: the files changed while the check ran.
 const MOVED: &str = "changed while it ran";
@@ -134,6 +136,7 @@ pub struct Recorder {
     jobs: Sender<Job>,
     answers: Receiver<Answer>,
     watch: Watch,
+    asked: Cell<Instant>,
 }
 
 /// Fingerprints taken just before a check starts, by its call. The hook waits for them, so the
@@ -197,11 +200,17 @@ impl Recorder {
             jobs,
             answers,
             watch,
+            asked: Instant::now().into(),
         }
     }
 
     pub fn watch(&self) -> Watch {
         self.watch.clone()
+    }
+
+    /// When it got its last job, so its answers can be expected.
+    pub fn last_asked(&self) -> Instant {
+        self.asked.get()
     }
 
     pub fn answers(&self) -> &Receiver<Answer> {
@@ -238,7 +247,8 @@ impl Recorder {
 
     /// Takes the fingerprint again, for changes made outside the agents.
     pub fn look(&self, root: &str) {
-        self.send(Job::Look(root.into()));
+        // It happens by itself every few seconds, so nobody hurries for its answer.
+        let _ = self.jobs.send(Job::Look(root.into()));
     }
 
     /// Uses the pages in a hidden browser and keeps the recording as evidence.
@@ -275,6 +285,7 @@ impl Recorder {
     }
 
     fn send(&self, job: Job) {
+        self.asked.set(Instant::now());
         let _ = self.jobs.send(job);
     }
 }

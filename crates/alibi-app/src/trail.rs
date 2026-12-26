@@ -6,6 +6,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{Alibi, View};
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 
@@ -89,6 +90,7 @@ impl Alibi {
             if !self.stands(&to) || to == self.trail.here {
                 continue;
             }
+            self.put_aside(cx);
             let left = self.trail.here;
             if way < 0 {
                 self.trail.forward.push(left);
@@ -104,7 +106,7 @@ impl Alibi {
                     self.task = to.open;
                     self.claim = 0;
                     self.run = 0;
-                    self.note = None;
+                    self.line = None;
                 }
                 View::Agents => self.terminal = to.open,
                 View::Timeline => {}
@@ -128,6 +130,8 @@ impl Alibi {
         let arrow = |id: &'static str, way: isize, any: bool, cx: &mut Context<Self>| {
             div()
                 .id(id)
+                .named(if way < 0 { "Back" } else { "Forward" }, &p)
+                .tab_stop(any)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -173,6 +177,7 @@ impl Alibi {
             .flex()
             .flex_none()
             .items_center()
+            .w_full()
             .gap(px(2.))
             .h(px(36.))
             .px(px(10.))
@@ -183,6 +188,7 @@ impl Alibi {
             .child(
                 div()
                     .id("top")
+                    .named(view.label(), &p)
                     .ml(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.text_color(p.text))
@@ -197,6 +203,7 @@ impl Alibi {
                     d.child(between()).child(
                         div()
                             .id("lead")
+                            .named(name.clone(), &p)
                             .max_w(px(260.))
                             .truncate()
                             .cursor_pointer()

@@ -44,11 +44,17 @@ fn every_hook_is_in_the_settings_and_resume_keeps_the_id() {
     let plan = claude(ClaudeOptions {
         resume: Some("abc".into()),
         model: Some("haiku".into()),
+        effort: "high".into(),
+        instructions: " ".into(),
         hook_url: "http://127.0.0.1:1/hook/t".into(),
         settings_dir: "C:/alibi".into(),
         mcp_config: None,
+        status_line: None,
     });
-    assert_eq!(plan.args[..4], ["--resume", "abc", "--model", "haiku"]);
+    let usual = ["--resume", "abc", "--model", "haiku", "--effort", "high"];
+    assert_eq!(plan.args[..6], usual);
+    // Nothing written is nothing said.
+    assert!(!plan.args.contains(&"--append-system-prompt".to_string()));
     assert!(!plan.args.contains(&"--session-id".to_string()));
     let settings: serde_json::Value = serde_json::from_str(&plan.settings_json).unwrap();
     assert_eq!(settings["hooks"].as_object().unwrap().len(), 12);
@@ -216,4 +222,103 @@ fn a_recording_needs_steps_that_can_be_followed_and_one_that_checks() {
     assert!(matches!(&asked.ask, Ask::Show { steps, .. } if steps.len() == 2));
     asked.answer(Ok("ok: See Cart".into()));
     assert!(asker.join().unwrap().contains("ok: See Cart"));
+}
+
+/// A session of its own gets the project as it is in git, and what git leaves out only if the
+/// project asks for it.
+#[test]
+fn a_copy_of_the_project_brings_what_the_project_says() {
+    let root = std::env::temp_dir().join(format!("alibi copy {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (project, copies) = (root.join("shop"), root.join("worktrees"));
+    std::fs::create_dir_all(project.join("app/local")).unwrap();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}: {done:?}");
+    };
+    let write = |file: &str, text: &str| std::fs::write(project.join(file), text).unwrap();
+    git(&["init", "-q"]);
+    // Nothing to copy from yet, so it shares the folder.
+    let shared = alibi_agents::place(&project, &copies, "Early").unwrap();
+    assert_eq!((shared.folder, shared.branch), (project.clone(), None));
+
+    write(".gitignore", "local/\n*.log\n");
+    write("app/main.txt", "code");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "one"]);
+    write("app/local/settings.txt", "mine");
+    write("app/big.log", "noise");
+    write("app/new.txt", "not in git, and not ignored");
+    write(".worktreeinclude", "app/local/\napp/new.txt\n");
+
+    let own = alibi_agents::place(&project.join("app"), &copies, "Fix the Cart!").unwrap();
+    assert!(own.branch.unwrap().starts_with("alibi/fix-the-cart-"));
+    assert!(own.folder.ends_with("app"), "{:?}", own.folder);
+    let there = |file: &str| std::fs::read_to_string(own.folder.join(file)).ok();
+    // Alibi shows a copy with the project it came from.
+    let slug = own.folder.parent().unwrap().file_name().unwrap();
+    let from = copies.join(format!("{}.from", slug.display()));
+    assert_eq!(
+        std::fs::read_to_string(from).unwrap(),
+        project.display().to_string()
+    );
+    assert_eq!(there("main.txt").as_deref(), Some("code"));
+    assert_eq!(there("local/settings.txt").as_deref(), Some("mine"));
+    assert_eq!((there("big.log"), there("new.txt")), (None, None));
+
+    // Git has nothing of this folder, so a copy would not have it.
+    let ignored = project.join("app/local");
+    let shared = alibi_agents::place(&ignored, &copies, "Ignored").unwrap();
+    assert_eq!((shared.folder, shared.branch), (ignored, None));
+    let made = std::fs::read_dir(&copies).unwrap().flatten();
+    assert_eq!(made.filter(|f| f.path().is_dir()).count(), 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn words_given_to_a_script_never_run_anything() {
+    let dir = std::env::temp_dir().join(format!("alibi script {}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("agent.cmd");
+    std::fs::write(
+        &script,
+        "@echo off\r\necho first=[%~1]\r\necho second=[%~2]\r\n",
+    )
+    .unwrap();
+    let size = Size {
+        cols: 200,
+        rows: 20,
+    };
+    let program = script.display().to_string();
+    let nasty = [
+        "C:\\shop\\cart.ts says \"total & echo RAN",
+        "C:/shop/cart.ts&echo.RAN",
+        "a\nb | echo RAN > ran.txt",
+        "%OS% ^& echo RAN \"\" & echo RAN",
+        "!OS! 100% && echo RAN",
+    ];
+    for words in nasty {
+        let args = [words.to_string(), "the end".to_string()];
+        let session = Session::start(&program, &args, &dir, size).unwrap();
+        wait(|| session.exit_code());
+        let screen = wait(|| Some(session.screen()).filter(|s| s.contains("second=")));
+        assert!(screen.contains("second=[the end]"), "{words}: {screen}");
+        // It is written as it was said, on the line of the first one and nowhere else.
+        let ran = screen.lines().any(|l| l.trim_start().starts_with("RAN"));
+        assert!(!ran && !screen.contains("Windows_NT"), "{words}: {screen}");
+        assert!(!dir.join("ran.txt").exists(), "{words}");
+    }
+    // The path of a file that is there arrives as it is.
+    let args = [program.clone()];
+    let session = Session::start(&program, &args, &dir, size).unwrap();
+    let screen = wait(|| Some(session.screen()).filter(|s| s.contains("second=")));
+    assert!(screen.contains(&format!("first=[{program}]")), "{screen}");
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
 }

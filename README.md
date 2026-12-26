@@ -9,7 +9,7 @@
 A native Windows app that sits next to your coding agents, records what they really did, and
 shows you which of their claims have evidence behind them.
 
-<img src="docs/media/review.png" alt="Alibi's Review tab: finished work on the left, what the agent claims in the middle with a verdict for each claim, and the output that proves it on the right" width="960">
+<img src="docs/media/review.png" alt="Alibi's Review tab: finished work on the left, what the agent claims in the middle with a verdict for each claim, and what changed in the code on the right" width="960">
 
 </div>
 
@@ -25,12 +25,20 @@ sentence: **who saw it?**
 | **Out of date** | It passed, and then the code it covered changed |
 | **No evidence** | Only the agent says so |
 
-You accept the work, run its checks again, or send it back with the reasons already written.
+You accept the work, run its checks again, or send it back with the reasons already written. Go
+through the change file by file and mark what you read. Click a line to say something about it, and
+all your comments go back together. **Copy proof** puts the claims, their verdicts and what shows
+them in the clipboard, ready for a pull request. **Commit** saves the files of that work in git,
+with what was checked, and what was not, written in the message. Accepting or committing work that
+failed, or that nothing proves, takes a second press.
 
-<img src="docs/media/work.png" alt="Alibi's Work tab: three pieces of work with the step each one is on, and how many agents are working, finished or waiting" width="960">
+<img src="docs/media/work.png" alt="Alibi's Work tab: on the left every session grouped by project, and on the right a thread for each agent, coloured by what it was doing" width="960">
 
-- **Where everything is.** Each piece of work shows its plan, the step it is on and which agents
-  are busy with that step. What waits for you comes first.
+- **Where everything is.** Sessions are grouped by project, with the agents each one started
+  inside it, and what waits for you first. Pin, rename, archive or filter them, or press `N` to go
+  to the next one that needs you.
+- **Work you can see.** Every agent is a thread that grows while it works, coloured by what it was
+  doing. When it ends you get its picture, what it says works and what is left for you.
 - **The result, not the process.** Work ends with a few points: what works now, what is left for
   you, what was not checked. If a page changed, Alibi opens it in a hidden browser, uses it as the
   agent asked and films it. If there is a decision to make, you get the options with the one the
@@ -43,9 +51,20 @@ You accept the work, run its checks again, or send it back with the reasons alre
 - **Local models as workers.** An agent can hand a task to a model in Ollama or LM Studio, or to
   Codex. Each worker gets its own git branch and folder, waits its turn, and its work is checked
   like anyone else's.
+- **It calls you.** While you do something else, Alibi waits beside the clock and tells you when an
+  agent asks or a session ends. Close the window and the agents go on, if you want.
+- **What it costs.** How full the context of each Claude Code session is, about what it has cost, and
+  how much is left of your 5 hour and weekly limits.
+- **A copy of the project for each session.** Two sessions on the same code do not step on each other:
+  each one can have its own branch and folder.
 - **Your services.** Which of the project's servers are up, on which port, and how fast they answer.
-- **A timeline** you can play back, to see who did what and when.
-- **Yours to arrange.** Four themes, four sets of colours, motion on or off.
+- **A timeline** you can play back, to see who did what and when, with a mark where you left and a
+  list of what was asked, finished and failed since.
+- **Other agents can look in.** A session in another app can ask Alibi what is going on, if you
+  let it. See *Other agents* below.
+- **Yours to arrange.** Six looks, or one of your own in a small file you can share. Text size,
+  room between lines, motion, and your wallpaper or a picture behind the window. Every shortcut can be
+  changed, and new sessions start with the model, the effort and the instructions you choose once.
 
 Evidence shows that something happened. It does not show that a test is a good one: an agent can
 write a test that proves nothing. When an agent also rewrote a test, Alibi says so and tells you to
@@ -66,14 +85,33 @@ To look around first, `alibi.exe --demo 30` opens a made-up project with 30 agen
 
 If you want Codex or a local model to lead, Claude Code is not needed. See *Workers* below.
 
+### Other agents
+
+Claude Code, Codex or any program that speaks MCP can come into Alibi, on this computer only.
+It is off until you turn it on in Settings, *Other agents*. There you can add Alibi to Claude Code
+or Codex with a button, and choose what each program may do:
+
+| Level | What it can do |
+|---|---|
+| **Look** (every new one starts here) | Read plans, steps, verdicts, reports and pictures |
+| **Ask** | Also write to an agent, which is told who the message comes from |
+| **Work** | Also start sessions in the folders you choose, and stop the ones it started |
+
+No level can accept work, answer a permission or change a setting. A program tells its own name, so
+the levels keep honest programs in their place. They do not stop a malicious one that already runs
+with your Windows account.
+
+For a script, `alibi.exe status --json` prints what is going on.
+
 ### Workers
 
 Workers run through [Codex CLI](https://github.com/openai/codex), local models included, so it has
 to be installed with its Windows sandbox set up. Without the sandbox, Codex refuses to run
 commands. For a local model, start Ollama or LM Studio with a model loaded.
 
-A worker starts from your **last commit**. It does not see changes you have not committed, or files
-that git ignores. Its work stays in its own branch, uncommitted, until you do something with it.
+A worker, or a session with its own copy, starts from your **last commit**. It does not see changes
+you have not committed, or files that git ignores, except those the project names in
+`.worktreeinclude`. Its work stays in its own branch, uncommitted, until you do something with it.
 
 ## How it works
 
@@ -99,7 +137,8 @@ page. They get the same tools from Alibi, plus one to write down their plan.
   look at, and does not count as proof. What the page shows is in the film, so do not point it
   at real customer data. A film is deleted when you accept the work, or after 7 days.
 
-Everything stays in `%LOCALAPPDATA%\Alibi`. There is no account, no cloud and no telemetry. Values
+Everything stays in `%LOCALAPPDATA%\Alibi`. There is no account, no cloud and no telemetry. If you
+let another agent in, what it reads goes wherever that agent sends its conversation. Values
 that look like secrets are removed before anything is written. Finished work is forgotten after 30
 days, or whenever you choose.
 
@@ -108,25 +147,32 @@ days, or whenever you choose.
 | | | | |
 |---|---|---|---|
 | `A` | Accept | `Ctrl 1` `2` `3` `4` | Work, Review, Agents, Timeline |
-| `R` | Run the checks again | `Ctrl K` | Find or run anything |
+| `R` | Check again | `Ctrl K` | Find or run anything |
 | `S` | Send back | `Ctrl N` | New session |
 | `J` `K` | Next and previous work | `Ctrl ,` | Settings |
-| `↑` `↓` | Next and previous claim | `Ctrl Shift T` | Next theme |
+| `↑` `↓` | Next and previous claim | `Ctrl Shift T` | Next look |
+| `C` | Comment on a line of the change | `Ctrl Z` | Take back an accept, an archive or a comment |
+| `N` | Next one that needs you, `Enter` answers | `F1` | Every shortcut |
+| `V` | Mark a file of the change as read | | |
+| `Tab` | Next control | `Esc` | Close what is open |
+| `Ctrl B` | Hide or show the side bar | `←` `→` | In the Timeline, to the step before and after |
+
+You can change them in Settings, *Shortcuts*.
 
 Inside a terminal the keys belong to the agent, so find and new session are `Ctrl Shift K` and
 `Ctrl Shift N` there.
 
 ## Size and speed
 
-Measured on 2026-12-25 on one Windows 11 computer, with the release build:
+Measured on 2026-12-26 on one Windows 11 computer, with the release build:
 
 | | |
 |---|---|
-| Opens in | 0.24 to 0.56 s (1.5 s the very first time) |
-| Memory | 75 MB with 30 agents, 82 MB with 100, 213 MB with a history of 516,000 steps |
-| Processor, with 30 agents at work | 2.5 % of one core in Review |
-| Processor, watching 100 agents at work | 9.2 % of one core |
-| Zip | 14 MB |
+| Opens in | 0.34 to 0.58 s (1.4 s the first time) |
+| Memory | 76 to 80 MB with 30 agents, 82 to 91 MB with 100, 136 MB with a history of 516,000 steps |
+| Processor, with 30 agents at work | 1.9 to 2.6 % of one core in Review |
+| Processor, watching 100 agents at work | 4.6 to 5.3 % of one core |
+| Zip | 15 MB |
 
 ## What it does not do
 
@@ -136,7 +182,8 @@ Measured on 2026-12-25 on one Windows 11 computer, with the release build:
 - Recordings show web pages. A program with its own window is not filmed.
 - It recognises the usual test, build, lint and type commands. A check it does not know counts as a
   command that ran, not as proof.
-- It does not commit, push or merge for you.
+- It never commits by itself: you press **Commit**, read the message and choose the files. It does not
+  push or merge.
 
 ## Build it
 

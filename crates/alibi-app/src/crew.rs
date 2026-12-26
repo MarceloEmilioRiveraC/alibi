@@ -2,7 +2,7 @@
 //! talk to each one directly, and whoever started it hears about it when it asks.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use alibi_agents::{
@@ -16,6 +16,8 @@ use serde_json::json;
 
 use crate::app::{Alibi, View};
 use crate::live::folder_name;
+use crate::menu::Undo;
+use crate::overlay::Draft;
 use crate::ui::state_word;
 
 const MOST_OPEN: usize = 20;
@@ -48,6 +50,7 @@ struct Member {
     /// Which program has its model, while that is being asked. It waits for the answer.
     finding: Option<mpsc::Receiver<Result<Provider, String>>>,
     model: Option<String>,
+    effort: String,
     place: Place,
     translator: Translator,
     running: Option<Worker>,
@@ -75,12 +78,16 @@ struct Order {
     by: By,
     name: String,
     task: String,
+    effort: String,
     ready: Result<(Place, Option<(Provider, String)>), String>,
 }
 
-enum By {
+pub enum By {
     Agent(Id, Asked),
-    User,
+    /// With the sheet it was asked in.
+    User(Id),
+    /// Somebody who came in through the door, with the id it was told.
+    Visitor(Id),
 }
 
 struct Waiting {
@@ -110,6 +117,11 @@ impl Crew {
         self.members.get(&worker).is_some_and(Member::is_busy)
     }
 
+    /// Whether anybody works or waits its turn.
+    pub fn works(&self) -> bool {
+        self.members.values().any(Member::is_busy)
+    }
+
     pub fn can_stop(&self, worker: Id) -> bool {
         self.members.get(&worker).is_some_and(Member::can_stop)
     }
@@ -123,6 +135,11 @@ impl Crew {
         self.members
             .get(&worker)
             .is_some_and(|m| m.running.is_none() && !m.told.is_empty())
+    }
+
+    /// Whether it is at hand, working or not.
+    pub fn knows(&self, worker: Id) -> bool {
+        self.members.contains_key(&worker)
     }
 
     /// Its last report, in its own words.
@@ -151,27 +168,98 @@ impl Alibi {
     }
 
     /// Starts Codex, or a model on this computer, as the one who leads.
+    /// The branch an agent has for itself, and nobody else writes on.
+    pub fn own_branch(&self, agent: &Agent) -> Option<String> {
+        if let Some(branch) = self.crew.branch(agent.id) {
+            return Some(branch.into());
+        }
+        let copies = self.data.join("worktrees");
+        let copy = Path::new(&agent.cwd).strip_prefix(copies).ok()?;
+        let slug = copy.components().next()?;
+        Some(format!("alibi/{}", slug.as_os_str().to_string_lossy()))
+    }
+
+    /// The project folder that a copy of ours was made from. Any other folder is its own.
+    pub fn origin(&self, folder: &Path) -> PathBuf {
+        let copies = self.data.join("worktrees");
+        let from = || {
+            let inside = folder.strip_prefix(&copies).ok()?;
+            let slug = inside.components().next()?;
+            // Alibi writes down where it came from. Git only knows its main folder.
+            let mut note = slug.as_os_str().to_os_string();
+            note.push(".from");
+            if let Ok(root) = std::fs::read_to_string(copies.join(note)) {
+                let part = inside.strip_prefix(slug).ok()?;
+                return Some(
+                    PathBuf::from(root)
+                        .join(part)
+                        .components()
+                        .collect::<PathBuf>(),
+                );
+            }
+            let copy = copies.join(slug);
+            // `gitdir: C:/project/.git/worktrees/name`
+            let link = std::fs::read_to_string(copy.join(".git")).ok()?;
+            let link = PathBuf::from(link.strip_prefix("gitdir:")?.trim());
+            let project = link.ancestors().nth(3)?;
+            let part = inside.strip_prefix(slug).ok()?;
+            Some(project.join(part).components().collect::<PathBuf>())
+        };
+        match from() {
+            // A copy can be made from another copy.
+            Some(from) if from != folder && from.starts_with(&copies) => self.origin(&from),
+            Some(from) => from,
+            None => folder.into(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn start_lead(
         &mut self,
+        sheet: Id,
         folder: PathBuf,
         name: String,
         task: String,
         local: bool,
-        model: Option<String>,
+        effort: String,
+        own_copy: bool,
+    ) {
+        let how = (None, effort, own_copy);
+        self.start_lead_as(By::User(sheet), folder, name, task, local, how);
+    }
+
+    /// For a visitor it starts without changing what the user looks at.
+    pub fn start_lead_as(
+        &mut self,
+        by: By,
+        folder: PathBuf,
+        name: String,
+        task: String,
+        local: bool,
+        (model, effort, own_copy): (Option<String>, String, bool),
     ) {
         let out = self.crew.orders.0.clone();
+        let worktrees = own_copy.then(|| self.data.join("worktrees"));
+        let instructions = self.settings.instructions.trim().to_string();
         std::thread::spawn(move || {
-            let brain = local.then(|| local_model(model.as_deref())).transpose();
-            let place = Place {
-                folder: folder.clone(),
-                branch: None,
+            let find = || {
+                // Without a model there is nothing to make a copy for.
+                let brain = local.then(|| local_model(model.as_deref())).transpose()?;
+                let place = match &worktrees {
+                    Some(worktrees) => own_place(&folder, worktrees, &name)?,
+                    None => Place {
+                        folder: folder.clone(),
+                        branch: None,
+                    },
+                };
+                Ok((place, brain))
             };
-            let ready = brain.map(|brain| (place, brain));
-            let by = By::User;
+            let ready = find();
             let _ = out.send(Order {
                 by,
                 name,
-                task: format!("{task}\n\n{LEADING}"),
+                task: with_instructions(format!("{task}\n\n{LEADING}"), &instructions),
+                effort,
                 ready,
             });
         });
@@ -202,7 +290,8 @@ impl Alibi {
                 let Some(folder) = self.world.agents.get(&lead).map(|a| a.cwd.clone()) else {
                     return asked.answer(Err("Alibi does not know this session".into()));
                 };
-                let (name, task) = (name.trim().to_string(), task.clone());
+                let task = with_instructions(task.clone(), &self.settings.instructions);
+                let name = name.trim().to_string();
                 let (local, model) = (*local, model.clone());
                 let worktrees = (!share_folder).then(|| self.data.join("worktrees"));
                 let out = self.crew.orders.0.clone();
@@ -225,6 +314,7 @@ impl Alibi {
                         by,
                         name,
                         task,
+                        effort: String::new(),
                         ready,
                     });
                 });
@@ -282,9 +372,7 @@ impl Alibi {
                     Ok(provider) => m.provider = Some(provider),
                     Err(e) => {
                         // It is looked for again the next time someone writes to it.
-                        m.told.clear();
-                        m.said = e.clone();
-                        problem = Some((*id, e));
+                        problem = Some((*id, e, std::mem::take(&mut m.told)));
                     }
                 }
             }
@@ -330,9 +418,10 @@ impl Alibi {
                 heard.push((folder.clone(), news));
             }
         }
-        if let Some((id, why)) = problem {
+        if let Some((id, why, told)) = problem {
             self.crew.members.remove(&id);
             self.problem = Some(why);
+            self.not_told(id, told);
         }
         for (id, task, asked) in asked {
             match asked.ask {
@@ -351,6 +440,7 @@ impl Alibi {
             by,
             name,
             task,
+            effort,
             ready,
         } = order;
         let (place, brain) = match (ready, by) {
@@ -359,12 +449,22 @@ impl Alibi {
                 asked.answer(Err(e));
                 return None;
             }
-            (Err(e), By::User) => {
+            (Err(e), by) => {
+                if let By::Visitor(id) = by {
+                    self.others.coming.remove(&id);
+                }
                 self.problem = Some(e);
+                if let By::User(sheet) = by {
+                    self.arrived(sheet, false);
+                }
                 return None;
             }
         };
         let (brain, by) = brain;
+        // Whoever asked for it may have stopped it before it began.
+        if matches!(by, By::Visitor(id) if !self.others.coming.remove(&id)) {
+            return None;
+        }
         let folder = place.folder.display().to_string();
         let mut changes = Vec::new();
         let (parent_id, project_id, wanted) = match &by {
@@ -375,7 +475,7 @@ impl Alibi {
                 };
                 (Some(*lead), self.world.agents.get(lead)?.project_id, wanted)
             }
-            By::User => {
+            By::User(_) | By::Visitor(_) => {
                 let project = self.project_at(&place.folder);
                 let id = project.id;
                 changes.push(Change::Project(project));
@@ -386,10 +486,13 @@ impl Alibi {
         let name = match (name.is_empty(), parent_id) {
             (false, _) => name,
             (true, Some(_)) => "Worker".into(),
-            (true, None) => folder_name(&place.folder),
+            (true, None) => folder_name(&self.origin(&place.folder)),
         };
         let agent = Agent {
-            id: new_id(),
+            id: match &by {
+                By::Visitor(id) => *id,
+                _ => new_id(),
+            },
             project_id,
             parent_id,
             name,
@@ -411,10 +514,13 @@ impl Alibi {
                 "Worker {} has the task, {branch}, in {folder}. Read its outcome with worker_result.",
                 agent.id
             )));
-        } else {
+        } else if let By::User(sheet) = by {
+            self.arrived(sheet, true);
             // The user has just asked for it, so this is what they want to see.
-            self.work = Some(agent.id);
-            self.view = View::Work;
+            if !self.is_composing() {
+                self.work = Some(agent.id);
+                self.view = View::Work;
+            }
         }
         let tools = McpServer::start(role(parent_id)).ok();
         let ending = tools.as_ref().filter(|_| self.settings.ask_report);
@@ -430,6 +536,7 @@ impl Alibi {
                 provider: brain.map(|(provider, _)| provider),
                 finding: None,
                 model,
+                effort,
                 place,
                 translator: Translator::new(agent.clone()),
                 running: None,
@@ -446,6 +553,28 @@ impl Alibi {
             ..Default::default()
         };
         Some((folder, news))
+    }
+
+    /// What it was told did not arrive: the words go back to the letter for it, and work that was
+    /// sent back with them waits for the user again.
+    fn not_told(&mut self, id: Id, told: VecDeque<String>) {
+        let mine = told
+            .iter()
+            .map(|text| text.strip_prefix(SAME_WORK).unwrap_or(text));
+        let text = mine.collect::<Vec<_>>().join("\n\n");
+        if text.trim().is_empty() {
+            return;
+        }
+        self.drafts.insert(Draft::Letter(id), text);
+        self.moved = true;
+        let last = self.task_of(id).cloned();
+        if let Some(mut task) =
+            last.filter(|t| t.sent_back_at().is_some_and(|at| now() - at < 300_000))
+        {
+            task.reviewed_at = None;
+            task.outcome = None;
+            self.record(vec![Change::Task(task)]);
+        }
     }
 
     /// The task a worker is on, or was.
@@ -532,6 +661,7 @@ impl Alibi {
                 thread,
                 model: m.model.clone(),
                 provider: m.provider,
+                effort: m.effort.clone(),
                 folder: m.place.folder.clone(),
                 tools: m.tools.as_ref().map(|t| t.url().to_string()),
                 on_start: Box::new(move |call, command| {
@@ -604,6 +734,24 @@ impl Alibi {
         let Some(task) = self.task_of(id) else {
             return parts.join("\n\n");
         };
+        parts.push(self.what_alibi_saw(task));
+        let files = self.files_changed(task);
+        if !files.is_empty() {
+            let place = &self.crew.members[&id].place;
+            let folder = place.folder.display();
+            let place = match &place.branch {
+                Some(branch) => {
+                    format!("in the git worktree {folder} (branch {branch}), not committed")
+                }
+                None => format!("in {folder}"),
+            };
+            parts.push(format!("Files it changed, {place}:\n{}", files.join("\n")));
+        }
+        parts.join("\n\n")
+    }
+
+    /// Each claim of a task and what became of it.
+    pub fn what_alibi_saw(&self, task: &Task) -> String {
         let claims: Vec<String> = self
             .world
             .claims(task.id)
@@ -624,11 +772,14 @@ impl Alibi {
                 format!("- {}: {how}{by}", claim.text)
             })
             .collect();
-        parts.push(if claims.is_empty() {
+        if claims.is_empty() {
             "Alibi saw no check, so nothing it says is proven.".into()
         } else {
             format!("What Alibi saw:\n{}", claims.join("\n"))
-        });
+        }
+    }
+
+    pub fn files_changed(&self, task: &Task) -> Vec<String> {
         let mut files: Vec<String> = self
             .world
             .task_events(task)
@@ -638,18 +789,7 @@ impl Alibi {
             .collect();
         files.sort_unstable();
         files.dedup();
-        if !files.is_empty() {
-            let place = &self.crew.members[&id].place;
-            let folder = place.folder.display();
-            let place = match &place.branch {
-                Some(branch) => {
-                    format!("in the git worktree {folder} (branch {branch}), not committed")
-                }
-                None => format!("in {folder}"),
-            };
-            parts.push(format!("Files it changed, {place}:\n{}", files.join("\n")));
-        }
-        parts.join("\n\n")
+        files
     }
 
     /// Queues something for a worker to read, also one from an earlier day.
@@ -696,6 +836,7 @@ impl Alibi {
             tools: McpServer::start(role(agent.parent_id)).ok(),
             provider: None,
             finding,
+            effort: String::new(),
             model,
             place: Place {
                 folder,
@@ -714,6 +855,12 @@ impl Alibi {
     /// Ends what a worker is doing. It can be told to go on later.
     pub fn stop_worker(&mut self, id: Id, cx: &mut Context<Self>) {
         let Some(m) = self.crew.members.get_mut(&id).filter(|m| m.can_stop()) else {
+            if self.is_demo() {
+                self.did(Undo::Said(
+                    "This is the demo, so there is nobody to stop.".into(),
+                ));
+                cx.notify();
+            }
             return;
         };
         m.told.clear();
@@ -728,16 +875,22 @@ impl Alibi {
             at: now(),
         });
         self.record(changes);
+        let name = self.world.agents.get(&id).map_or("It", |a| &a.name);
+        self.did(Undo::Said(format!(
+            "{name} was stopped. Write to it to go on."
+        )));
         cx.notify();
     }
 
     // ---- writing to a worker
 
     pub fn write_to(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_aside(cx);
         let letter = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(4)
                 .placeholder("What should it do next?")
+                .default_value(self.drafts.remove(&Draft::Letter(id)).unwrap_or_default())
         });
         letter.update(cx, |n, cx| n.focus(window, cx));
         cx.subscribe_in(&letter, window, |this, _, event, window, cx| {
@@ -765,12 +918,46 @@ impl Alibi {
             return;
         }
         self.letter = None;
-        if !self.is_demo()
-            && let Err(e) = self.tell_worker(id, text)
-        {
+        let busy = self.crew.is_busy(id);
+        if self.is_demo() {
+            self.did(Undo::Said("This is the demo, so nobody reads it.".into()));
+        } else if let Err(e) = self.tell_worker(id, text.clone()) {
             self.problem = Some(e);
+            self.drafts.insert(Draft::Letter(id), text);
+        } else {
+            let when = if busy {
+                "It reads it when its current turn ends."
+            } else {
+                "It starts now."
+            };
+            self.did(Undo::Said(format!("Sent. {when}")));
         }
+        self.keep_words(cx);
         self.take_keys(window, cx);
         cx.notify();
+    }
+}
+/// The task goes first, because the work is called like its first line.
+fn with_instructions(task: String, instructions: &str) -> String {
+    match instructions.trim() {
+        "" => task,
+        said => format!("{task}\n\nWhat the user asks of every agent:\n{said}"),
+    }
+}
+
+/// A copy of the project for one session. The user asked for it, so when it cannot be, they hear why.
+pub fn own_place(project: &Path, worktrees: &Path, name: &str) -> Result<Place, String> {
+    let name = if name.trim().is_empty() {
+        "session"
+    } else {
+        name
+    };
+    let place = place(project, worktrees, name)?;
+    match place.branch {
+        Some(_) => Ok(place),
+        None => Err(format!(
+            "Git has nothing of {} yet, so there is nothing to copy. Start the session without its own copy.",
+            project.display()
+        )),
     }
 }

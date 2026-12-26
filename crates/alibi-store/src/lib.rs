@@ -31,7 +31,7 @@ pub struct Store {
     pending: RefCell<HashSet<String>>,
 }
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE projects (id INTEGER PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL,
@@ -67,6 +67,16 @@ CREATE TABLE plans (agent_id INTEGER PRIMARY KEY, steps TEXT NOT NULL);
 CREATE TABLE reports (task_id INTEGER PRIMARY KEY, report TEXT NOT NULL);
 ";
 
+/// Limits come back at a time, and the last word about them counts.
+const RESETS: &str = "
+ALTER TABLE usage ADD COLUMN five_hour_resets INTEGER;
+ALTER TABLE usage ADD COLUMN seven_day_resets INTEGER;
+ALTER TABLE usage ADD COLUMN at INTEGER;
+";
+
+/// Work that was sent back is not work that was accepted.
+const OUTCOMES: &str = "ALTER TABLE tasks ADD COLUMN outcome TEXT;";
+
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
         let blobs = dir.join("blobs");
@@ -100,6 +110,16 @@ fn migrate(conn: &Connection) -> Result<()> {
     if version < 2 {
         conn.execute_batch(&format!(
             "BEGIN IMMEDIATE; {PLANS} PRAGMA user_version = 2; COMMIT;"
+        ))?;
+    }
+    if version < 3 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {RESETS} PRAGMA user_version = 3; COMMIT;"
+        ))?;
+    }
+    if version < 4 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {OUTCOMES} PRAGMA user_version = 4; COMMIT;"
         ))?;
     }
     Ok(())

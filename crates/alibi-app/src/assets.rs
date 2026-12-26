@@ -16,21 +16,19 @@ macro_rules! icons {
 icons!(
     "proven", "seal", "ring", "outdated", "unproven", "failed", "question", "search", "again",
     "back", "open", "terminal", "file", "image", "server", "note", "plus", "min", "max", "close",
-    "chip", "mark", "play", "pause", "gear", "left", "right"
+    "chip", "mark", "play", "pause", "gear", "left", "right", "down", "more", "pin", "pulse",
+    "bell", "keys", "window", "folder", "copy", "side", "commit"
 );
 
-/// Alibi's own icons first, then the ones the component library draws.
+/// Alibi draws only its own icons, so the ones of the component library are not packed.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        match own(path) {
-            Some(bytes) => Ok(Some(Cow::Borrowed(bytes))),
-            None => gpui_kit::assets::Assets.load(path),
-        }
+        Ok(own(path).map(Cow::Borrowed))
     }
 
-    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        gpui_kit::assets::Assets.list(path)
+    fn list(&self, _: &str) -> Result<Vec<SharedString>> {
+        Ok(Vec::new())
     }
 }

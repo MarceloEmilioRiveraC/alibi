@@ -1,17 +1,27 @@
 //! What opens over the window: find or run, a new session, settings, and the note sent back
 //! to an agent. Also the first screen, when there is nothing yet.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use alibi_core::*;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::input::{
+    Input, InputEvent, InputState, Position, Textarea, TextareaState,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use serde::{Deserialize, Serialize};
 
 use crate::app::{Alibi, View};
+use crate::commit::Commit;
+use crate::keys::hint;
 use crate::live::{Start, folder_name, returned};
-use crate::motion::{allow, drop_in, throw};
+use crate::menu::Undo;
+use crate::motion::drop_in;
+use crate::prefs::{Page, Prefs};
+use crate::remarks::Spot;
+use crate::settings::Closing;
+use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 
@@ -25,27 +35,46 @@ pub enum Overlay {
         name: Entity<InputState>,
         folder: Option<PathBuf>,
         model: usize,
+        effort: usize,
         /// Its place in `LEADERS`.
         leader: usize,
+        own_copy: bool,
+        /// They pressed Start and there was nothing to start with.
+        empty: bool,
         /// What to do, for those without a terminal to say it in.
         task: Entity<TextareaState>,
         _heard: Subscription,
     },
-    Settings {
-        sure: bool,
-    },
+    Settings(Prefs),
+    Commit(Commit),
     How,
+    /// The window closes while agents work.
+    Leaving,
+    Rename {
+        session: Id,
+        name: Entity<InputState>,
+        _heard: Subscription,
+    },
 }
 
-const MODELS: [(&str, Option<&str>); 4] = [
+pub const MODELS: [(&str, Option<&str>); 4] = [
     ("Your default", None),
     ("Opus", Some("opus")),
     ("Sonnet", Some("sonnet")),
     ("Haiku", Some("haiku")),
 ];
 
+/// How long a model thinks, as Claude Code and Codex call it.
+pub const EFFORTS: [(&str, &str); 5] = [
+    ("Usual", ""),
+    ("Low", "low"),
+    ("Medium", "medium"),
+    ("High", "high"),
+    ("Highest", "xhigh"),
+];
+
 /// Who can lead a piece of work, and how it goes with each.
-const LEADERS: [(&str, &str); 3] = [
+pub const LEADERS: [(&str, &str); 3] = [
     (
         "Claude Code",
         "In its own terminal, with your account. It can send work to Codex and to local models.",
@@ -60,15 +89,47 @@ const LEADERS: [(&str, &str); 3] = [
     ),
 ];
 
+/// Something written and not sent yet.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Draft {
+    /// To send the work of a task back, or to answer what it asks.
+    Note(Id, bool),
+    Letter(Id),
+    /// What a commit of that work says.
+    Commit(Id),
+    /// What Alibi had written for that commit, to know what the user changed.
+    Made(Id),
+    /// About a line of what a task changed.
+    Remark(Id, Spot),
+}
+
+/// Where the usual choice is in a list.
+fn usual(all: &[&str], chosen: &str) -> usize {
+    all.iter().position(|one| *one == chosen).unwrap_or(0)
+}
+
 #[derive(Clone)]
 enum Run {
     Task(Id),
     Agent(Id),
+    Answer(Id),
     View(View),
     New,
-    Settings,
+    Settings(Page),
     How,
     Theme(&'static str),
+    /// Something to do with the work on the page.
+    Do(Deed),
+}
+
+#[derive(Clone, Copy)]
+enum Deed {
+    Accept,
+    SendBack,
+    CheckAgain,
+    CopyProof,
+    Commit,
+    OpenCode,
 }
 
 struct Item {
@@ -83,12 +144,49 @@ impl Alibi {
         self.note.is_some()
     }
 
+    /// Before another sheet comes, or none: what is written in this one is kept.
+    pub fn leave_sheet(&mut self, cx: &mut Context<Self>) {
+        if let Some(Overlay::New { name, task, .. }) = &self.overlay {
+            let blank =
+                name.read(cx).value().trim().is_empty() && task.read(cx).value().trim().is_empty();
+            self.kept_new.extend(self.overlay.take().filter(|_| !blank));
+        }
+        match self.overlay.take() {
+            Some(Overlay::Settings(_)) => self.change(|_| {}, cx),
+            Some(Overlay::Commit(commit)) => self.keep_commit(&commit, cx),
+            _ => {}
+        }
+    }
+
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay = None;
-        self.note = None;
-        self.letter = None;
+        self.leave_sheet(cx);
+        self.put_aside(cx);
         self.take_keys(window, cx);
         cx.notify();
+    }
+
+    /// Closing by mistake, or going to look at something else, does not throw away what somebody
+    /// wrote.
+    pub fn put_aside(&mut self, cx: &App) {
+        self.put_remark_aside(cx);
+        // What was asked about one page is not answered in another.
+        if matches!(self.undo, Some((Undo::Sure(..), _))) {
+            self.undo = None;
+        }
+        if let (Some(note), Some(task)) = (self.note.take(), self.task) {
+            let text = note.read(cx).value().to_string();
+            // What Alibi wrote itself is written again the next time, as things are then.
+            if self.note_made.take().as_ref() != Some(&text) {
+                self.drafts
+                    .insert(Draft::Note(task, self.note_answers), text);
+            }
+        }
+        if let Some((agent, letter)) = self.letter.take() {
+            let text = letter.read(cx).value().to_string();
+            self.drafts.insert(Draft::Letter(agent), text);
+        }
+        self.drafts.retain(|_, text| !text.trim().is_empty());
+        self.keep_words(cx);
     }
 
     // ---- find or run
@@ -113,6 +211,7 @@ impl Alibi {
                     _ => {}
                 },
             );
+        self.leave_sheet(cx);
         self.overlay = Some(Overlay::Find {
             query,
             at: 0,
@@ -129,6 +228,14 @@ impl Alibi {
             run,
         };
         let mut items: Vec<Item> = Vec::new();
+        for a in self.waiting_for_you() {
+            let asked = format!("{}: {}", a.name, self.doing_now(a));
+            let how = match self.world.decision(a.id) {
+                Some(_) => "Decide",
+                None => "Answer",
+            };
+            items.push(item("question", &asked, how.into(), Run::Answer(a.id)));
+        }
         for (t, v) in self.world.review_queue() {
             items.push(item(
                 verdict_name(v),
@@ -137,47 +244,133 @@ impl Alibi {
                 Run::Task(t.id),
             ));
         }
-        items.push(item("plus", "New session", "Ctrl N".into(), Run::New));
+        let here = self.task.filter(|_| self.view == View::Review);
+        if let Some(task) = here.and_then(|id| self.world.tasks.get(&id)) {
+            let deeds = [
+                ("seal", "Accept", hint("accept"), Deed::Accept),
+                ("back", "Send back", hint("send_back"), Deed::SendBack),
+                (
+                    "again",
+                    "Check again",
+                    hint("check_again"),
+                    Deed::CheckAgain,
+                ),
+                ("copy", "Copy the proof of", String::new(), Deed::CopyProof),
+                ("commit", "Commit", String::new(), Deed::Commit),
+                ("open", "Open the code of", String::new(), Deed::OpenCode),
+            ];
+            for (icon, label, key, deed) in deeds {
+                let label = format!("{label} \u{201c}{}\u{201d}", task.title);
+                items.push(item(icon, &label, key, Run::Do(deed)));
+            }
+        }
+        items.push(item("plus", "New session", hint("new"), Run::New));
         for (view, key) in View::ALL
             .into_iter()
-            .zip(["Ctrl 1", "Ctrl 2", "Ctrl 3", "Ctrl 4"])
+            .zip(["work", "review", "agents", "timeline"])
         {
             items.push(item(
                 "open",
                 &format!("Go to {}", view.label()),
-                key.into(),
+                hint(key),
                 Run::View(view),
             ));
         }
-        items.push(item("gear", "Settings", "Ctrl ,".into(), Run::Settings));
+        items.push(item(
+            "gear",
+            "Settings, how it looks",
+            hint("settings"),
+            Run::Settings(Page::Looks),
+        ));
+        for (icon, label, key, page) in [
+            ("terminal", "How sessions start", "", Page::Agents),
+            ("bell", "Notices and sound", "", Page::Notices),
+            (
+                "window",
+                "Closing, and starting with Windows",
+                "",
+                Page::Window,
+            ),
+            ("keys", "Shortcuts", "keys", Page::Keys),
+            ("open", "Let other agents in", "", Page::Others),
+            ("folder", "History on this computer", "", Page::Storage),
+        ] {
+            let key = if key.is_empty() {
+                String::new()
+            } else {
+                hint(key)
+            };
+            items.push(item(icon, label, key, Run::Settings(page)));
+        }
         items.push(item("question", "How it works", String::new(), Run::How));
         for name in names() {
             items.push(item(
                 "gear",
-                &format!("Theme: {name}"),
+                &format!("Look: {name}"),
                 String::new(),
                 Run::Theme(name),
             ));
         }
-        for a in self.world.agents.values().rev() {
-            items.push(item(
-                "terminal",
-                &a.name,
-                state_word(a.state).into(),
-                Run::Agent(a.id),
-            ));
-        }
-        let words: Vec<String> = query
-            .to_lowercase()
-            .split_whitespace()
+        // Whose work waits for review is above already, as that work.
+        let queue = self.world.review_queue();
+        let shown = |a: &Agent| {
+            queue
+                .iter()
+                .any(|(t, _)| t.agent_id == a.id && t.title == a.name)
+        };
+        let accepted = self.world.tasks.values().rev();
+        let words: Vec<String> = (query.to_lowercase().split_whitespace())
             .map(Into::into)
             .collect();
+        // To look at the files of all of them on every key would take too long.
+        let named = |t: &alibi_core::Task| {
+            let title = t.title.to_lowercase();
+            !words.is_empty() && words.iter().all(|w| title.contains(w))
+        };
+        let accepted = accepted.filter(|t| t.accepted_at().is_some()).enumerate();
+        let accepted = accepted.filter(|(i, t)| *i < 60 || named(t));
+        for (_, t) in accepted.take(120) {
+            let verdict = t.accepted_as().unwrap_or_else(|| self.world.verdict(t));
+            let state = match verdict {
+                Verdict::Proven => "Accepted".to_string(),
+                v => format!("Accepted, {}", verdict_word(v).to_lowercase()),
+            };
+            items.push(item(
+                verdict_name(verdict),
+                &t.title,
+                state,
+                Run::Task(t.id),
+            ));
+        }
+        for a in self.world.agents.values().rev().filter(|a| !shown(a)) {
+            let state = format!("Agent, {}", state_word(a.state).to_lowercase());
+            items.push(item("terminal", &a.name, state, Run::Agent(a.id)));
+        }
+        // One or two letters are in the name of every file.
+        let files = query.trim().len() > 2;
         items.retain(|i| {
-            let text = format!("{} {}", i.label, i.detail).to_lowercase();
+            let also = match i.run {
+                Run::Settings(page) => page.words().to_string(),
+                Run::Task(id) if files => self.files_of(self.world.tasks[&id].agent_id),
+                Run::Agent(id) if files && self.is_open(id) => self.files_of(id),
+                _ => String::new(),
+            };
+            let with = match i.run {
+                Run::Agent(id) => self.world.agents.get(&id).map(who).unwrap_or_default(),
+                _ => String::new(),
+            };
+            let text = format!("{} {} {also} {with}", i.label, i.detail).to_lowercase();
             words.iter().all(|w| text.contains(w))
         });
-        items.truncate(60);
         items
+    }
+
+    /// The files an agent changed, to look among them.
+    fn files_of(&self, agent: Id) -> String {
+        let events = self.world.events(agent).iter();
+        let edits = events.filter(|e| e.kind == EventKind::Edit);
+        let paths: BTreeSet<&str> = edits.filter_map(|e| e.path.as_deref()).collect();
+        paths.into_iter().collect::<Vec<_>>().join(" ")
     }
 
     pub fn step_found(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
@@ -206,11 +399,29 @@ impl Alibi {
         match run {
             Run::Task(id) => self.open_task(id, cx),
             Run::Agent(id) => self.open_session_of(id, window, cx),
+            Run::Answer(id) => self.answer(id, window, cx),
             Run::View(view) => self.open_tab(view, cx),
             Run::New => self.new_session(window, cx),
-            Run::Settings => self.open_settings(cx),
+            Run::Settings(page) => self.open_settings(page, window, cx),
             Run::How => self.open_how(cx),
             Run::Theme(name) => self.set_theme(name, cx),
+            Run::Do(deed) => match deed {
+                Deed::Accept => self.stamp(cx),
+                Deed::SendBack => self.write_back(window, cx),
+                Deed::CheckAgain => self.check_again(cx),
+                Deed::CopyProof => self.task.into_iter().for_each(|id| self.copy_proof(id, cx)),
+                Deed::Commit => {
+                    if let Some(id) = self.task {
+                        self.open_commit(id, window, cx);
+                    }
+                }
+                Deed::OpenCode => {
+                    let by = self.task.and_then(|id| self.world.tasks.get(&id));
+                    if let Some(by) = by.map(|t| t.agent_id) {
+                        self.open_in_editor(by, None, cx);
+                    }
+                }
+            },
         }
     }
 
@@ -224,7 +435,20 @@ impl Alibi {
             cx.notify();
             return;
         }
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("What is it for? Optional"));
+        self.leave_sheet(cx);
+        if let Some(kept) = self.kept_new.pop() {
+            if let Overlay::New { name, .. } = &kept {
+                name.update(cx, |n, cx| n.focus(window, cx));
+            }
+            self.overlay = Some(kept);
+            return cx.notify();
+        }
+        let (called, asked) = self.kept_words.pop().unwrap_or_default();
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("What is it for? Optional")
+                .default_value(called)
+        });
         name.update(cx, |n, cx| n.focus(window, cx));
         let heard = cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -235,12 +459,19 @@ impl Alibi {
         self.overlay = Some(Overlay::New {
             name,
             folder,
-            model: 0,
-            leader: 0,
+            model: usual(
+                &MODELS.map(|(_, id)| id.unwrap_or("")),
+                &self.settings.model,
+            ),
+            effort: usual(&EFFORTS.map(|(_, id)| id), &self.settings.effort),
+            leader: self.settings.leader.min(LEADERS.len() - 1),
+            own_copy: self.settings.own_copy,
+            empty: false,
             task: cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .rows(4)
                     .placeholder("What has to be true when it is done?")
+                    .default_value(asked)
             }),
             _heard: heard,
         });
@@ -277,25 +508,34 @@ impl Alibi {
             name,
             folder,
             model,
+            effort,
             leader,
+            own_copy,
+            empty,
             task,
             ..
-        }) = &self.overlay
+        }) = &mut self.overlay
         else {
             return;
         };
         let Some(folder) = folder.clone() else {
             return self.choose_folder(window, cx);
         };
+        let (effort, own_copy) = (EFFORTS[*effort].1.to_string(), *own_copy);
         if *leader > 0 {
+            let words = task.clone();
             let task = task.read(cx).value().trim().to_string();
             if task.is_empty() {
-                return;
+                *empty = true;
+                words.update(cx, |t, cx| t.focus(window, cx));
+                return cx.notify();
             }
             let (name, local) = (name.read(cx).value().trim().to_string(), *leader == 2);
             self.settings.used(&folder);
             self.settings.save(&self.data);
-            self.start_lead(folder, name, task, local, None);
+            let effort = if local { String::new() } else { effort };
+            let sheet = self.on_its_way();
+            self.start_lead(sheet, folder, name, task, local, effort, own_copy);
             return self.close_overlay(window, cx);
         }
         let start = Start {
@@ -303,14 +543,76 @@ impl Alibi {
             name: name.read(cx).value().to_string(),
             model: MODELS[*model].1.map(Into::into),
             prompt: None,
+            effort,
             again: None,
         };
-        self.start_session(start, window, cx);
+        if !own_copy {
+            // The sheet is done, unless it does not start.
+            let sheet = self.overlay.take();
+            if !self.start_session(start, window, cx) {
+                self.overlay = sheet;
+            }
+            return self.keep_words(cx);
+        }
+        self.problem = None;
+        // Git may take a while with a big project.
+        let worktrees = self.data.join("worktrees");
+        let (from, name) = (start.folder.clone(), start.name.clone());
+        let copy =
+            cx.background_spawn(async move { crate::crew::own_place(&from, &worktrees, &name) });
+        let sheet = self.on_its_way();
+        self.close_overlay(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let copy = copy.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let there = match copy {
+                    Ok(copy) => {
+                        let folder = copy.folder;
+                        this.start_session(Start { folder, ..start }, window, cx)
+                    }
+                    Err(why) => {
+                        this.problem = Some(why);
+                        false
+                    }
+                };
+                this.arrived(sheet, there);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Puts the open sheet with the sessions that are on their way.
+    fn on_its_way(&mut self) -> Id {
+        let id = new_id();
+        self.starting
+            .extend(self.overlay.take().map(|sheet| (id, sheet)));
+        id
+    }
+
+    /// The session of that sheet is there, or it is not and the next New session has the sheet.
+    pub fn arrived(&mut self, sheet: Id, there: bool) {
+        let sheet = self.starting.remove(&sheet);
+        self.kept_new.extend(sheet.filter(|_| !there));
+        self.moved = true;
+    }
+
+    /// Whether the user is in the middle of something that must not lose the keyboard.
+    pub fn is_composing(&self) -> bool {
+        self.typing
+            || self.overlay.is_some()
+            || self.note.is_some()
+            || self.letter.is_some()
+            || self.remarking.is_some()
     }
 
     // ---- send back
 
     pub fn write_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task.is_some_and(|id| self.is_answering(id)) {
+            return cx.notify();
+        }
+        self.keep_half_said(cx);
         let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)) else {
             return;
         };
@@ -319,7 +621,10 @@ impl Alibi {
             Verdict::Proven => String::new(),
             _ => returned(&self.world, task),
         };
-        self.write_note(text, false, window, cx);
+        let draft = self.drafts.remove(&Draft::Note(task.id, false));
+        let made = draft.is_none().then(|| text.clone());
+        self.write_note(draft.unwrap_or(text), false, window, cx);
+        self.note_made = made;
     }
 
     /// The answer to what the agent asked, in the user's own words.
@@ -335,8 +640,31 @@ impl Alibi {
         cx: &mut Context<Self>,
     ) {
         self.note_answers = answers;
-        let note = cx.new(|cx| TextareaState::new(window, cx).rows(7).default_value(text));
-        note.update(cx, |n, cx| n.focus(window, cx));
+        self.undo = None;
+        // What was half written the last time, if it was not sent.
+        let text = (self.task.map(|id| Draft::Note(id, answers)))
+            .and_then(|key| self.drafts.remove(&key))
+            .unwrap_or(text);
+        let note = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                // A short window keeps room for the buttons.
+                .rows(
+                    match window.viewport_size().height < px(620.)
+                        && window.viewport_size().width >= px(1120.)
+                    {
+                        true => 3,
+                        false => 7,
+                    },
+                )
+                .default_value(text.clone())
+        });
+        note.update(cx, |n, cx| {
+            n.focus(window, cx);
+            // To go on from what is there.
+            let last = text.lines().last().unwrap_or_default().chars().count();
+            let end = Position::new(text.lines().count().saturating_sub(1) as u32, last as u32);
+            n.set_cursor_position(end, window, cx);
+        });
         cx.subscribe_in(&note, window, |this, _, event, window, cx| {
             if matches!(
                 event,
@@ -357,13 +685,22 @@ impl Alibi {
         let (Some(note), Some(id)) = (self.note.clone(), self.task) else {
             return;
         };
-        let text = note.read(cx).value().trim().to_string();
+        let words = note.read(cx).value().trim().to_string();
+        let mut text = words.clone();
+        if let Some(task) = self.world.tasks.get(&id).filter(|_| !self.note_answers) {
+            text = self.whole_note(task, &text);
+        }
         if text.is_empty() {
             return;
         }
         self.note = None;
         if self.note_answers {
             self.reply(id, text, window, cx);
+            // It did not arrive, so it waits for the next try.
+            if self.problem.is_some() {
+                self.drafts.insert(Draft::Note(id, true), words);
+            }
+            self.keep_words(cx);
             return self.take_keys(window, cx);
         }
         let Some(agent) = self.world.tasks.get(&id).map(|t| t.agent_id) else {
@@ -371,24 +708,34 @@ impl Alibi {
         };
         self.problem = None;
         let told = self.is_demo() || self.tell(agent, text.clone(), cx);
+        if !told && self.problem.is_none() {
+            self.resume(self.lead_of(agent), Some(text), window, cx);
+        }
         // It is with the agent again, so it leaves the queue until it comes back.
-        if told {
-            self.accept(cx);
-        } else if self.problem.is_none() {
-            let lead = self.lead_of(agent);
-            self.resume(lead, Some(text), window, cx);
-            if self.problem.is_none() {
-                self.mark_reviewed(id);
+        if self.problem.is_some() {
+            self.drafts.insert(Draft::Note(id, false), words);
+        } else {
+            self.remarks.remove(&id);
+            if told {
+                self.leave(Outcome::SentBack, cx);
+                self.did(Undo::Sent(agent));
+            } else {
+                self.mark_reviewed(id, Outcome::SentBack);
                 self.task = None;
                 self.claim = 0;
             }
         }
+        self.keep_words(cx);
         self.take_keys(window, cx);
         cx.notify();
     }
 
     pub fn composer(&self, answerable: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
+        let comments = self.task.filter(|_| !self.note_answers).and_then(|id| {
+            let n = self.remarks.get(&id).map_or(0, Vec::len);
+            (n > 0).then_some((id, n))
+        });
         div()
             .flex()
             .flex_col()
@@ -407,6 +754,14 @@ impl Alibi {
                     }),
             )
             .children(self.note.as_ref().map(Textarea::new))
+            .children(comments.map(|(id, n)| {
+                div()
+                    .child(div().text_size(px(12.)).text_color(p.muted).child(format!(
+                        "And {} on the change",
+                        count(n, "comment", "comments")
+                    )))
+                    .child(self.remark_rows(id, "note", cx))
+            }))
             .when(!answerable, |d| {
                 d.child(
                     div()
@@ -441,14 +796,66 @@ impl Alibi {
             )
     }
 
-    // ---- settings
+    // ---- closing with agents at work
 
-    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.overlay = Some(Overlay::Settings { sure: false });
-        cx.notify();
+    fn draw_leaving(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let standings = &self.now_all.standings;
+        let working = standings.values().filter(|s| **s == Standing::Working);
+        let title = match working.count() {
+            0 => "Your sessions are still open".to_string(),
+            1 => "1 agent is working".to_string(),
+            n => format!("{n} agents are working"),
+        };
+        let way = |id: &'static str, image, label, to: Closing, first: bool| {
+            button(id, image, label, "", first, &p).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.close_overlay(window, cx);
+                    if to == Closing::Stay {
+                        return this.hide(window);
+                    }
+                    this.calls.leaving = true;
+                    cx.quit();
+                },
+            ))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(24.))
+            .child(Self::sheet_title(&title))
+            .child(div().text_color(p.muted).child(
+                "Without the window they go on, and the icon beside the clock brings it back. \
+                 Stopped, each one waits where it was until you continue it.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .pt(px(12.))
+                    .when(self.calls.tray.is_some(), |d| {
+                        d.child(way("stay", "play", "Let them go on", Closing::Stay, true))
+                    })
+                    .child(way(
+                        "leave",
+                        "failed",
+                        "Stop them and close",
+                        Closing::Leave,
+                        false,
+                    ))
+                    .child(
+                        button("cancel", "close", "Cancel", "Esc", false, &p).on_click(
+                            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                        ),
+                    ),
+            )
     }
 
+    // ---- settings
+
     pub fn open_how(&mut self, cx: &mut Context<Self>) {
+        self.leave_sheet(cx);
         self.overlay = Some(Overlay::How);
         cx.notify();
     }
@@ -458,20 +865,16 @@ impl Alibi {
         self.change(|s| s.theme = name.into(), cx);
     }
 
-    fn change(&mut self, how: impl FnOnce(&mut crate::settings::Settings), cx: &mut Context<Self>) {
+    pub fn change(
+        &mut self,
+        how: impl FnOnce(&mut crate::settings::Settings),
+        cx: &mut Context<Self>,
+    ) {
         how(&mut self.settings);
         if !self.is_demo() {
             self.settings.save(&self.data);
         }
         cx.notify();
-    }
-
-    fn text_size(&mut self, by: f32, cx: &mut Context<Self>) {
-        let size = (self.settings.terminal_text + by).clamp(10., 24.);
-        for live in self.live.values() {
-            live.terminal.update(cx, |t, cx| t.set_font_size(size, cx));
-        }
-        self.change(|s| s.terminal_text = size, cx);
     }
 
     // ---- drawing
@@ -487,16 +890,23 @@ impl Alibi {
                 name,
                 folder,
                 model,
+                effort,
                 leader,
+                own_copy,
+                empty,
                 task,
                 ..
-            } => (
-                540.,
-                self.draw_new(name, folder.as_ref(), *model, (*leader, task), cx)
-                    .into_any_element(),
-            ),
-            Overlay::Settings { sure } => (540., self.draw_settings(*sure, cx).into_any_element()),
+            } => {
+                let how = (*model, *effort, *own_copy);
+                let who = (*leader, task, *empty);
+                let new = self.draw_new(name, folder.as_ref(), how, who, cx);
+                (540., new.into_any_element())
+            }
+            Overlay::Settings(prefs) => (900., self.draw_settings(prefs, cx).into_any_element()),
+            Overlay::Commit(commit) => (560., self.draw_commit(commit, cx).into_any_element()),
             Overlay::How => (640., self.draw_how(cx).into_any_element()),
+            Overlay::Leaving => (460., self.draw_leaving(cx).into_any_element()),
+            Overlay::Rename { name, .. } => (420., self.draw_rename(name, cx).into_any_element()),
         };
         Some(
             div()
@@ -508,21 +918,28 @@ impl Alibi {
                 .flex_col()
                 .items_center()
                 // The longest one needs the room.
-                .pt(px(if matches!(overlay, Overlay::Settings { .. }) {
-                    48.
-                } else {
-                    96.
-                }))
+                .pt(px(
+                    if matches!(overlay, Overlay::Settings(_) | Overlay::New { .. }) {
+                        48.
+                    } else {
+                        96.
+                    },
+                ))
+                .pb(px(20.))
+                .px(px(14.))
                 .bg(black().opacity(if p.dark { 0.5 } else { 0.22 }))
                 .on_click(cx.listener(|this, _, window, cx| this.close_overlay(window, cx)))
                 .child(drop_in(
                     div()
                         .id("sheet")
+                        .role(Role::Dialog)
                         .occlude()
                         .flex()
                         .flex_col()
                         .w(px(width))
-                        .max_h(relative(0.92))
+                        .max_w_full()
+                        .max_h_full()
+                        .min_h_0()
                         .rounded(px(12.))
                         .border_1()
                         .border_color(p.line)
@@ -545,6 +962,7 @@ impl Alibi {
     ) -> impl IntoElement + use<> {
         let p = palette(cx);
         let items = self.found(&query.read(cx).value());
+        let total = items.len();
         let first = at.saturating_sub(8);
         div()
             .child(
@@ -579,6 +997,9 @@ impl Alibi {
                         |(i, item)| {
                             div()
                                 .id(("found", i))
+                                .named(item.label.clone(), &p)
+                                .tab_stop(false)
+                                .aria_selected(i == at)
                                 .flex()
                                 .items_center()
                                 .gap(px(10.))
@@ -593,7 +1014,8 @@ impl Alibi {
                                     14.,
                                     match item.icon {
                                         "proven" => p.good,
-                                        "outdated" | "unproven" => p.warn,
+                                        "outdated" | "unproven" => p.doubt(),
+                                        "question" if !item.detail.is_empty() => p.warn,
                                         "failed" => p.bad,
                                         _ => p.muted,
                                     },
@@ -610,11 +1032,24 @@ impl Alibi {
                                     this.run_found(Some(i), window, cx)
                                 }))
                         },
-                    )),
+                    ))
+                    .when(total > first + 10, |d| {
+                        d.child(
+                            div()
+                                .px(px(10.))
+                                .py(px(6.))
+                                .text_size(px(12.))
+                                .text_color(p.muted)
+                                .child(format!(
+                                    "{} more. Write to narrow it down.",
+                                    total - first - 10
+                                )),
+                        )
+                    }),
             )
     }
 
-    fn sheet_title(text: &str) -> Div {
+    pub fn sheet_title(text: &str) -> Div {
         div()
             .font_family(DISPLAY)
             .font_weight(FontWeight::SEMIBOLD)
@@ -622,10 +1057,12 @@ impl Alibi {
             .child(text.to_string())
     }
 
-    fn chip(id: impl Into<ElementId>, label: &str, on: bool, p: &Palette) -> Stateful<Div> {
+    pub fn chip(id: impl Into<ElementId>, label: &str, on: bool, p: &Palette) -> Stateful<Div> {
         let (hover, select, muted) = (p.hover, p.select, p.muted);
         div()
             .id(id)
+            .named(label.to_string(), p)
+            .aria_selected(on)
             .px(px(12.))
             .py(px(5.))
             .rounded(px(7.))
@@ -637,12 +1074,37 @@ impl Alibi {
             .child(label.to_string())
     }
 
+    /// The choices of a new session, one of them taken.
+    fn chips_of(
+        &self,
+        name: &'static str,
+        names: &[&'static str],
+        at: usize,
+        cx: &mut Context<Self>,
+        set: fn(&mut Overlay, usize),
+    ) -> Div {
+        let p = palette(cx);
+        div()
+            .flex()
+            .gap(px(6.))
+            .children(names.iter().enumerate().map(|(i, label)| {
+                Self::chip((name, i), label, i == at, &p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(new) = &mut this.overlay {
+                            set(new, i);
+                        }
+                        cx.notify();
+                    },
+                ))
+            }))
+    }
+
     fn draw_new(
         &self,
         name: &Entity<InputState>,
         folder: Option<&PathBuf>,
-        model: usize,
-        (leader, task): (usize, &Entity<TextareaState>),
+        (model, effort, own_copy): (usize, usize, bool),
+        (leader, task, empty): (usize, &Entity<TextareaState>, bool),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = palette(cx);
@@ -655,7 +1117,11 @@ impl Alibi {
                 .child(text.to_string())
         };
         let ready = folder.is_some();
-        div()
+        let form = div()
+            .id("new-form")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .p(px(24.))
             .child(Self::sheet_title("New session"))
             .child(
@@ -699,6 +1165,8 @@ impl Alibi {
                         let f = f.clone();
                         div()
                             .id(("folder", i))
+                            .named(folder_name(&f), &p)
+                            .aria_selected(on)
                             .flex()
                             .items_center()
                             .gap(px(10.))
@@ -753,292 +1221,105 @@ impl Alibi {
             .when(leader > 0, |d| {
                 d.child(label("What should it do?"))
                     .child(Textarea::new(task))
+                    .when(empty, |d| {
+                        d.child(
+                            div()
+                                .mt(px(6.))
+                                .text_size(px(12.))
+                                .text_color(p.warn)
+                                .child("It starts as soon as it knows what to do. Write it here."),
+                        )
+                    })
             })
             .when(leader == 0, |d| {
-                d.child(label("Model"))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .children(MODELS.iter().enumerate().map(|(i, (label, _))| {
-                                Self::chip(("model", i), label, i == model, &p).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        if let Some(Overlay::New { model, .. }) = &mut this.overlay
-                                        {
-                                            *model = i;
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
-                            })),
-                    )
+                let names = MODELS.map(|(name, _)| name);
+                d.child(label("Model")).child(self.chips_of(
+                    "model",
+                    &names,
+                    model,
+                    cx,
+                    |new, i| {
+                        if let Overlay::New { model, .. } = new {
+                            *model = i;
+                        }
+                    },
+                ))
+            })
+            // Local models have no such thing.
+            .when(leader < 2, |d| {
+                let names = EFFORTS.map(|(name, _)| name);
+                d.child(label("Effort")).child(self.chips_of(
+                    "effort",
+                    &names,
+                    effort,
+                    cx,
+                    |new, i| {
+                        if let Overlay::New { effort, .. } = new {
+                            *effort = i;
+                        }
+                    },
+                ))
             })
             .child(
                 div()
                     .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .mt(px(24.))
-                    .child(button("no", "close", "Cancel", "Esc", false, &p).on_click(
-                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-                    ))
-                    .when(ready, |d| {
-                        d.child(
-                            button("start", "terminal", "Start session", "Enter", true, &p)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.start_new(window, cx)),
+                    .items_center()
+                    .gap(px(12.))
+                    .mt(px(18.))
+                    .child(
+                        switch("own-copy", "Its own copy of the project", own_copy, &p).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(Overlay::New { own_copy, .. }) = &mut this.overlay {
+                                    *own_copy ^= true;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child("Its own copy of the project")
+                            .child(
+                                div().text_size(px(12.)).text_color(p.muted).child(
+                                    "On its own branch, so it never mixes with other sessions",
                                 ),
-                        )
-                    }),
-            )
-    }
-
-    fn draw_settings(&self, sure: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = palette(cx);
-        let s = &self.settings;
-        let row = |title: &str, help: &str, control: AnyElement| {
+                            ),
+                    ),
+            );
+        // Always in sight, however short the window is.
+        div().flex().flex_col().min_h_0().child(form).child(
             div()
                 .flex()
-                .items_center()
-                .gap(px(20.))
-                .py(px(10.))
+                .flex_none()
+                .justify_end()
+                .gap(px(8.))
+                .px(px(24.))
+                .py(px(14.))
                 .border_t_1()
                 .border_color(p.line)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(title.to_string()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(p.muted)
-                                .child(help.to_string()),
-                        ),
-                )
-                .child(div().flex_none().child(control))
-        };
-        let switch = |id: &'static str, on: bool| {
-            div()
-                .id(id)
-                .flex()
                 .items_center()
-                .w(px(38.))
-                .h(px(22.))
-                .p(px(2.))
-                .rounded_full()
-                .cursor_pointer()
-                .bg(if on { p.text } else { p.select })
-                .child(throw(
-                    div()
-                        .size(px(18.))
-                        .rounded_full()
-                        .bg(if on { p.ground } else { p.muted }),
-                    "knob",
-                    on,
-                    px(16.),
-                ))
-        };
-        let days = [7, 30, 90, 365];
-        div().size_full().child(
-            div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .p(px(24.))
-                .child(Self::sheet_title("Settings").mb(px(14.)))
-                .child(
-                    row(
-                        "Theme",
-                        "Ctrl Shift T goes to the next one",
-                        div().into_any_element(),
+                .when(!ready, |d| {
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(p.muted)
+                            .child("Choose a folder first"),
                     )
-                    .border_t_0()
-                    .py_0(),
+                })
+                .child(
+                    button("no", "close", "Cancel", "Esc", false, &p).on_click(
+                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                    ),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(8.))
-                        .pt(px(8.))
-                        .pb(px(14.))
-                        .children(names().map(|name| {
-                            let look = Palette::named(name, &s.colours);
-                            let on = look.name == p.name;
-                            div()
-                                .id(name)
-                                .w(px(112.))
-                                .p(px(8.))
-                                .rounded(px(8.))
-                                .border_2()
-                                .border_color(if on { p.text } else { p.line })
-                                .bg(look.ground)
-                                .cursor_pointer()
-                                .child(
-                                    div().flex().gap(px(4.)).children(
-                                        [look.good, look.warn, look.bad, look.info]
-                                            .map(|c| div().size(px(10.)).rounded_full().bg(c)),
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .mt(px(8.))
-                                        .text_size(px(12.))
-                                        .text_color(look.text)
-                                        .child(name),
-                                )
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.set_theme(name, cx)),
-                                )
-                        })),
-                )
-                .child(row(
-                    "Colours",
-                    "Results, steps, questions",
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .children(colour_names().map(|name| {
-                            let look = Palette::named(p.name, name);
-                            let dots = [look.good, look.warn, look.bad, look.info];
-                            Self::chip(name, name, s.colours == name, &p)
-                                .flex()
-                                .flex_col()
-                                .gap(px(5.))
-                                .child(div().flex().gap(px(3.)).children(
-                                    dots.map(|c| div().size(px(8.)).rounded_full().bg(c)),
-                                ))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    apply(palette(cx).name, name, cx);
-                                    this.change(|s| s.colours = name.into(), cx);
-                                }))
-                        }))
-                        .into_any_element(),
-                ))
-                .child(row(
-                    "Motion",
-                    "Buttons, lists and results react. Windows can turn this off too",
-                    switch("motion", s.motion)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.change(|s| s.motion ^= true, cx);
-                            allow(this.settings.motion, cx);
-                        }))
-                        .into_any_element(),
-                ))
-                .child(row(
-                    "Terminal text",
-                    &format!("{} points", s.terminal_text),
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .child(
-                            Self::chip("smaller", "Smaller", false, &p)
-                                .on_click(cx.listener(|this, _, _, cx| this.text_size(-1., cx))),
-                        )
-                        .child(
-                            Self::chip("larger", "Larger", false, &p)
-                                .on_click(cx.listener(|this, _, _, cx| this.text_size(1., cx))),
-                        )
-                        .into_any_element(),
-                ))
-                .child(row(
-                    "Ask for proof before finishing",
-                    "An agent that changed files without checking them is sent back, twice at most",
-                    switch("proof", s.require_proof)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.change(|s| s.require_proof ^= true, cx)
-                        }))
-                        .into_any_element(),
-                ))
-                .child(row(
-                    "Show me the result",
-                    "Agents end with a short report, and a recording if a page changed",
-                    switch("report", s.ask_report)
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.change(|s| s.ask_report ^= true, cx)),
-                        )
-                        .into_any_element(),
-                ))
-                .child(row(
-                    "Call me",
-                    "Flashes the taskbar when an agent asks or finishes",
-                    switch("call", s.call_me)
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.change(|s| s.call_me ^= true, cx)),
-                        )
-                        .into_any_element(),
-                ))
-                .child(row(
-                    "Local workers at once",
-                    "The others wait in line. One model fills most computers",
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .children([1, 2, 4].map(|n| {
-                            let on = s.local_workers == n;
-                            Self::chip(("local", n as usize), &n.to_string(), on, &p).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.change(|s| s.local_workers = n, cx)
-                                }),
-                            )
-                        }))
-                        .into_any_element(),
-                ))
-                .child(row(
-                    "Keep finished work",
-                    "Then it is forgotten",
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .children(days.map(|d| {
-                            let label = if d == 365 {
-                                "1 year".to_string()
-                            } else {
-                                format!("{d} days")
-                            };
-                            Self::chip(("days", d as usize), &label, s.keep_days == d, &p).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.change(|s| s.keep_days = d, cx)
-                                }),
-                            )
-                        }))
-                        .into_any_element(),
-                ))
-                .child(row(
-                    "Everything stays on this computer",
-                    &self.data.display().to_string(),
-                    button(
-                        "forget",
-                        "failed",
-                        if sure {
-                            "Yes, forget it all"
-                        } else {
-                            "Forget everything"
-                        },
-                        "",
-                        sure,
-                        &p,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        match &mut this.overlay {
-                            Some(Overlay::Settings { sure }) if !*sure => *sure = true,
-                            _ => {
-                                if let Some(recorder) = &this.recorder {
-                                    recorder.wipe();
-                                }
-                                this.overlay = None;
-                            }
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                ))
-                .overflow_y_scrollbar(),
+                    button("start", "terminal", "Start session", "Enter", ready, &p)
+                        .when(!ready, |b| b.opacity(0.5))
+                        // Without a folder it asks for one.
+                        .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
+                ),
         )
     }
 
@@ -1057,6 +1338,7 @@ impl Alibi {
                 .child(
                     div()
                         .id("problem")
+                        .named(format!("{text}. Close"), &p)
                         .occlude()
                         .flex()
                         .items_center()
@@ -1101,6 +1383,7 @@ impl Alibi {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .child(
                             div()
                                 .text_size(px(14.))
@@ -1115,13 +1398,15 @@ impl Alibi {
                 .flex()
                 .flex_col()
                 .gap(px(18.))
-                .w(px(460.))
+                .w_full()
+                .max_w(px(460.))
+                .px(px(16.))
                 .child(div().font_family(DISPLAY).font_weight(FontWeight::SEMIBOLD).text_size(px(30.)).line_height(relative(1.15)).child("Your agents say it works.").child(div().child("See the proof.")))
                 .child(point("terminal", "Work as you always do", "Open Claude Code here. It is the same program, with your account and settings."))
                 .child(point("proven", "Every claim gets checked", "Tests, builds and changes are recorded as they happen. If the code changes later, the proof expires."))
                 .child(point("server", "Nothing leaves this computer", "No account, no cloud. You can delete the history whenever you want."))
                 .child(div().flex().mt(px(8.)).child(
-                    button("first", "plus", "Open a project", "Ctrl N", true, &p).h(px(40.)).on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
+                    button("first", "plus", "Open a project", &hint("new"), true, &p).h(px(40.)).on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
                 ).child(
                     button("how", "question", "How it works", "", false, &p).h(px(40.)).on_click(cx.listener(|this, _, _, cx| this.open_how(cx))),
                 ).gap(px(8.))),

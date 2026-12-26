@@ -1,11 +1,48 @@
 //! Small shared pieces: icons, buttons, keys and wording.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use alibi_core::{AgentState, Evidence, EvidenceKind, Level, Millis, Verdict};
+use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::motion::Key;
+use crate::theme::px;
 use crate::theme::*;
+
+/// While something is open over the window, the keyboard does not reach what is under it.
+static COVERED: AtomicBool = AtomicBool::new(false);
+
+pub fn cover(on: bool) {
+    COVERED.store(on, Ordering::Relaxed);
+}
+
+/// Everything that can be pressed says its name to a screen reader and has its place in the
+/// order of the Tab key. A test looks for the ones that do not.
+pub trait Named: StatefulInteractiveElement + Sized {
+    fn named(self, name: impl Into<SharedString>, p: &Palette) -> Self {
+        let ring = BoxShadow::new(px(0.), px(0.), p.info).spread_radius(px(2.));
+        self.role(Role::Button)
+            .aria_label(name)
+            .tab_index(0)
+            .tab_stop(!COVERED.load(Ordering::Relaxed))
+            .focus_visible(move |s| s.shadow(vec![ring.inset()]))
+    }
+}
+
+impl<T: StatefulInteractiveElement> Named for T {}
+
+/// The last word about a control in a box that scrolls: when the keyboard comes to it, the box
+/// brings it into sight.
+pub fn in_sight(control: Stateful<Div>) -> impl Element + InteractiveElement {
+    control.a11y_disabled(false)
+}
+
+/// Words that a screen reader has to find, because they are the answer and not a control.
+pub fn spoken(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Stateful<Div> {
+    div().id(id).role(Role::Group).aria_label(words)
+}
 
 pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
     svg()
@@ -84,6 +121,16 @@ pub fn ago(at: Millis, now: Millis) -> String {
     }
 }
 
+/// The same in the few letters that fit at the end of a row.
+pub fn short_ago(at: Millis, now: Millis) -> String {
+    match (now - at).max(0) / 1000 {
+        s if s < 60 => "now".into(),
+        s if s < 3600 => format!("{} min", s / 60),
+        s if s < 86_400 => format!("{} h", s / 3600),
+        s => format!("{} d", s / 86_400),
+    }
+}
+
 pub fn lasted(ms: i64) -> String {
     match ms.max(0) / 1000 {
         0 => "under 1 s".into(),
@@ -95,8 +142,10 @@ pub fn lasted(ms: i64) -> String {
 
 /// `claude-haiku-5-5` as people say it: Haiku 5.5.
 pub fn model_name(id: &str) -> String {
-    let Some(rest) = id.strip_prefix("claude-") else {
-        return id.to_string();
+    let rest = match id.strip_prefix("claude-") {
+        Some(rest) => rest,
+        None if ["haiku", "sonnet", "opus"].contains(&id) => id,
+        None => return id.to_string(),
     };
     let mut parts = rest.split('-');
     let family = parts.next().unwrap_or_default();
@@ -128,6 +177,14 @@ pub fn who(a: &alibi_core::Agent) -> String {
         format!("{program}{place}")
     } else {
         format!("{program} with {}{place}", model_name(&a.model))
+    }
+}
+
+/// The start of a long text.
+pub fn short(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}\u{2026}", text[..end].trim_end()),
+        None => text.to_string(),
     }
 }
 
@@ -169,6 +226,7 @@ pub fn button(
         (p.text, p.hover, p.select, p.line)
     };
     Key::new(id, edge)
+        .named(label.to_string(), p)
         .flex()
         .flex_none()
         .items_center()
@@ -192,6 +250,32 @@ pub fn button(
                     .child(key.to_string()),
             )
         })
+}
+
+/// A button that keeps quiet until it is needed: for what is done now and then.
+pub fn quiet_button(
+    id: &'static str,
+    icon_name: &str,
+    label: &'static str,
+    p: &Palette,
+) -> Stateful<Div> {
+    let (hover, text) = (p.hover, p.text);
+    div()
+        .id(id)
+        .named(label, p)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .px(px(7.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_size(px(12.))
+        .text_color(p.muted)
+        .hover(move |s| s.bg(hover).text_color(text))
+        .child(icon(icon_name, 13., p.muted))
+        .child(label)
 }
 
 pub fn page_title(text: &str) -> Div {
@@ -224,4 +308,95 @@ pub fn section(title: &str, total: usize, p: &Palette) -> Div {
         .text_color(p.muted)
         .child(title.to_string())
         .children((total > 0).then(|| total.to_string()))
+}
+
+pub fn switch(id: &'static str, name: &'static str, on: bool, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .named(name, p)
+        .role(Role::Switch)
+        .aria_toggled(on.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(38.))
+        .h(px(22.))
+        .p(px(2.))
+        .rounded_full()
+        .cursor_pointer()
+        .bg(if on { p.text } else { p.select })
+        .child(crate::motion::throw(
+            div()
+                .size(px(18.))
+                .rounded_full()
+                .bg(if on { p.ground } else { p.muted }),
+            "knob",
+            on,
+            px(16.),
+        ))
+}
+
+#[cfg(test)]
+mod tests {
+    // The framework has a `test` of its own.
+    use core::prelude::v1::test;
+
+    /// The chain of calls that ends at `end`, from the last thing outside it.
+    fn chain_before(code: &str, end: usize) -> &str {
+        let (mut depth, bytes) = (0, code.as_bytes());
+        for at in (0..end).rev() {
+            match bytes[at] {
+                b')' | b']' | b'}' => depth += 1,
+                b'(' | b'[' | b'{' if depth == 0 => return &code[at + 1..end],
+                b'(' | b'[' | b'{' => depth -= 1,
+                b';' | b',' | b'=' if depth == 0 => return &code[at + 1..end],
+                _ => {}
+            }
+        }
+        &code[..end]
+    }
+
+    #[test]
+    fn everything_that_can_be_pressed_has_a_name() {
+        // These give the name themselves.
+        let made = [
+            "button(",
+            "tool(",
+            "item(",
+            "chip(",
+            "switch(",
+            "small_row(",
+            "colour_choice(",
+            "slab(",
+        ];
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut nameless = Vec::new();
+        let mut seen = 0;
+        for file in std::fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            let code = std::fs::read_to_string(&path).unwrap();
+            let code = code.split("#[cfg(test)]").next().unwrap();
+            for (at, _) in code.match_indices(".on_click(") {
+                seen += 1;
+                let has_name = |chain: &str| {
+                    chain.contains(".named(") || made.iter().any(|m| chain.contains(m))
+                };
+                let mut from = at;
+                let mut chain = chain_before(code, from);
+                // Inside `.when(on, |d| d.on_click(..))` the name is on what is outside.
+                while !has_name(chain) && !chain.contains(".id(") && from > chain.len() {
+                    from -= chain.len() + 1;
+                    chain = chain_before(code, from);
+                }
+                // The dark around a sheet, which Esc closes too, and the sheet itself.
+                let around = chain.contains(".id(\"veil\")") || chain.contains(".id(\"sheet\")");
+                if !around && !has_name(chain) {
+                    let line = code[..at].lines().count();
+                    nameless.push(format!("{}:{line}", path.display()));
+                }
+            }
+        }
+        assert!(seen > 90, "{seen}");
+        assert!(nameless.is_empty(), "without a name: {nameless:#?}");
+    }
 }

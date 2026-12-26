@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alibi_agents::alacritty_terminal::term::TermMode;
 use alibi_agents::alacritty_terminal::term::cell::Flags;
@@ -12,6 +12,7 @@ use alibi_agents::keys::{Mods, encode};
 use alibi_agents::{Session, Size as Cells};
 use gpui_kit::*;
 
+use crate::motion::together;
 use crate::theme::MONO;
 
 /// Programs paint for a dark terminal, so it stays dark in every theme.
@@ -39,6 +40,8 @@ pub struct Terminal {
     area: Bounds<Pixels>,
     drag: Option<(usize, usize)>,
     wheel: f32,
+    /// When the user last pressed a key in it.
+    pressed: Option<Instant>,
 }
 
 impl Terminal {
@@ -68,6 +71,7 @@ impl Terminal {
             area: Bounds::default(),
             drag: None,
             wheel: 0.,
+            pressed: None,
         };
         this.set_font_size(font_size, cx);
         this
@@ -158,10 +162,17 @@ impl Terminal {
         true
     }
 
-    fn paste_clipboard(&self, cx: &mut Context<Self>) {
+    /// Whether the user has left the keyboard alone in it for a while.
+    pub fn is_free(&self) -> bool {
+        let quiet = |at: Instant| at.elapsed() > Duration::from_secs(8);
+        self.pressed.is_none_or(quiet)
+    }
+
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
+        self.pressed = Some(Instant::now());
         match item.text().filter(|t| !t.is_empty()) {
             Some(text) => self.session.paste(&text),
             // Claude Code reads a copied picture itself when it gets Alt+V.
@@ -190,6 +201,7 @@ impl Terminal {
         if let Some(bytes) = encode(&stroke.key, mods, self.session.mode()) {
             self.session.clear_selection();
             self.session.write(&bytes);
+            self.pressed = Some(Instant::now());
             cx.stop_propagation();
         }
     }
@@ -300,33 +312,35 @@ fn paint(
             area.origin.y + line * row as f32,
         )
     };
-    for run in runs {
-        let origin = at(run.row, run.col);
-        if let Some(bg) = run.bg {
-            window.paint_quad(fill(
-                Bounds::new(origin, size(cell * run.cells as f32, line)),
-                rgb(bg),
-            ));
+    together(area, window, |window| {
+        for run in runs {
+            let origin = at(run.row, run.col);
+            if let Some(bg) = run.bg {
+                window.paint_quad(fill(
+                    Bounds::new(origin, size(cell * run.cells as f32, line)),
+                    rgb(bg),
+                ));
+            }
+            let mut face = font(MONO);
+            if run.bold {
+                face.weight = FontWeight::BOLD;
+            }
+            let style = TextRun {
+                len: run.text.len(),
+                font: face,
+                color: rgb(run.fg).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let width = (run.cells == run.text.chars().count()).then_some(cell);
+            let shaped =
+                window
+                    .text_system()
+                    .shape_line(run.text.clone().into(), text, &[style], width);
+            let _ = shaped.paint(origin, line, TextAlign::Left, None, window, cx);
         }
-        let mut face = font(MONO);
-        if run.bold {
-            face.weight = FontWeight::BOLD;
-        }
-        let style = TextRun {
-            len: run.text.len(),
-            font: face,
-            color: rgb(run.fg).into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let width = (run.cells == run.text.chars().count()).then_some(cell);
-        let shaped =
-            window
-                .text_system()
-                .shape_line(run.text.clone().into(), text, &[style], width);
-        let _ = shaped.paint(origin, line, TextAlign::Left, None, window, cx);
-    }
+    });
     if let Some((row, col)) = cursor {
         let color: Hsla = rgb(TEXT).into();
         let color = if solid { color } else { color.opacity(0.35) };
@@ -369,6 +383,7 @@ impl EntityInputHandler for Terminal {
     ) {
         self.session.clear_selection();
         self.session.write(text.as_bytes());
+        self.pressed = Some(Instant::now());
     }
     fn replace_and_mark_text_in_range(
         &mut self,
