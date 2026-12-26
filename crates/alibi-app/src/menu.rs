@@ -35,6 +35,8 @@ pub struct Menu {
 pub enum Undo {
     Archived(Id),
     Accepted(Id),
+    /// What the agent of this work is about to be told.
+    Answered(Id, String),
     /// Work that went back to this agent. It reads it at once, so there is no way back.
     Sent(Id),
     /// The proof is in the clipboard, which is only worth saying.
@@ -51,7 +53,7 @@ impl Undo {
     fn can(&self) -> bool {
         matches!(
             self,
-            Self::Archived(_) | Self::Accepted(_) | Self::Unsaid(..)
+            Self::Archived(_) | Self::Accepted(_) | Self::Answered(..) | Self::Unsaid(..)
         )
     }
 }
@@ -60,7 +62,7 @@ impl Undo {
 const STEPS: usize = 100;
 
 /// How long there is to change your mind.
-const REGRET: Millis = 5_000;
+pub const REGRET: Millis = 5_000;
 
 impl Alibi {
     /// Says what was just done, and remembers how to take it back.
@@ -168,6 +170,11 @@ impl Alibi {
                 name.map(|name| format!("\u{201c}{name}\u{201d} is in the list again."))
             }
             Some(Undo::Accepted(id)) => self.unaccept(id, cx),
+            Some(Undo::Answered(id, _)) => {
+                self.unsent.remove(&id);
+                self.problem = None;
+                Some("Not sent. The question waits for you.".to_string())
+            }
             Some(Undo::Unsaid(task, remark)) => {
                 self.remarks.entry(task).or_default().push(remark);
                 self.keep_words(cx);
@@ -191,7 +198,16 @@ impl Alibi {
         let at = *at;
         let text = match undo {
             Undo::Archived(_) => "Archived. Find it in Agents, Earlier.".to_string(),
-            Undo::Accepted(_) => "Accepted.".to_string(),
+            Undo::Accepted(id) => match self.world.tasks.get(id) {
+                Some(t) => format!(
+                    "Accepted \u{201c}{}\u{201d}.",
+                    crate::ui::short(&t.title, 40)
+                ),
+                None => "Accepted.".to_string(),
+            },
+            Undo::Answered(_, answer) => {
+                format!("Sending \u{201c}{}\u{201d}.", crate::ui::short(answer, 40))
+            }
             Undo::Unsaid(..) => "Comment removed.".to_string(),
             Undo::Sure(_, why) => {
                 format!(

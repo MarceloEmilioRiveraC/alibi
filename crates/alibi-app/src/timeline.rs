@@ -408,6 +408,14 @@ impl Alibi {
             let events = self.world.events(*id);
             let last = events.partition_point(|e| e.at <= at).checked_sub(1);
             let ended = self.world.agents[id].ended_at.is_some_and(|end| end <= at);
+            let asked = self
+                .world
+                .decision(*id)
+                .and_then(|_| self.world.result(*id));
+            if asked.is_some_and(|t| t.finished_at.is_some_and(|end| end <= at)) {
+                waiting += 1;
+                continue;
+            }
             match last.map(|i| events[i].kind).filter(|_| !ended) {
                 None | Some(EventKind::Done | EventKind::Error) => {}
                 Some(EventKind::Waiting) => waiting += 1,

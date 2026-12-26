@@ -355,7 +355,11 @@ impl Alibi {
                 Run::Agent(id) if files && self.is_open(id) => self.files_of(id),
                 _ => String::new(),
             };
-            let text = format!("{} {} {also}", i.label, i.detail).to_lowercase();
+            let with = match i.run {
+                Run::Agent(id) => self.world.agents.get(&id).map(who).unwrap_or_default(),
+                _ => String::new(),
+            };
+            let text = format!("{} {} {also} {with}", i.label, i.detail).to_lowercase();
             words.iter().all(|w| text.contains(w))
         });
         items
@@ -605,6 +609,9 @@ impl Alibi {
     // ---- send back
 
     pub fn write_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task.is_some_and(|id| self.is_answering(id)) {
+            return cx.notify();
+        }
         self.keep_half_said(cx);
         let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)) else {
             return;

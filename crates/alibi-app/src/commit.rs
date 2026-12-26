@@ -35,7 +35,7 @@ pub struct Commit {
 }
 
 /// The title, and under it every claim with what backs it.
-fn message(world: &World, task: &Task) -> String {
+fn message(world: &World, task: &Task, rewrote: &[&str]) -> String {
     let mut out = task.title.trim().to_string();
     let (mut checked, mut not) = (Vec::new(), Vec::new());
     for claim in world.claims(task.id) {
@@ -62,6 +62,9 @@ fn message(world: &World, task: &Task) -> String {
     }
     if checked.is_empty() && not.is_empty() {
         out += "\n\nNot checked: nothing was run or shown.";
+    }
+    if !rewrote.is_empty() {
+        out += &format!("\n\nTests rewritten: {}", rewrote.join(", "));
     }
     out
 }
@@ -101,7 +104,9 @@ impl Alibi {
             return;
         };
         let folder = PathBuf::from(folder);
-        let made = message(&self.world, task);
+        let diff = self.diffs.get(&id);
+        let rewrote = diff.map(|d| d.rewritten_tests()).unwrap_or_default();
+        let made = message(&self.world, task, &rewrote);
         let words = self.drafts.remove(&Draft::Commit(id));
         let before = self.drafts.remove(&Draft::Made(id));
         let before = before.unwrap_or_else(|| made.clone());
@@ -328,7 +333,22 @@ impl Alibi {
         // There from the start, so the keyboard has where to be while git is asked.
         let writes = can || c.ready.is_none();
         let files = ready.map(|r| r.files.clone()).unwrap_or_default();
+        let tall = px((files.len() as f32 * 28.).min(190.));
         div()
+            // The box hears it by itself, and the files of the list do not.
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let Some(Overlay::Commit(c)) = &this.overlay else {
+                    return;
+                };
+                let writing = c.message.focus_handle(cx).is_focused(window);
+                let key = &e.keystroke;
+                if key.key == "enter" && key.modifiers.control && !writing {
+                    cx.stop_propagation();
+                    if std::mem::take(&mut this.let_go) {
+                        this.commit(window, cx);
+                    }
+                }
+            }))
             .flex()
             .flex_col()
             .min_h_0()
@@ -351,53 +371,59 @@ impl Alibi {
             })
             .when(can, |d| {
                 d.child(
-                    div().mt(px(12.)).flex_shrink_1().min_h(px(34.)).child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .max_h(px(190.))
-                            .children(files.into_iter().enumerate().map(|(i, file)| {
-                                let on = !c.left_out.contains(&file);
-                                let state = if on { "in the commit" } else { "left out" };
-                                let row = div()
-                                    .id(("file", i))
-                                    .named(format!("{file}, {state}"), &p)
-                                    .role(Role::CheckBox)
-                                    .aria_toggled(on.into())
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .px(px(8.))
-                                    .py(px(4.))
-                                    .rounded(px(6.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(p.hover))
-                                    .child(match on {
-                                        true => icon("proven", 14., p.text),
-                                        false => icon("ring", 14., p.muted),
-                                    })
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .font_family(MONO)
-                                            .text_size(px(12.5))
-                                            .when(!on, |d| d.text_color(p.muted))
-                                            .child(file.clone()),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(Overlay::Commit(c)) = &mut this.overlay
-                                            && !c.left_out.remove(&file)
-                                        {
-                                            c.left_out.insert(file.clone());
-                                        }
-                                        cx.notify();
-                                    }));
-                                in_sight(row)
-                            }))
-                            .overflow_y_scrollbar(),
-                    ),
+                    // All of them are seen, or it is seen that there are more.
+                    div()
+                        .mt(px(12.))
+                        .flex_shrink_1()
+                        .h(tall)
+                        .min_h(tall.min(px(62.)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .size_full()
+                                .children(files.into_iter().enumerate().map(|(i, file)| {
+                                    let on = !c.left_out.contains(&file);
+                                    let state = if on { "in the commit" } else { "left out" };
+                                    let row = div()
+                                        .id(("file", i))
+                                        .named(format!("{file}, {state}"), &p)
+                                        .role(Role::CheckBox)
+                                        .aria_toggled(on.into())
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(px(10.))
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .rounded(px(6.))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.hover))
+                                        .child(match on {
+                                            true => icon("proven", 14., p.text),
+                                            false => icon("ring", 14., p.muted),
+                                        })
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_family(MONO)
+                                                .text_size(px(12.5))
+                                                .when(!on, |d| d.text_color(p.muted))
+                                                .child(file.clone()),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(Overlay::Commit(c)) = &mut this.overlay
+                                                && !c.left_out.remove(&file)
+                                            {
+                                                c.left_out.insert(file.clone());
+                                            }
+                                            cx.notify();
+                                        }));
+                                    in_sight(row)
+                                }))
+                                .overflow_y_scrollbar(),
+                        ),
                 )
             })
             .children(left.map(|text| {
@@ -458,7 +484,7 @@ mod tests {
         history.into_iter().for_each(|c| world.apply(c));
         let of = |title: &str| {
             let task = world.tasks.values().find(|t| t.title == title).unwrap();
-            message(&world, task)
+            message(&world, task, &[])
         };
         let proven = of("Fix the cart total");
         assert!(

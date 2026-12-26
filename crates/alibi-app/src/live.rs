@@ -17,6 +17,8 @@ use gpui_kit::*;
 
 use crate::agents::Filter;
 use crate::app::{Alibi, View};
+use crate::menu::Undo;
+use crate::overlay::Draft;
 use crate::terminal::Terminal;
 
 pub struct Live {
@@ -824,7 +826,55 @@ impl Alibi {
     }
 
     /// Answers what the agent asked when it finished `task`, and lets it go on with that work.
+    /// Sends one of the answers it offered, after a moment to change one's mind.
+    pub fn reply_soon(
+        &mut self,
+        id: Id,
+        answer: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agent = self.world.tasks.get(&id).map(|t| t.agent_id);
+        let hears = move |this: &Self| {
+            this.is_demo()
+                || agent.is_some_and(|a| this.is_worker(a) || this.session_of(a).is_some())
+        };
+        // To start its session again changes the page, which should not happen later.
+        if !hears(self) {
+            return self.reply(id, answer, window, cx);
+        }
+        let at = now();
+        self.unsent.insert(id, (answer.clone(), at));
+        self.did(Undo::Answered(id, answer));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let wait = std::time::Duration::from_millis(crate::menu::REGRET as u64);
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.unsent.get(&id).is_none_or(|(_, since)| *since != at) {
+                    return;
+                }
+                let Some((answer, _)) = this.unsent.remove(&id) else {
+                    return;
+                };
+                this.done
+                    .retain(|u| !matches!(u, Undo::Answered(of, _) if *of == id));
+                if hears(this) {
+                    this.reply(id, answer, window, cx);
+                } else {
+                    let why =
+                        "The session ended before your answer went. It is kept in the question.";
+                    this.problem = Some(why.into());
+                    this.drafts.insert(Draft::Note(id, true), answer);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn reply(&mut self, id: Id, answer: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.unsent.remove(&id);
         let (Some(mut report), Some(task)) = (
             self.world.report(id).cloned(),
             self.world.tasks.get(&id).cloned(),

@@ -593,8 +593,38 @@ impl Alibi {
                             )
                             .child(div().mt(px(4.)).text_color(p.muted).child(who(a)))
                             .children(boss.map(|b| div().text_color(p.muted).child(b)))
-                            .children(inside.map(|t| div().mt(px(6.)).text_color(p.muted).child(t)))
-                            .children(self.spent(id, &p))
+                            .when_some(self.world.decision(id), |d, choice| {
+                                d.child(
+                                    div()
+                                        .mt(px(16.))
+                                        .p(px(14.))
+                                        .rounded(px(8.))
+                                        .bg(p.hover)
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(p.warn)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("Waiting for you"),
+                                        )
+                                        .child(
+                                            div()
+                                                .mt(px(4.))
+                                                .text_size(px(14.))
+                                                .child(choice.text.clone()),
+                                        )
+                                        .child(
+                                            div().flex().mt(px(12.)).child(
+                                                button("decide", "back", "Decide", "", true, &p)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.answer(id, window, cx)
+                                                        },
+                                                    )),
+                                            ),
+                                        ),
+                                )
+                            })
                             .when_some(self.world.question(id), |d, q| {
                                 d.child(
                                     div()
@@ -641,6 +671,8 @@ impl Alibi {
                                         }),
                                 )
                             })
+                            .children(inside.map(|t| div().mt(px(12.)).text_color(p.muted).child(t)))
+                            .children(self.spent(id, &p))
                             .when_some(
                                 task.filter(|t| {
                                     self.world.review_queue().iter().any(|(q, _)| q.id == *t)
@@ -648,7 +680,7 @@ impl Alibi {
                                 |d, t| {
                                     d.child(
                                         div().flex().mt(px(16.)).child(
-                                            button("see", "seal", "Review its work", "", true, &p)
+                                            button("see", "seal", "Review its work", "", self.world.decision(id).is_none(), &p)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.open_task(t, cx)
                                                 })),

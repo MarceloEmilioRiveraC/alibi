@@ -94,6 +94,8 @@ impl Alibi {
             true => String::new(),
             false => hint(name),
         };
+        // Then the verdict and why are one line, so that a warning under them fits.
+        let short = narrow && window.viewport_size().height < px(700.);
         let verdict = self.world.verdict(&task);
         let agent = self.world.agents.get(&task.agent_id);
         let boss = agent
@@ -279,19 +281,23 @@ impl Alibi {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_size(px(16.))
-                                                .child(
-                                                    div()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .child(verdict_word(verdict)),
-                                                )
+                                                .text_size(px(if short { 14. } else { 16. }))
+                                                .when(!short, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .child(verdict_word(verdict)),
+                                                    )
+                                                })
                                                 .child({
                                                     let text = sentence(&self.world, &task);
                                                     let all = format!(
                                                         "{}. {text}",
                                                         verdict_word(verdict)
                                                     );
-                                                    spoken("verdict", all).child(text)
+                                                    let seen =
+                                                        if short { all.clone() } else { text };
+                                                    spoken("verdict", all).child(seen)
                                                 })
                                                 .children(accepted.into_iter().chain(left).map(
                                                     |text| {

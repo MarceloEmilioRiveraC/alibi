@@ -75,37 +75,41 @@ impl Alibi {
                 .child(div().text_color(p.muted).child(choice.text.clone()))
                 .child(div().child(format!("Your answer: {answer}")));
         }
-        let options =
-            choice.options.iter().enumerate().map(|(i, option)| {
-                let best = i == choice.pick;
-                let label = option.label.clone();
-                let edge = if best { p.text } else { p.line };
-                Key::new(("option", (id as u64) << 3 | i as u64), p.line)
-                    .named(format!("{}. {}", option.label, option.why), &p)
-                    .flex()
-                    .flex_1()
-                    .min_w(px(150.))
-                    .flex_col()
-                    .p(px(11.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(edge)
-                    .bg(p.ground)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(p.select))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(option.label.clone()),
-                    )
-                    .child(div().text_color(p.muted).child(option.why.clone()))
-                    .when(best, |d| {
-                        d.child(div().mt(px(6.)).text_size(px(12.)).child("Recommended"))
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.reply(id, label.clone(), window, cx)
-                    }))
-            });
+        if let Some((answer, _)) = self.unsent.get(&id) {
+            return box_
+                .child(div().text_color(p.muted).child(choice.text.clone()))
+                .child(div().child(format!("Sending your answer: {answer}")));
+        }
+        let options = choice.options.iter().enumerate().map(|(i, option)| {
+            let best = i == choice.pick;
+            let label = option.label.clone();
+            let edge = if best { p.text } else { p.line };
+            Key::new(("option", (id as u64) << 3 | i as u64), p.line)
+                .named(format!("{}. {}", option.label, option.why), &p)
+                .flex()
+                .flex_1()
+                .min_w(px(150.))
+                .flex_col()
+                .p(px(11.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(edge)
+                .bg(p.ground)
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.select))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(option.label.clone()),
+                )
+                .child(div().text_color(p.muted).child(option.why.clone()))
+                .when(best, |d| {
+                    d.child(div().mt(px(6.)).text_size(px(12.)).child("Recommended"))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.reply_soon(id, label.clone(), window, cx)
+                }))
+        });
         box_.child(
             div()
                 .flex()

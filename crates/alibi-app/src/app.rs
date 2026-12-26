@@ -202,6 +202,8 @@ pub struct Alibi {
     pub page_scroll: UniformListScrollHandle,
     /// The button that answers what an agent asks.
     pub to_answer: FocusHandle,
+    /// Answers that go in a moment, so there is time to change them, and since when.
+    pub unsent: HashMap<Id, (String, Millis)>,
     /// Said about lines of a change, by task, until the work goes back.
     pub remarks: HashMap<Id, Vec<Remark>>,
     pub remarking: Option<Writing>,
@@ -375,6 +377,7 @@ impl Alibi {
             line: None,
             page_scroll: UniformListScrollHandle::new(),
             to_answer: cx.focus_handle(),
+            unsent: HashMap::new(),
             remarks: words.remarks.iter().cloned().collect(),
             words,
             remarking: None,
@@ -629,6 +632,9 @@ impl Alibi {
         if self.view != View::Review {
             return;
         }
+        if self.task.is_some_and(|id| self.is_answering(id)) {
+            return cx.notify();
+        }
         let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)) else {
             return;
         };
@@ -648,6 +654,15 @@ impl Alibi {
             .into_iter()
             .for_each(|id| self.did(Undo::Accepted(id)));
         self.accept(cx);
+    }
+
+    /// Whether an answer about this work is on its way, and says so.
+    pub fn is_answering(&mut self, task: Id) -> bool {
+        let is = self.unsent.contains_key(&task);
+        if is {
+            self.problem = Some("Your answer to it goes first. It is on its way.".into());
+        }
+        is
     }
 
     /// Why somebody might regret accepting this.

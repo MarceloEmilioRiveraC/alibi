@@ -631,6 +631,7 @@ impl Alibi {
                         )
                         .when(rest > 0, |d| {
                             let text = match busy {
+                                _ if !words.is_empty() => format!("{rest} without that word"),
                                 n if n == rest => format!("{rest} more, all working"),
                                 0 => format!("{rest} more, quiet"),
                                 n => format!("{rest} more, {n} working"),
