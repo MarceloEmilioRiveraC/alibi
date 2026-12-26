@@ -1,0 +1,207 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+extern crate gpui_kit as gpui;
+
+mod agents;
+mod app;
+mod assets;
+mod chrome;
+mod crew;
+mod how;
+mod live;
+mod motion;
+mod overlay;
+mod player;
+mod proof;
+mod report;
+mod review;
+mod settings;
+mod sidebar;
+mod strip;
+mod terminal;
+mod theme;
+mod timeline;
+mod trail;
+mod ui;
+mod work;
+
+use gpui_kit::*;
+
+/// Options for the demo and for taking pictures of a given screen.
+#[derive(Clone)]
+pub struct Options {
+    pub demo: usize,
+    pub theme: String,
+    pub view: app::View,
+    pub task: usize,
+    /// Which session's work to open, counting from 1.
+    pub work: usize,
+    pub claim: usize,
+    pub size: (f32, f32),
+    pub settings: settings::Settings,
+    pub data: std::path::PathBuf,
+    /// Start a session in this folder at once.
+    pub open: Option<std::path::PathBuf>,
+    pub prompt: Option<String>,
+    pub model: Option<String>,
+    pub sheet: String,
+    /// Open outside the screen without taking the keyboard, for pictures and tests.
+    pub away: bool,
+    /// Extra arguments for Claude Code, after `--`.
+    pub extra: Vec<String>,
+}
+
+/// `%LOCALAPPDATA%\Alibi`, never inside a project.
+fn data_folder() -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, Into::into);
+    std::path::Path::new(&base).join("Alibi")
+}
+
+fn options() -> Options {
+    let mut o = Options {
+        demo: 0,
+        theme: String::new(),
+        view: app::View::Work,
+        task: 0,
+        work: 0,
+        claim: 0,
+        size: (1320., 840.),
+        settings: settings::Settings::default(),
+        data: data_folder(),
+        open: None,
+        prompt: None,
+        model: None,
+        sheet: String::new(),
+        away: false,
+        extra: Vec::new(),
+    };
+    let mut colours = String::new();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(at) = args.iter().position(|a| a == "--") {
+        o.extra = args.split_off(at).split_off(1);
+    }
+    for pair in args.chunks(2) {
+        let [name, value] = pair else { continue };
+        let number = value.parse().unwrap_or(0);
+        match name.as_str() {
+            "--demo" => o.demo = number,
+            "--theme" => o.theme = value.clone(),
+            "--colours" => colours = value.clone(),
+            "--task" => o.task = number,
+            "--claim" => o.claim = number,
+            "--width" => o.size.0 = number as f32,
+            "--height" => o.size.1 = number as f32,
+            "--data" => o.data = std::path::Path::new(value).components().collect(),
+            "--open" => o.open = Some(std::path::Path::new(value).components().collect()),
+            "--prompt" => o.prompt = Some(value.clone()),
+            "--model" => o.model = Some(value.clone()),
+            "--away" => o.away = number > 0,
+            "--work" => o.work = number,
+            "--sheet" => o.sheet = value.clone(),
+            "--view" => o.view = app::View::named(value),
+            _ => {}
+        }
+    }
+    if o.demo == 0 {
+        o.settings = settings::Settings::load(&o.data);
+    }
+    if !colours.is_empty() {
+        o.settings.colours = colours;
+    }
+    if o.theme.is_empty() {
+        o.theme = o.settings.theme.clone();
+    }
+    o
+}
+
+/// Two Alibis on one history would not see each other's changes, so the second one shows the
+/// first instead. The lock goes away with the process, however it ends.
+fn only_one(data: &std::path::Path) -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(data);
+    let Ok(file) = std::fs::File::create(data.join("alibi.lock")) else {
+        return None;
+    };
+    if matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+        show_the_other();
+        std::process::exit(0);
+    }
+    Some(file)
+}
+
+fn show_the_other() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+    // SAFETY: plain calls on a window that may be gone, which they report and we ignore.
+    unsafe {
+        if let Ok(window) = FindWindowW(None, windows::core::w!("Alibi")) {
+            if IsIconic(window).as_bool() {
+                let _ = ShowWindow(window, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(window);
+        }
+    }
+}
+
+/// Opens the window beside the screen, for pictures: a place outside every screen cannot be
+/// asked for when it is created.
+fn put_away(window: Option<windows::Win32::Foundation::HWND>, size: (f32, f32), scale: f32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+    };
+    let Some(handle) = window else {
+        return;
+    };
+    let (width, height) = ((size.0 * scale) as i32, (size.1 * scale) as i32);
+    let quietly = SWP_NOACTIVATE | SWP_NOZORDER;
+    // SAFETY: plain calls on the window that is being opened.
+    unsafe {
+        let _ = SetWindowPos(handle, None, -9000, 0, width, height, quietly);
+        let _ = ShowWindow(handle, SW_SHOWNOACTIVATE);
+    }
+}
+
+fn main() {
+    let options = options();
+    let _lock = (options.demo == 0).then(|| only_one(&options.data));
+    gpui_kit::application()
+        .with_assets(assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            theme::apply(&options.theme, &options.settings.colours, cx);
+            motion::allow(options.settings.motion, cx);
+            app::bind_keys(cx);
+            let bounds = Bounds::centered(None, size(px(options.size.0), px(options.size.1)), cx);
+            let window = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                focus: !options.away,
+                show: !options.away,
+                window_min_size: Some(size(px(860.), px(560.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Alibi".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                ..WindowOptions::default()
+            };
+            let away = options.away.then_some(options.size);
+            let opened = gpui_kit::open_window(window, cx, move |window, cx| {
+                cx.new(|cx| app::Alibi::new(options, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                let Ok((window, _)) = opened.await else {
+                    return;
+                };
+                let Some(size) = away else { return };
+                // Moving it calls back into the window, so not while it is borrowed.
+                let found = window.update(cx, |_, window, _| {
+                    (live::window_handle(window), window.scale_factor())
+                });
+                if let Ok((handle, scale)) = found {
+                    put_away(handle, size, scale);
+                }
+            })
+            .detach();
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+        });
+}

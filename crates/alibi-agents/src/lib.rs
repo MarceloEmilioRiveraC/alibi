@@ -1,0 +1,18 @@
+//! Runs coding agents and listens to what they do. Windows only, no window code.
+
+pub mod keys;
+pub mod launch;
+mod mcp;
+mod process;
+mod receiver;
+pub mod servers;
+mod session;
+mod translate;
+mod worker;
+
+pub use alacritty_terminal;
+pub use mcp::{Ask, Asked, Declared, McpServer, Role};
+pub use receiver::{Gate, Receiver};
+pub use session::{Session, Size, find};
+pub use translate::{Edited, Observed, SAME_WORK, Translation, Translator, waits_for_subagents};
+pub use worker::{Place, Provider, Turn, Worker, local_model, place};

@@ -1,331 +1,166 @@
 <div align="center">
 
-<img src="docs/media/banner.svg" alt="pitwall, a portable control room for coding agents" width="900">
+<img src="crates/alibi-app/assets/alibi.png" alt="" width="96">
 
-<p>
-<img alt="Platform" src="https://img.shields.io/badge/Windows%2010%202004%2B-supported-2ea44f">
-<img alt="Admin" src="https://img.shields.io/badge/admin%20rights-not%20needed-2ea44f">
-<img alt="Install" src="https://img.shields.io/badge/install-portable%2C%20one%20folder-c4a7e7">
-<img alt="License" src="https://img.shields.io/badge/license-MIT-blue">
-<img alt="Status" src="https://img.shields.io/badge/status-personal%20project-f6c177">
-</p>
+# Alibi
+
+**Your agents say it works. See the proof.**
+
+A native Windows app that sits next to your coding agents, records what they really did, and
+shows you which of their claims have evidence behind them.
+
+<img src="docs/media/review.png" alt="Alibi's Review tab: finished work on the left, what the agent claims in the middle with a verdict for each claim, and the output that proves it on the right" width="960">
 
 </div>
 
-# 🏎️ pitwall
+## What it does
 
-A portable, self-contained terminal control room for coding agents on Windows.
+An agent that finishes says "done, all tests pass". Alibi answers one question about that
+sentence: **who saw it?**
 
-One folder. You run one script and get a terminal with an agent sidebar on the
-left, your agent in the middle, and a git-aware file viewer on the right that
-shows the diff of whatever the agent just touched, and opens an editor on it
-when you want to fix something yourself.
-
-It installs nothing into your system terminal and nothing into your normal
-Claude Code setup. Delete the folder and it is gone.
-
-<div align="center">
-<img src="docs/media/console.png" alt="The three panes: herdr sidebar on the left tracking the agent, Claude Code in the middle, and the file viewer on the right showing a live diff" width="960">
-</div>
-
-Left, the herdr sidebar: your workspaces with their branch, and every agent with
-its state. Middle, whatever agent you started. Right, the file viewer, one
-keypress away, showing the diff of the file the agent just changed. That diff is
-this README, edited moments before the screenshot was taken.
-
-## 🏁 Why "pitwall"
-
-In Formula 1 the pit wall is the row of screens where the team watches every
-car's telemetry and makes the calls, while the drivers drive.
-
-That is the whole idea here. The agents drive. You sit at the wall, watch what
-they are doing, read the diffs as they land, and decide. The name is the job
-description.
-
-## Why this exists
-
-Three reasons, and the second is the one that shaped the design.
-
-1. **Seeing the work.** An agent writing code is only useful if reviewing it is
-   fast. A permanent right-hand panel that jumps between changed files turns
-   review from a context switch into a glance.
-
-2. **Keeping it separate.** Not every project is one where you want a
-   customised terminal on screen. This bundle never becomes your default
-   terminal, never registers a context menu entry, and never edits the
-   Windows Terminal you already have. You keep the stock terminal for shared
-   screens and client work, and launch this one when you want it.
-
-3. **Knowing when to look.** An agent that is blocked waiting for you looks
-   exactly like an agent that is still working, and both look like nothing at
-   all when you are reading another window. pitwall raises a Windows
-   notification when the agent needs a decision or has finished, so you can go
-   and do something else and be called back.
-
-## What you need
-
-| Requirement | Notes |
+| Verdict | What it means |
 |---|---|
-| Windows 10 2004 or newer | Portable mode needs it. Windows 11 is fine |
-| x64 | The manifest pins x64 builds. Edit `bootstrap.ps1` for arm64 |
-| PowerShell 7 | Optional but recommended. `winget install Microsoft.PowerShell` |
-| Visual C++ 2015+ runtime | Usually already present. `winget install Microsoft.VCRedist.2015+.x64` |
-| An agent CLI | Claude Code, Codex, opencode, whatever you already use |
-| No admin rights | Nothing here needs elevation |
+| **Proven** | Alibi saw the command run, or ran it again itself, and it passed |
+| **Check failed** | It was checked, and it failed |
+| **Out of date** | It passed, and then the code it covered changed |
+| **No evidence** | Only the agent says so |
 
-About 195 MB of downloads, roughly 115 MB on disk once built.
+You accept the work, run its checks again, or send it back with the reasons already written.
 
-## Install
+<img src="docs/media/work.png" alt="Alibi's Work tab: three pieces of work with the step each one is on, and how many agents are working, finished or waiting" width="960">
 
-```powershell
-git clone <this-repo> pitwall
-cd pitwall
-powershell -ExecutionPolicy Bypass -File .\bootstrap.ps1
-```
+- **Where everything is.** Each piece of work shows its plan, the step it is on and which agents
+  are busy with that step. What waits for you comes first.
+- **The result, not the process.** Work ends with a few points: what works now, what is left for
+  you, what was not checked. If a page changed, Alibi opens it in a hidden browser, uses it as the
+  agent asked and films it. If there is a decision to make, you get the options with the one the
+  agent recommends, and answer with a click.
+- **Any of them can lead.** Claude Code in its own terminal, Codex, or a model on your computer.
+  The one that leads makes the plan and hands out work to the others.
+- **Every agent at once.** Each session, its subagents and its workers in one list, with what each
+  one is doing now, and a line to write to each worker directly. You do not have to ask the
+  agent in charge. It is built for 30 agents and measured with 100.
+- **Local models as workers.** An agent can hand a task to a model in Ollama or LM Studio, or to
+  Codex. Each worker gets its own git branch and folder, waits its turn, and its work is checked
+  like anyone else's.
+- **Your services.** Which of the project's servers are up, on which port, and how fast they answer.
+- **A timeline** you can play back, to see who did what and when.
+- **Yours to arrange.** Four themes, four sets of colours, motion on or off.
 
-Then install the file viewer once, and verify:
+Evidence shows that something happened. It does not show that a test is a good one: an agent can
+write a test that proves nothing. When an agent also rewrote a test, Alibi says so and tells you to
+read that change first.
 
-```powershell
-.\bin\herdr.exe plugin install smarzban/herdr-file-viewer --yes
-powershell -ExecutionPolicy Bypass -File .\Test-Bundle.ps1
-```
+## Get it
 
-`Test-Bundle.ps1` runs its full suite across three passes: files and
-configuration, a live herdr session it starts and tears down, and a confirmation
-that nothing outside this folder was touched. It prints its own totals. Every
-failure prints what was expected, what was found, and how to fix it. If you need
-to ask someone for help, paste its whole output.
+1. You need Windows 10 or 11 (made and tested on 11), and [Claude Code](https://claude.com/claude-code) installed
+   and signed in.
+2. Download `Alibi-<version>-windows-x64.zip` from
+   [Releases](https://github.com/MarceloEmilioRiveraC/alibi/releases), unzip it anywhere and open `alibi.exe`. Nothing is installed.
+3. Press `Ctrl N` and choose a project.
 
-## Use
+The program is not signed, so Windows shows a warning the first time. Every zip comes with its
+SHA-256 so you can check it, and you can also build it yourself (below).
 
-```powershell
-.\Start-Pitwall.ps1
-```
+To look around first, `alibi.exe --demo 30` opens a made-up project with 30 agents at work.
 
-Two modes:
+If you want Codex or a local model to lead, Claude Code is not needed. See *Workers* below.
 
-| Command | Claude Code reads | herdr session | Use it for |
+### Workers
+
+Workers run through [Codex CLI](https://github.com/openai/codex), local models included, so it has
+to be installed with its Windows sandbox set up. Without the sandbox, Codex refuses to run
+commands. For a local model, start Ollama or LM Studio with a model loaded.
+
+A worker starts from your **last commit**. It does not see changes you have not committed, or files
+that git ignores. Its work stays in its own branch, uncommitted, until you do something with it.
+
+## How it works
+
+Alibi runs the `claude` program you already have, in a real terminal, with your account and
+settings. It adds two things to the sessions it opens: hooks that report each step, and a small
+local server where the agent can declare what it claims. It does not touch your Claude Code
+settings, and it never sees your credentials.
+
+Codex and local models run through `codex exec`, without a terminal. You write to them from their
+page. They get the same tools from Alibi, plus one to write down their plan.
+
+- Declaring a claim, attaching evidence and reading a worker's result happen without asking you:
+  they change nothing in your project.
+- Starting a worker or writing to one goes through Claude Code's own permissions. If your session
+  is in auto mode, Claude Code decides by itself.
+- **Ask for proof before finishing** (Settings, off by default) sends back an agent that changed
+  files without checking them, twice at most.
+- **Show me the result** (Settings, on by default) asks an agent that changed files for a short
+  report, once, and for a recording if the project shows a page.
+- **Recordings** need Microsoft Edge or Chrome. Alibi opens only pages of this computer, with an
+  empty profile that it deletes afterwards. The page itself can still load its fonts or scripts
+  from the internet. If the agent showed nothing, Alibi opens the page by itself: that is there to
+  look at, and does not count as proof. What the page shows is in the film, so do not point it
+  at real customer data. A film is deleted when you accept the work, or after 7 days.
+
+Everything stays in `%LOCALAPPDATA%\Alibi`. There is no account, no cloud and no telemetry. Values
+that look like secrets are removed before anything is written. Finished work is forgotten after 30
+days, or whenever you choose.
+
+## Keys
+
+| | | | |
 |---|---|---|---|
-| `.\Start-Pitwall.ps1` | your normal `~/.claude`: your plugins, your CLAUDE.md, your login | `default` | your own projects |
-| `.\Start-Pitwall.ps1 -Clean` | `.\config\claude`: no personal plugins, no personal CLAUDE.md, its own login | `clean` | client work, shared screens |
+| `A` | Accept | `Ctrl 1` `2` `3` `4` | Work, Review, Agents, Timeline |
+| `R` | Run the checks again | `Ctrl K` | Find or run anything |
+| `S` | Send back | `Ctrl N` | New session |
+| `J` `K` | Next and previous work | `Ctrl ,` | Settings |
+| `↑` `↓` | Next and previous claim | `Ctrl Shift T` | Next theme |
 
-`-WorkDir <path>` opens somewhere other than the parent folder.
+Inside a terminal the keys belong to the agent, so find and new session are `Ctrl Shift K` and
+`Ctrl Shift N` there.
 
-The two modes get **separate herdr sessions on purpose**. herdr's server is
-persistent and the panes it spawns inherit the environment the server started
-with, so a clean client attaching to a personal server would have produced panes
-with no isolation at all while still reporting "clean". Separate sessions make
-that impossible.
+## Size and speed
 
-Each mode is also a Windows Terminal profile, so `ctrl+shift+t` inside a running
-window lets you open the other one in a new tab.
+Measured on 2026-12-25 on one Windows 11 computer, with the release build:
 
-Full manual, including every setting you can change and how:
-**[docs/USAGE.md](docs/USAGE.md)**.
-
-### Keys
-
-The prefix is `ctrl+b`. Press `ctrl+b ?` for the full list.
-
-| Key | Action |
+| | |
 |---|---|
-| `ctrl+b f` | File viewer in a split. This is the right-hand panel |
-| `ctrl+b shift+f` | File viewer in its own tab |
-| `ctrl+b alt+g` | lazygit in a popup |
-| `ctrl+b c` | New tab |
-| `ctrl+b v` / `ctrl+b -` | Split right / split down |
-| `ctrl+b h j k l` | Move between panes |
-| `ctrl+b z` | Zoom the focused pane |
-| `ctrl+b w` | Workspace switcher |
-| `ctrl+b b` | Toggle the sidebar |
+| Opens in | 0.24 to 0.56 s (1.5 s the very first time) |
+| Memory | 75 MB with 30 agents, 82 MB with 100, 213 MB with a history of 516,000 steps |
+| Processor, with 30 agents at work | 2.5 % of one core in Review |
+| Processor, watching 100 agents at work | 9.2 % of one core |
+| Zip | 14 MB |
 
-Inside the file viewer:
+## What it does not do
 
-| Key | Action |
-|---|---|
-| `]` / `[` | Next / previous changed file |
-| `v` | Cycle diff, rendered markdown, syntax highlighted |
-| `b` | Toggle diff baseline between merge-base and HEAD |
-| `f` | Fuzzy find |
-| `p` | Pin a file and keep browsing |
-| `a` / `A` | Annotate a range to hand to the agent |
-| `L` | Copy a `path:line` reference |
-| `e` | Edit it. micro opens in the same pane; the viewer returns when you quit |
-| `?` | Help |
+- Windows only.
+- Only Claude Code has a terminal here. Codex and local models lead and work without one.
+- A small local model can lead, but it plans worse than it works. Give it short tasks.
+- Recordings show web pages. A program with its own window is not filmed.
+- It recognises the usual test, build, lint and type commands. A check it does not know counts as a
+  command that ran, not as proof.
+- It does not commit, push or merge for you.
 
-The viewer itself never writes a file. `e` steps it aside, runs the editor in
-the same pane, and brings it back when you quit, already showing your change as
-a diff:
+## Build it
 
-<div align="center">
-<img src="docs/media/editor.png" alt="micro editing a PowerShell file in the right-hand pane, with syntax highlighting in the same Rose Pine Moon palette" width="960">
-</div>
-
-No modes to learn: `ctrl+s` saves, `ctrl+q` quits, `ctrl+f` finds, and the mouse
-works.
-
-## What it touches outside its own folder
-
-Two things. Both are per user, neither needs admin, and `Uninstall.ps1` reverses
-both.
-
-| What | Where | Why it cannot live in the folder |
-|---|---|---|
-| JetBrainsMono Nerd Font | `%LOCALAPPDATA%\Microsoft\Windows\Fonts` and `HKCU\...\Fonts` | Windows Terminal loads fonts by name from the font registry, not from a path |
-| herdr state | `%APPDATA%\herdr` (plugins, logs, socket, session) | herdr offers no environment variable to relocate it. `HERDR_CONFIG_PATH` moves `config.toml` and nothing else |
-
-Explicitly **not** touched:
-
-- Your installed Windows Terminal, stable or preview. This bundle ships its own
-  copy in portable mode, which Microsoft documents as not interfering with other
-  installed distributions.
-- Your `~/.claude`, unless you asked for `-Clean`, in which case it is not read
-  at all.
-- Your `PATH`, your registry beyond the font, and your default terminal setting.
+With [Rust](https://rustup.rs) and the Visual Studio C++ build tools:
 
 ```powershell
-.\Uninstall.ps1                                     # font only
-.\Uninstall.ps1 -RemoveHerdrData -RemoveBinaries    # everything
+cargo run --release -p alibi-app
 ```
 
-## What is inside
+`python tools/package.py` makes the zip. It expects `conpty.dll` and `OpenConsole.exe` from
+[Windows Terminal](https://github.com/microsoft/terminal) in `tools/conpty`. Run with `cargo`,
+Alibi uses the console that comes with Windows.
 
-| Component | Version | Role |
-|---|---|---|
-| [herdr](https://herdr.dev) | 0.8.2 | Agent-aware multiplexer. The sidebar, panes and agent state |
-| [Windows Terminal](https://github.com/microsoft/terminal) | 1.25.1912.0 Preview | The window. Preview because the Kitty keyboard protocol landed in 1.25 and Shift+Enter depends on it |
-| [herdr-file-viewer](https://github.com/smarzban/herdr-file-viewer) | 1.16.0 | The right-hand panel |
-| [lazygit](https://github.com/jesseduffield/lazygit) | 0.64.1 | Fallback git panel |
-| [delta](https://github.com/dandavison/delta) | 0.19.2 | Diff rendering |
-| [bat](https://github.com/sharkdp/bat) | 0.26.1 | Syntax highlighting |
-| [glow](https://github.com/charmbracelet/glow) | 3.0.0 | Markdown rendering |
-| [micro](https://github.com/zyedidia/micro) | 2.0.15 | The editor `e` hands off to. 4 MB, no modes, mouse works |
-| [JetBrainsMono Nerd Font](https://github.com/ryanoasis/nerd-fonts) | 3.5.1 | Icons in the sidebar |
-
-The content pane's colours are not the stock ones. Against this bundle's
-background, the comment colour of bat's default theme scores 3.19 for contrast
-where 4.5 is the readable minimum, so both renderers are pinned to Catppuccin
-Macchiato (5.62) through wrappers in `platform/windows/`. The reasoning, the
-measurements and how to change it are in
-[docs/USAGE.md](docs/USAGE.md#colours-and-theme).
-
-## Layout
-
-```
-pitwall/
-  bootstrap.ps1              build bin\ from the manifest
-  Start-Pitwall.ps1     the launcher, personal and -Clean modes
-  Test-Bundle.ps1            static, live, and global footprint checks
-  Uninstall.ps1              reverse the two global side effects
-  config/                    cross platform: works as-is on macOS and Linux
-    herdr/config.toml        theme, sidebar, keybindings, worktrees
-    file-viewer/config.toml  which renderers and editor the viewer uses
-    micro/                   editor settings and colourscheme
-    claude/                  the -Clean profile lands here, gitignored
-  platform/windows/
-    wt-settings.json         Windows Terminal profiles, __BUNDLE__ token
-    pane-init.ps1            what each pane runs, and where -Clean is applied
-    agent-shell.cmd          pane shell that re-adds bin\ to PATH
-    render-syntax.cmd        bat, themed for contrast
-    render-diff.cmd          delta, themed for contrast
-    edit.cmd                 micro, with its config kept inside the bundle
-    Build-HerdrConfig.ps1    renders the __BUNDLE__ token at launch
-  docs/USAGE.md              the user manual: every key, every setting
-  docs/PLAN.md               the research behind every choice
-  bin/                       gitignored, rebuilt by bootstrap.ps1
-```
-
-`config/` is deliberately separate from `platform/`. A macOS port replaces
-`platform/windows/` and reuses `config/` unchanged, apart from two action ids
-noted below.
-
-## Does this work on macOS?
-
-Partly, and the split is clean.
-
-| Layer | macOS | Notes |
-|---|---|---|
-| herdr | Yes, better than on Windows | `brew install herdr`. macOS is its primary platform |
-| herdr-file-viewer | Yes | The non-suffixed actions are the macOS ones |
-| lazygit, delta, bat, glow | Yes | All in Homebrew |
-| `config/herdr/config.toml` | Almost | Drop the `-windows` suffix from the two file viewer action ids, and change the `worktrees` path |
-| Nerd Font | Yes | `brew install --cask font-jetbrains-mono-nerd-font` |
-| Windows Terminal portable | **No** | Windows only. Use WezTerm, Ghostty, iTerm2 or Alacritty |
-| The three `.ps1` scripts | **No** | They need shell equivalents |
-
-So the agent layer and the review layer port cleanly. The window and the
-scripts do not. A macOS port is a new `platform/macos/` folder with a shell
-launcher and a Brewfile, not a rewrite.
-
-## Known issues
-
-Open upstream, current as of 2026-08-23:
-
-| Issue | Effect here |
+| Crate | What it holds |
 |---|---|
-| [herdr#2692](https://github.com/herdrdev/herdr/issues/2692) | Sidebar labels can be near-invisible on dark themes. Worked around in `config.toml` under `[theme.custom]` |
-| [herdr#3129](https://github.com/herdrdev/herdr/issues/3129) | The 0.8.2 archive needs `VCRUNTIME140.dll`. `bootstrap.ps1` checks for it and tells you how to install it |
-| [herdr#1054](https://github.com/herdrdev/herdr/issues/1054) | Shell config can be ignored, opening PowerShell 5.1 in panes |
-| [herdr#3024](https://github.com/herdrdev/herdr/issues/3024) | Plugin pane paths on Windows. Not observed here, but `ctrl+b alt+g` is the fallback if the viewer ever fails to open |
+| `alibi-core` | Agents, tasks, claims, evidence and how a verdict is reached |
+| `alibi-evidence` | Reading commands and their output, watching files, running checks again, filming pages |
+| `alibi-agents` | Sessions, hooks, the local server, and workers |
+| `alibi-recorder` | Writing it all down without slowing the window |
+| `alibi-store` | The history, in SQLite |
+| `alibi-app` | The window, with [GPUI](https://gpui.rs) |
 
-Windows support in herdr became generally available in 0.8.2 on 2026-08-19.
-It is young. Expect rougher edges than on macOS.
+## Where it comes from
 
-## Troubleshooting
-
-Run `.\Test-Bundle.ps1` first. It names the problem and the fix for most of them.
-[docs/USAGE.md](docs/USAGE.md#when-something-breaks) has the full table.
-
-A pane opens at a bare prompt instead of the console: read `bin\pane-init.log`.
-It records the bundle root, whether `herdr.exe`, `conpty\conpty.dll` and the
-config were found, and which mode and herdr session the pane resolved to.
-
-The file viewer says a renderer is missing: `bin\` is not on the pane's PATH.
-herdr rebuilds PATH for the panes it spawns, which is why the pane shell is
-`platform\windowsgent-shell.cmd` rather than `pwsh` directly. Check that
-`default_shell` in `bin\herdr-config.toml` points at that wrapper, and re-run
-`bootstrap.ps1 -Force` if the rendered config looks stale.
-
-Icons render as empty boxes: the font did not install. Re-run
-`bootstrap.ps1 -Force` and check the count it reports.
-
-herdr starts and exits instantly: `conpty\` is missing next to `herdr.exe`.
-herdr ships its own ConPTY runtime and will not run without it. Run
-`bootstrap.ps1 -Force`.
-
-## Project status
-
-**This is a personal project, published because it may as well be useful to
-someone.** It is not a product, there is no company behind it, and I make no
-money from it. It is open because there is no reason for it not to be.
-
-A few honest notes, so we start on the same page:
-
-- **It is built for how I work.** Decisions get made on what I need, and the
-  code stays the shape I want it. Your setup is almost certainly different from
-  mine, and where my choices do not fit yours, forking is genuinely a good
-  answer. I would be glad to see it, not offended by it.
-- **No roadmap, no release cadence, no support promise.** I will not always
-  have time to look after this, and I would rather say that plainly now than
-  leave you guessing later.
-- **Issues are welcome, and I do read them.** If you hit a bug, or a Windows
-  quirk I have not run into, please open one. I will read it and I will try to
-  sort it out. The only thing I cannot promise is when.
-- **Help is welcome too.** If you have a fix or an idea that makes this better,
-  open a PR and I will give it a proper look. Some things will not fit where I
-  am taking the project, and if that happens I will just say so and explain the
-  reasoning. Nothing personal in either direction.
-
-Take it, fork it, strip it for parts. That is what it is here for.
-
-## Licence
-
-The scripts and configuration here are MIT. Every bundled tool keeps its own
-licence; herdr is Apache 2.0.
-
-## Credits
-
-The workflow this imitates is [Kun Chen's](https://github.com/kunchenguid/dotfiles)
-agentic engineering setup. His runs on macOS with WezTerm, Neovim and Neogit.
-This is the Windows reading of the same idea, with the editor swapped for a
-read-only file viewer.
+Alibi was called **pitwall**: a portable terminal set up for watching agents. That version is kept
+under the tag [`terminal-v1`](https://github.com/MarceloEmilioRiveraC/alibi/tree/terminal-v1). MIT licensed, see [LICENSE](LICENSE). A personal project by
+[Marcelo Rivera](https://github.com/MarceloEmilioRiveraC).

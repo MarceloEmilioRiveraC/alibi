@@ -1,0 +1,727 @@
+//! Every agent, whoever launched it, and what the picked one is doing right now.
+
+use std::ops::Range;
+
+use alibi_core::*;
+use gpui_kit::component::input::Textarea;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::Alibi;
+use crate::live::Start;
+use crate::motion::pulse;
+use crate::strip::*;
+use crate::theme::*;
+use crate::ui::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Filter {
+    All,
+    NeedsYou,
+    Working,
+    Local,
+    Earlier,
+}
+
+impl Filter {
+    const ALL: [Filter; 5] = [
+        Filter::All,
+        Filter::NeedsYou,
+        Filter::Working,
+        Filter::Local,
+        Filter::Earlier,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Filter::All => "All",
+            Filter::NeedsYou => "Needs you",
+            Filter::Working => "Working",
+            Filter::Local => "Local models",
+            Filter::Earlier => "Earlier",
+        }
+    }
+
+    fn keeps(self, a: &Agent) -> bool {
+        match self {
+            Filter::All | Filter::Earlier => true,
+            Filter::NeedsYou => a.state == AgentState::NeedsYou,
+            Filter::Working => matches!(a.state, AgentState::Working | AgentState::Starting),
+            Filter::Local => a.is_local,
+        }
+    }
+}
+
+/// Minutes shown in the small strip of each row.
+const RECENT: Millis = 12 * 60_000;
+
+impl Alibi {
+    /// Sessions followed by the agents they launched, at any depth.
+    pub fn family_order(&self, filter: Filter) -> Vec<(Id, usize)> {
+        fn visit(
+            world: &World,
+            open: &dyn Fn(Id) -> bool,
+            parent: Option<Id>,
+            depth: usize,
+            filter: Filter,
+            out: &mut Vec<(Id, usize)>,
+        ) {
+            for a in world.children(parent) {
+                let at = out.len();
+                if depth == 0 && !open(a.id) {
+                    continue;
+                }
+                out.push((a.id, depth));
+                visit(world, open, Some(a.id), depth + 1, filter, out);
+                if out.len() == at + 1 && !filter.keeps(a) {
+                    out.pop();
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let earlier = filter == Filter::Earlier;
+        visit(
+            &self.world,
+            &|id| self.is_open(id) != earlier,
+            None,
+            0,
+            filter,
+            &mut out,
+        );
+        out
+    }
+
+    pub fn agents_view(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        if let Some(id) = self.terminal.filter(|id| self.live.contains_key(id)) {
+            return self.session_view(id, window, cx).into_any_element();
+        }
+        if self.world.agents.is_empty() {
+            return self.welcome(cx).into_any_element();
+        }
+        self.rows = self.family_order(self.filter);
+        if self.rows.is_empty() && self.filter == Filter::All {
+            // Nothing is open, so the sessions of other days are what there is to see.
+            self.filter = Filter::Earlier;
+            self.rows = self.family_order(self.filter);
+        }
+        if self
+            .agent
+            .is_none_or(|id| !self.world.agents.contains_key(&id))
+        {
+            self.agent = self
+                .world
+                .needs_you()
+                .first()
+                .map(|a| a.id)
+                .or(self.rows.first().map(|r| r.0));
+        }
+        let wide = window.viewport_size().width > px(1080.);
+        div()
+            .flex()
+            .when(!wide, |d| d.flex_col())
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap(px(4.))
+                            .px(px(16.))
+                            .py(px(12.))
+                            .children(Filter::ALL.map(|f| {
+                                let on = self.filter == f;
+                                let total = self
+                                    .family_order(f)
+                                    .iter()
+                                    .filter(|(id, _)| f.keeps(&self.world.agents[id]))
+                                    .count();
+                                div()
+                                    .id(f.label())
+                                    .flex()
+                                    .gap(px(6.))
+                                    .px(px(11.))
+                                    .py(px(4.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .when(on, |d| d.bg(p.select))
+                                    .when(!on, |d| d.text_color(p.muted).hover(|s| s.bg(p.hover)))
+                                    .child(f.label())
+                                    .child(div().text_color(p.muted).child(total.to_string()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.filter = f;
+                                        cx.notify();
+                                    }))
+                            })),
+                    )
+                    .child(if self.rows.is_empty() {
+                        div()
+                            .px(px(28.))
+                            .py(px(20.))
+                            .text_color(p.muted)
+                            .child("No agent matches this filter.")
+                            .into_any_element()
+                    } else {
+                        uniform_list("agents", self.rows.len(), cx.processor(Self::agent_rows))
+                            .flex_1()
+                            .track_scroll(&self.agents_scroll)
+                            .into_any_element()
+                    }),
+            )
+            .children(self.agent.map(|id| self.agent_panel(id, wide, cx)))
+            .into_any_element()
+    }
+
+    /// The terminal of a session, with the agents it launched beside it.
+    fn session_view(
+        &mut self,
+        id: Id,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let terminal = self.live[&id].terminal.clone();
+        let agent = self.world.agents.get(&id);
+        let ended = self.session_of(id).is_none();
+        let workers = self.world.children(Some(id)).count();
+        let side = window.viewport_size().width > px(1080.);
+        let shown = self.agent.unwrap_or(id);
+        div()
+            .flex()
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(10.))
+                            .h(px(48.))
+                            .px(px(12.))
+                            .border_b_1()
+                            .border_color(p.line)
+                            .children(agent.map(|a| state_mark(a.state, &p)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(agent.map(|a| a.name.clone()).unwrap_or_default()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(p.muted)
+                                    .child(agent.map(|a| a.cwd.clone()).unwrap_or_default()),
+                            )
+                            .when(workers > 0, |d| {
+                                d.child(
+                                    div()
+                                        .text_color(p.muted)
+                                        .child(count(workers, "worker", "workers")),
+                                )
+                            })
+                            .when(ended, |d| {
+                                d.child(
+                                    button("resume", "again", "Continue", "", true, &p)
+                                        .h(px(30.))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.resume(id, None, window, cx)
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(div().flex_1().min_h_0().child(terminal)),
+            )
+            .when(side, |d| d.child(self.agent_panel(shown, true, cx)))
+    }
+
+    /// Opens a closed session again, with everything it remembers.
+    /// Opens a closed session where it ended, with something to tell it or not.
+    pub fn resume(
+        &mut self,
+        id: Id,
+        prompt: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(a) = self.world.agents.get(&id).cloned() else {
+            return;
+        };
+        let start = Start {
+            folder: a.cwd.into(),
+            name: a.name,
+            // The same one it had, not whatever is the default today.
+            model: Some(a.model).filter(|m| !m.is_empty()),
+            prompt,
+            again: Some(id),
+        };
+        self.start_session(start, window, cx);
+    }
+
+    /// Talking to a worker directly. Whoever started it hears about it when it asks.
+    fn worker_controls(&self, id: Id, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let live = self
+            .world
+            .agents
+            .get(&id)
+            .is_some_and(|a| a.state.is_live());
+        let busy = self.crew.is_busy(id) || (self.is_demo() && live);
+        let can_stop = self.crew.can_stop(id) || (self.is_demo() && live);
+        if let Some((_, letter)) = self.letter.as_ref().filter(|(to, _)| *to == id) {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .mt(px(16.))
+                .child(Textarea::new(letter))
+                .when(busy, |d| {
+                    d.child(
+                        div()
+                            .text_color(p.muted)
+                            .child("It reads this when its current turn ends."),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            button("letter", "back", "Send", "Ctrl Enter", true, &p).on_click(
+                                cx.listener(|this, _, window, cx| this.send_letter(window, cx)),
+                            ),
+                        )
+                        .child(
+                            button("no-letter", "close", "Cancel", "Esc", false, &p).on_click(
+                                cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                            ),
+                        ),
+                );
+        }
+        div()
+            .flex()
+            .gap(px(8.))
+            .mt(px(16.))
+            .child(
+                button("write", "back", "Write to it", "", false, &p).on_click(
+                    cx.listener(move |this, _, window, cx| this.write_to(id, window, cx)),
+                ),
+            )
+            .when(can_stop, |d| {
+                d.child(
+                    button("stop", "close", "Stop it", "", false, &p)
+                        .on_click(cx.listener(move |this, _, _, cx| this.stop_worker(id, cx))),
+                )
+            })
+    }
+
+    fn agent_rows(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let p = palette(cx);
+        let now = self.now;
+        let wide = window.viewport_size().width > px(980.);
+        range
+            .filter_map(|i| {
+                let (id, depth) = *self.rows.get(i)?;
+                let a = self.world.agents.get(&id)?;
+                let events = self.world.events(id);
+                let on = self.agent == Some(id);
+                let doing = self.doing_now(a);
+                let lead = depth == 0;
+                Some(
+                    div()
+                        .w_full()
+                        .px(px(8.))
+                        .child(
+                            div()
+                                .id(("agent", id as u64))
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .h(px(38.))
+                                .pl(px(10. + 18. * depth as f32))
+                                .pr(px(10.))
+                                .rounded(px(7.))
+                                .cursor_pointer()
+                                .when(on, |d| d.bg(p.select))
+                                .when(!on, |d| d.hover(|s| s.bg(p.hover)))
+                                .child(match a.state {
+                                    AgentState::Working => pulse(
+                                        ("step", events.last().map_or(id, |e| e.id) as u64).into(),
+                                        p.muted,
+                                        p.info,
+                                    )
+                                    .into_any_element(),
+                                    state => state_mark(state, &p),
+                                })
+                                .child(
+                                    div()
+                                        .w(px(208. - 18. * depth as f32))
+                                        .flex_none()
+                                        .truncate()
+                                        .font_weight(if lead {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .child(a.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(if a.state == AgentState::NeedsYou {
+                                            p.warn
+                                        } else {
+                                            p.muted
+                                        })
+                                        .child(doing),
+                                )
+                                .when(wide, |d| {
+                                    d.child(
+                                        strip(
+                                            bars(events, now - RECENT, now, now),
+                                            now - RECENT,
+                                            now,
+                                            p,
+                                        )
+                                        .w(px(120.))
+                                        .flex_none()
+                                        .h(px(16.)),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(px(6.))
+                                        .w(px(104.))
+                                        .flex_none()
+                                        .text_size(px(12.))
+                                        .text_color(p.muted)
+                                        .when(a.is_local, |d| d.child(icon("chip", 13., p.muted)))
+                                        .child(div().truncate().child(model_name(&a.model))),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.agent = Some(id);
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
+    /// One agent seen directly, without asking the one that launched it.
+    fn agent_panel(&self, id: Id, wide: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let Some(a) = self.world.agents.get(&id) else {
+            return div().into_any_element();
+        };
+        let events = self.world.events(id);
+        let resumable = !self.is_demo()
+            && a.parent_id.is_none()
+            && a.external_id.is_some()
+            && self.session_of(id).is_none()
+            && self.terminal.is_none();
+        let boss = a
+            .parent_id
+            .and_then(|b| self.world.agents.get(&b))
+            .map(|b| format!("Launched by {}", b.name));
+        let task = self
+            .world
+            .tasks
+            .values()
+            .rfind(|t| t.agent_id == id && t.finished_at.is_some())
+            .map(|t| t.id);
+        let mut files: Vec<(&str, usize)> = Vec::new();
+        for path in events
+            .iter()
+            .filter(|e| e.kind == EventKind::Edit)
+            .filter_map(|e| e.path.as_deref())
+        {
+            match files.iter_mut().find(|(f, _)| *f == path) {
+                Some((_, n)) => *n += 1,
+                None => files.push((path, 1)),
+            }
+        }
+        files.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let last = events.last().map(|e| e.id);
+        let head = |text: &str| {
+            div()
+                .mt(px(20.))
+                .mb(px(6.))
+                .text_size(px(12.))
+                .text_color(p.muted)
+                .child(text.to_string())
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .when(wide, |d| d.w(px(380.)).h_full().border_l_1())
+            .when(!wide, |d| d.w_full().h(relative(0.45)).border_t_1())
+            .bg(p.sheet)
+            .border_color(p.line)
+            .child(
+                div()
+                    .id("about")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .px(px(20.))
+                            .py(px(18.))
+                            .child(
+                                div()
+                                    .font_family(DISPLAY)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(20.))
+                                    .line_height(relative(1.25))
+                                    .child(a.name.clone()),
+                            )
+                            .child(div().mt(px(4.)).text_color(p.muted).child(who(a)))
+                            .children(boss.map(|b| div().text_color(p.muted).child(b)))
+                            .when_some(self.world.question(id), |d, q| {
+                                d.child(
+                                    div()
+                                        .mt(px(16.))
+                                        .p(px(14.))
+                                        .rounded(px(8.))
+                                        .bg(p.hover)
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(p.warn)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("Waiting for you"),
+                                        )
+                                        .child(
+                                            div()
+                                                .mt(px(4.))
+                                                .text_size(px(14.))
+                                                .child(q.to_string()),
+                                        )
+                                        .when(self.terminal.is_none(), |d| {
+                                            d.child(
+                                                div().flex().mt(px(12.)).child(
+                                                    button(
+                                                        "answer",
+                                                        "terminal",
+                                                        "Answer in the terminal",
+                                                        "",
+                                                        true,
+                                                        &p,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.open_session_of(id, window, cx)
+                                                        },
+                                                    )),
+                                                ),
+                                            )
+                                        }),
+                                )
+                            })
+                            .when_some(
+                                task.filter(|t| {
+                                    self.world.review_queue().iter().any(|(q, _)| q.id == *t)
+                                }),
+                                |d, t| {
+                                    d.child(
+                                        div().flex().mt(px(16.)).child(
+                                            button("see", "seal", "Review its work", "", true, &p)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.open_task(t, cx)
+                                                })),
+                                        ),
+                                    )
+                                },
+                            )
+                            .when(resumable, |d| {
+                                d.child(
+                                    div().flex().mt(px(16.)).child(
+                                        button(
+                                            "continue",
+                                            "again",
+                                            "Continue this session",
+                                            "",
+                                            false,
+                                            &p,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.resume(id, None, window, cx)
+                                            }),
+                                        ),
+                                    ),
+                                )
+                            })
+                            .when(
+                                self.terminal.is_none()
+                                    && !self.is_worker(id)
+                                    && self.session_of(id).is_some()
+                                    && self.world.question(id).is_none(),
+                                |d| {
+                                    d.child(
+                                        div().flex().mt(px(16.)).child(
+                                            button(
+                                                "terminal-of",
+                                                "terminal",
+                                                "Open its terminal",
+                                                "",
+                                                false,
+                                                &p,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.open_session_of(id, window, cx)
+                                                }),
+                                            ),
+                                        ),
+                                    )
+                                },
+                            )
+                            .children(self.is_worker(id).then(|| self.worker_controls(id, cx)))
+                            .when_some(self.crew.branch(id), |d, branch| {
+                                d.child(head("Its own branch")).child(
+                                    div()
+                                        .truncate()
+                                        .font_family(MONO)
+                                        .text_size(px(12.5))
+                                        .child(branch.to_string()),
+                                )
+                            })
+                            .when_some(self.crew.said(id), |d, said| {
+                                d.child(head("What it says")).child(said.to_string())
+                            })
+                            .when(!events.is_empty(), |d| {
+                                d.child(head(&tally(events))).child(
+                                    strip(
+                                        bars(
+                                            events,
+                                            a.started_at,
+                                            a.ended_at.unwrap_or(self.now),
+                                            self.now,
+                                        ),
+                                        a.started_at,
+                                        a.ended_at.unwrap_or(self.now),
+                                        p,
+                                    )
+                                    .w_full()
+                                    .h(px(26.)),
+                                )
+                            })
+                            .when(!files.is_empty(), |d| {
+                                d.child(head("Files it changed")).children(
+                                    files.iter().take(6).map(|(f, n)| {
+                                        div()
+                                            .flex()
+                                            .justify_between()
+                                            .gap(px(10.))
+                                            .py(px(2.))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .font_family(MONO)
+                                                    .text_size(px(12.5))
+                                                    .child(self.short_path(f)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_color(p.muted)
+                                                    .child(count(*n, "edit", "edits")),
+                                            )
+                                    }),
+                                )
+                            })
+                            .when(!events.is_empty(), |d| d.child(head("Latest steps")))
+                            .children(events.iter().rev().take(40).map(|e| {
+                                let time = match e.duration_ms {
+                                    0 if Some(e.id) == last && a.state.is_live() => "now".into(),
+                                    0..1000 => String::new(),
+                                    ms => lasted(ms),
+                                };
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .py(px(3.))
+                                    .child(
+                                        div()
+                                            .size(px(7.))
+                                            .flex_none()
+                                            .rounded(px(2.))
+                                            .bg(p.event(e.kind)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(self.short_path(&e.summary)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(12.))
+                                            .text_color(p.muted)
+                                            .child(time),
+                                    )
+                            }))
+                            .overflow_y_scrollbar(),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+pub fn state_mark(s: AgentState, p: &Palette) -> AnyElement {
+    match s {
+        AgentState::NeedsYou => icon("question", 14., p.warn).into_any_element(),
+        AgentState::Failed => icon("failed", 14., p.bad).into_any_element(),
+        AgentState::Done => icon("seal", 14., p.muted).into_any_element(),
+        AgentState::Closed => icon("ring", 14., p.muted.opacity(0.5)).into_any_element(),
+        AgentState::Working | AgentState::Starting => div()
+            .size(px(14.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().size(px(7.)).rounded_full().bg(p.muted))
+            .into_any_element(),
+    }
+}
