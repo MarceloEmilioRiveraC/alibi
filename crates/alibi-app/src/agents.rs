@@ -430,7 +430,8 @@ impl Alibi {
                                     .text_color(standing_color(standing, &p))
                                     .child(doing),
                             )
-                            .when(wide, |d| {
+                            // Who asks something gets the room to say it.
+                            .when(wide && !standing.waits(), |d| {
                                 d.child(
                                     strip(
                                         bars(events, now - RECENT, now, now),
@@ -583,6 +584,7 @@ impl Alibi {
                                                         true,
                                                         &p,
                                                     )
+                                                    .track_focus(&self.to_answer)
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             if this.is_demo() {

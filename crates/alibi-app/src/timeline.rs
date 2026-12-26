@@ -13,7 +13,7 @@ use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 
-const NAMES: f32 = 232.;
+const NAMES: f32 = 262.;
 const ROW: f32 = 34.;
 
 pub struct Timeline {

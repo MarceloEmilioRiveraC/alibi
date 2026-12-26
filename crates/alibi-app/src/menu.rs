@@ -9,6 +9,7 @@ use crate::agents::Filter;
 use crate::app::{Alibi, View};
 use crate::keys::hint;
 use crate::overlay::Overlay;
+use crate::remarks::Remark;
 use crate::sidebar::project_badge;
 use crate::theme::px;
 use crate::theme::*;
@@ -30,7 +31,7 @@ pub struct Menu {
 }
 
 /// Something that can be taken back for a moment.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Undo {
     Archived(Id),
     Accepted(Id),
@@ -38,12 +39,49 @@ pub enum Undo {
     Sent(Id),
     /// The proof is in the clipboard, which is only worth saying.
     Copied,
+    /// A comment on a line that was taken away.
+    Unsaid(Id, Remark),
+    /// Accepting this needs a second word, for this reason.
+    Sure(Id, String),
 }
+
+impl Undo {
+    fn can(&self) -> bool {
+        matches!(
+            self,
+            Self::Archived(_) | Self::Accepted(_) | Self::Unsaid(..)
+        )
+    }
+}
+
+/// How many steps back there are.
+const STEPS: usize = 100;
 
 /// How long there is to change your mind.
 const REGRET: Millis = 8_000;
 
 impl Alibi {
+    /// Says what was just done, and remembers how to take it back.
+    pub fn did(&mut self, what: Undo) {
+        if what.can() {
+            if self.done.len() == STEPS {
+                self.done.remove(0);
+            }
+            self.done.push(what.clone());
+        }
+        self.undo = Some((what, now()));
+    }
+
+    /// Whether the user was already told why this should not be accepted without a thought. Two
+    /// presses in one breath are one.
+    pub fn is_sure(&self, task: Id) -> bool {
+        let said = self.undo.as_ref();
+        said.is_some_and(|(undo, at)| {
+            matches!(undo, Undo::Sure(id, _) if *id == task)
+                && (300..REGRET).contains(&(now() - at))
+        })
+    }
+
     pub fn open_menu(
         &mut self,
         of: Of,
@@ -94,11 +132,12 @@ impl Alibi {
         if self.work == Some(id) {
             self.work = None;
         }
-        self.undo = Some((Undo::Archived(id), now()));
+        self.did(Undo::Archived(id));
     }
 
     pub fn take_back(&mut self, cx: &mut Context<Self>) {
-        match self.undo.take().map(|(undo, _)| undo) {
+        self.undo = None;
+        match self.done.pop() {
             Some(Undo::Archived(id)) => self.change(
                 |s| {
                     s.arranged.archived.remove(&id);
@@ -112,7 +151,10 @@ impl Alibi {
                     self.open_task(id, cx);
                 }
             }
-            Some(Undo::Sent(_) | Undo::Copied) | None => {}
+            Some(Undo::Unsaid(task, remark)) => {
+                self.remarks.entry(task).or_default().push(remark);
+            }
+            _ => {}
         }
         self.stamped = None;
         cx.notify();
@@ -120,21 +162,32 @@ impl Alibi {
 
     pub fn undo_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = palette(cx);
-        let (undo, at) = self.undo.filter(|(_, at)| self.now - at < REGRET)?;
+        let (undo, at) = self
+            .undo
+            .as_ref()
+            .filter(|(_, at)| self.now - at < REGRET)?;
+        let at = *at;
         let text = match undo {
             Undo::Archived(_) => "Archived. Find it in Agents, Earlier.".to_string(),
             Undo::Accepted(_) => "Accepted.".to_string(),
+            Undo::Unsaid(..) => "Comment removed.".to_string(),
+            Undo::Sure(_, why) => {
+                format!(
+                    "{why} Press {} again to accept it like this.",
+                    hint("accept")
+                )
+            }
             Undo::Copied => "Copied. Paste it in a pull request or a message.".to_string(),
             Undo::Sent(agent) => {
                 let name = self
                     .world
                     .agents
-                    .get(&agent)
+                    .get(agent)
                     .map_or("the agent", |a| &a.name);
                 format!("Sent back to {name}. It comes here again when it is done.")
             }
         };
-        let can = !matches!(undo, Undo::Sent(_) | Undo::Copied);
+        let can = undo.can();
         Some(
             div()
                 .absolute()
@@ -351,8 +404,7 @@ impl Alibi {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.close_menu(window, cx);
                             if hidden {
-                                this.undo = Some((Undo::Archived(id), now()));
-                                this.take_back(cx);
+                                this.change(|s| _ = s.arranged.archived.remove(&id), cx);
                             } else {
                                 this.archive(id, cx);
                             }

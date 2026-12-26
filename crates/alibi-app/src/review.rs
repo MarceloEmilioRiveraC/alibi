@@ -91,7 +91,7 @@ impl Alibi {
             false => 0.,
         };
         let page = window.viewport_size().width - px(side);
-        let tight = !narrow && page * 0.52 < px(500.);
+        let tight = page * if narrow { 1. } else { 0.52 } < px(500.);
         let hint = |name| match tight {
             true => String::new(),
             false => hint(name),
@@ -125,6 +125,13 @@ impl Alibi {
                     more.len() + 1
                 )),
             });
+        // Said here because the list of them can be under the end of the page.
+        let missing = self.world.report(id).map_or(0, |r| r.missing.len());
+        let left = (missing > 0).then(|| {
+            let things = count(missing, "thing", "things");
+            format!("The agent says it left {things} missing or not checked.")
+        });
+        let asks = self.world.decision(by).is_some();
         // Until the user is on that change, accepting is not what comes next.
         let read_first = rewritten.is_some() && self.claim + 1 != rows;
         let answerable = self.is_demo()
@@ -134,6 +141,21 @@ impl Alibi {
             Verdict::Proven => "Accept",
             _ => "Accept anyway",
         };
+
+        // The end of the page fades, so that what goes on under the buttons is seen to go on.
+        let fade = (self.veils(&p).1 >= 1.).then(|| {
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(px(26.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(p.ground.opacity(0.), 0.),
+                    linear_color_stop(p.ground, 1.),
+                ))
+        });
 
         let mut lines: Vec<AnyElement> = Vec::new();
         for (i, claim) in claims.iter().enumerate() {
@@ -155,7 +177,7 @@ impl Alibi {
                     .min_w_0()
                     .min_h_0()
                     .child(
-                        div().flex_1().min_h_0().child(
+                        div().relative().flex_1().min_h_0().children(fade).child(
                             div()
                                 .flex()
                                 .flex_col()
@@ -244,6 +266,9 @@ impl Alibi {
                                                     );
                                                     spoken("verdict", all).child(text)
                                                 })
+                                                .children(left.map(|text| {
+                                                    div().mt(px(2.)).text_color(p.muted).child(text)
+                                                }))
                                                 .children(rewritten.map(|text| {
                                                     div()
                                                         .id("rewritten")
@@ -261,6 +286,7 @@ impl Alibi {
                                                 })),
                                         ),
                                 )
+                                .children(self.asks_card(&task, cx).map(|card| card.mb(px(14.))))
                                 .child(self.places.glide(
                                     "claims",
                                     div().flex().flex_col(),
@@ -288,7 +314,7 @@ impl Alibi {
                                 .flex_none()
                                 .flex_wrap()
                                 .gap(px(8.))
-                                .px(px(28.))
+                                .px(px(if tight { 18. } else { 28. }))
                                 .py(px(if narrow { 9. } else { 14. }))
                                 .border_t_1()
                                 .border_color(p.line)
@@ -298,7 +324,10 @@ impl Alibi {
                                         "seal",
                                         last_word,
                                         &hint("accept"),
-                                        verdict == Verdict::Proven && !read_first && said == 0,
+                                        verdict == Verdict::Proven
+                                            && !read_first
+                                            && said == 0
+                                            && !asks,
                                         &p,
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| this.stamp(cx))),

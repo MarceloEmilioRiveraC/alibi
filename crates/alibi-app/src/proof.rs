@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use crate::app::Alibi;
 use crate::motion::arrive;
-use crate::remarks::Spot;
+use crate::remarks::spot_at;
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
@@ -40,6 +40,10 @@ impl Line {
     /// The file that starts here.
     pub fn file(&self) -> Option<&str> {
         (self.tone == Tone::File).then_some(&*self.text)
+    }
+
+    pub fn is_changed(&self) -> bool {
+        matches!(self.tone, Tone::Added | Tone::Removed)
     }
 
     pub fn is_code(&self) -> bool {
@@ -138,7 +142,8 @@ impl Alibi {
         let lines: Rc<[Line]> = if diff {
             diff_lines(&text)
         } else {
-            let lines = output_lines(&text).into_iter();
+            let text: Vec<String> = text.lines().map(|l| squeeze(l, wide)).collect();
+            let lines = output_lines(&text.join("\n")).into_iter();
             lines.flat_map(|line| wrap(line, wide)).collect()
         }
         .into();
@@ -190,23 +195,67 @@ impl Alibi {
             (_, None) if self.world.edited(task) => self.changes(task, cx).into_any_element(),
             _ => self.no_proof(None, cx).into_any_element(),
         };
+        let old = picked.as_ref().zip(claim).filter(|(e, c)| {
+            e.kind != EvidenceKind::Note
+                && self.world.claim_verdict(task, c.id) == Verdict::Outdated
+        });
+        let old = old.map(|(e, _)| {
+            let text = match self.changed_after(task, e.created_at) {
+                Some((file, at)) => {
+                    format!(
+                        "An old result. The code changed after it: {file}, {}.",
+                        ago(at, self.now)
+                    )
+                }
+                None => "An old result. The code changed after it.".into(),
+            };
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(10.))
+                .mx(px(14.))
+                .mt(px(12.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .bg(p.warn.opacity(0.13))
+                .child(icon("outdated", 15., p.warn))
+                .child(div().flex_1().min_w_0().child(text))
+        });
         div()
             .flex()
             .flex_col()
             .flex_none()
             .bg(p.sheet)
             .border_color(p.line)
-            .when(narrow, |d| d.w_full().h(relative(0.45)).border_t_1())
+            .when(narrow, |d| d.w_full().h(relative(0.4)).border_t_1())
             .when(!narrow, |d| d.w(relative(0.48)).h_full().border_l_1())
             .when(evidence.len() > 1 && shots == 0, |d| {
                 d.child(self.runs(&evidence, cx))
             })
+            .children(old)
             .child(div().flex_1().min_h_0().child(arrive(
                 div().relative().size_full().child(content),
                 SharedString::from(format!("proof {} {} {}", task.id, self.claim, self.run)),
                 0,
                 point(px(22.), px(0.)),
             )))
+    }
+
+    /// The last file somebody changed in the project after a check, and when.
+    fn changed_after(&self, task: &Task, at: Millis) -> Option<(String, Millis)> {
+        let project = self.world.agents.get(&task.agent_id)?.project_id;
+        let here = self.world.agents.values();
+        let here = here.filter(|a| a.project_id == project);
+        let edits = here.flat_map(|a| {
+            let after = self.world.events(a.id).iter().rev();
+            after
+                .take_while(|e| e.at > at)
+                .filter(|e| e.kind == EventKind::Edit && e.path.is_some())
+        });
+        let last = edits.max_by_key(|e| e.at)?;
+        Some((self.short_path(last.path.as_deref()?), last.at))
     }
 
     /// Every time it was checked, the newest first.
@@ -401,23 +450,18 @@ impl Alibi {
             let (me, id, by, all) = (cx.weak_entity(), task.id, task.agent_id, lines.clone());
             let press: OnLine = Rc::new(move |i, window, cx| {
                 let _ = me.update(cx, |this, cx| {
-                    let before = all[..=i].iter().rev();
-                    let Some(file) = before.filter_map(Line::file).next() else {
-                        return;
-                    };
-                    let line = &all[i];
-                    if !line.is_code() {
-                        return this.open_in_editor(by, Some((file, None)), cx);
+                    if let Some(at) = spot_at(&all, i) {
+                        // The keyboard goes on from the line that was clicked.
+                        this.line = this.line.map(|_| i);
+                        this.remark_on(id, at, window, cx);
+                    } else if let Some(file) = all[i].file() {
+                        this.open_in_editor(by, Some((file, None)), cx);
                     }
-                    let at = Spot {
-                        file: file.into(),
-                        number: line.number,
-                        code: line.code().into(),
-                    };
-                    this.remark_on(id, at, window, cx);
                 });
             });
-            page(lines, marks, Some(press), &p).into_any_element()
+            self.land_on_line(&lines);
+            let keys = Some((self.line, self.page_scroll.clone(), press));
+            page(lines, marks, keys, &p).into_any_element()
         };
         let under = (diff.files > 0).then(|| self.draw_remarks(task.id, cx));
         div()
@@ -518,6 +562,41 @@ fn characters(width: Pixels, window: &Window) -> usize {
     (((width - px(48.)) / one) as usize).max(24)
 }
 
+/// Programs draw lines and columns as wide as their terminal. The page is narrower, so what only
+/// fills room gives way before any word does.
+fn squeeze(line: &str, wide: usize) -> String {
+    const LEAST: usize = 3;
+    let mut over = line.chars().count().saturating_sub(wide);
+    if over == 0 {
+        return line.to_string();
+    }
+    let mut runs: Vec<(char, usize)> = Vec::new();
+    for c in line.chars() {
+        match runs.last_mut() {
+            Some((last, n)) if *last == c => *n += 1,
+            _ => runs.push((c, 1)),
+        }
+    }
+    let fills = |c: char| {
+        matches!(
+            c,
+            ' ' | '=' | '-' | '_' | '#' | '*' | '~' | '\u{2500}' | '\u{2501}' | '\u{23af}'
+        )
+    };
+    // The longest first, so that a title stays in the middle of its line.
+    while over > 0 {
+        let longest = runs.iter_mut().filter(|(c, n)| fills(*c) && *n > LEAST);
+        let Some((_, n)) = longest.max_by_key(|(_, n)| *n) else {
+            break;
+        };
+        *n -= 1;
+        over -= 1;
+    }
+    runs.iter()
+        .flat_map(|(c, n)| std::iter::repeat_n(*c, *n))
+        .collect()
+}
+
 /// Cuts a long line at a space if there is one near the end. The rest goes under it, a little in.
 fn wrap(line: Line, wide: usize) -> Vec<Line> {
     const IN: &str = "    ";
@@ -550,11 +629,15 @@ fn wrap(line: Line, wide: usize) -> Vec<Line> {
 fn page(
     lines: Rc<[Line]>,
     marks: Rc<HashSet<usize>>,
-    press: Option<OnLine>,
+    keys: Option<(Option<usize>, UniformListScrollHandle, OnLine)>,
     p: &Palette,
 ) -> impl IntoElement + use<> {
     let p = *p;
     let total = lines.len();
+    let (at, scroll, press) = match keys {
+        Some((at, scroll, press)) => (at, Some(scroll), Some(press)),
+        None => (None, None, None),
+    };
     let widest = (0..total).max_by_key(|i| lines[*i].text.len());
     uniform_list("page", total, move |range: Range<usize>, _, _| {
         let row = |i: usize| {
@@ -578,6 +661,7 @@ fn page(
                     .tab_stop(false)
                     .cursor_pointer()
                     .hover(|s| s.bg(p.select))
+                    .when(at == Some(i), |d| d.bg(p.select).border_color(p.text))
                     .on_click(move |_, window, cx| press(i, window, cx))
                     .into_any_element(),
             }
@@ -586,6 +670,7 @@ fn page(
     })
     .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
     .with_width_from_item(widest)
+    .when_some(scroll, |list, scroll| list.track_scroll(&scroll))
     .flex_1()
     .min_h_0()
     .pb(px(14.))
@@ -766,6 +851,16 @@ mod tests {
             .map(|l| l.tone)
             .collect();
         assert!(tones == [Tone::Good, Tone::BadLine]);
+    }
+
+    #[test]
+    fn what_only_fills_room_gives_way_before_words() {
+        let rule = format!("{} 18 passed {}", "=".repeat(30), "=".repeat(30));
+        let small = squeeze(&rule, 40);
+        assert_eq!(small, format!("={0} 18 passed {0}", "=".repeat(14)));
+        assert_eq!(squeeze("a.py ....      [ 66%]", 18), "a.py ....   [ 66%]");
+        assert_eq!(squeeze("fits ======", 11), "fits ======");
+        assert_eq!(squeeze("words that do not fit", 5), "words that do not fit");
     }
 
     #[test]

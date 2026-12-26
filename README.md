@@ -25,7 +25,10 @@ sentence: **who saw it?**
 | **Out of date** | It passed, and then the code it covered changed |
 | **No evidence** | Only the agent says so |
 
-You accept the work, run its checks again, or send it back with the reasons already written.
+You accept the work, run its checks again, or send it back with the reasons already written. Click a
+line of the change to say something about it, and all your comments go back together. **Copy proof**
+puts the claims, their verdicts and what shows them in the clipboard, ready for a pull request. Accepting work
+that failed, or that nothing proves, takes a second press.
 
 <img src="docs/media/work.png" alt="Alibi's Work tab: on the left every session grouped by project, and on the right a thread for each agent, coloured by what it was doing" width="960">
 
@@ -46,12 +49,19 @@ You accept the work, run its checks again, or send it back with the reasons alre
 - **Local models as workers.** An agent can hand a task to a model in Ollama or LM Studio, or to
   Codex. Each worker gets its own git branch and folder, waits its turn, and its work is checked
   like anyone else's.
+- **It calls you.** While you do something else, Alibi waits beside the clock and tells you when an
+  agent asks or a session ends. Close the window and the agents go on, if you want.
+- **What it costs.** How full the context of each Claude Code session is, about what it has cost, and
+  how much is left of your 5 hour and weekly limits.
+- **A copy of the project for each session.** Two sessions on the same code do not step on each other:
+  each one can have its own branch and folder.
 - **Your services.** Which of the project's servers are up, on which port, and how fast they answer.
 - **A timeline** you can play back, to see who did what and when.
 - **Other agents can look in.** A session in another app can ask Alibi what is going on, if you
   let it. See *Other agents* below.
 - **Yours to arrange.** Six looks, or one of your own in a small file you can share. Text size,
-  room between lines, motion, and your wallpaper or a picture behind the window.
+  room between lines, motion, and your wallpaper or a picture behind the window. Every shortcut can be
+  changed, and new sessions start with the model, the effort and the instructions you choose once.
 
 Evidence shows that something happened. It does not show that a test is a good one: an agent can
 write a test that proves nothing. When an agent also rewrote a test, Alibi says so and tells you to
@@ -96,8 +106,9 @@ Workers run through [Codex CLI](https://github.com/openai/codex), local models i
 to be installed with its Windows sandbox set up. Without the sandbox, Codex refuses to run
 commands. For a local model, start Ollama or LM Studio with a model loaded.
 
-A worker starts from your **last commit**. It does not see changes you have not committed, or files
-that git ignores. Its work stays in its own branch, uncommitted, until you do something with it.
+A worker, or a session with its own copy, starts from your **last commit**. It does not see changes
+you have not committed, or files that git ignores, except those the project names in
+`.worktreeinclude`. Its work stays in its own branch, uncommitted, until you do something with it.
 
 ## How it works
 
@@ -133,12 +144,16 @@ days, or whenever you choose.
 | | | | |
 |---|---|---|---|
 | `A` | Accept | `Ctrl 1` `2` `3` `4` | Work, Review, Agents, Timeline |
-| `R` | Run the checks again | `Ctrl K` | Find or run anything |
+| `R` | Check again | `Ctrl K` | Find or run anything |
 | `S` | Send back | `Ctrl N` | New session |
 | `J` `K` | Next and previous work | `Ctrl ,` | Settings |
 | `↑` `↓` | Next and previous claim | `Ctrl Shift T` | Next look |
-| `N` | Next one that needs you | `Ctrl Z` | Take back an archive or an accept |
+| `C` | Comment on a line of the change | `Ctrl Z` | Take back an accept, an archive or a comment |
+| `N` | Next one that needs you, `Enter` answers | `F1` | Every shortcut |
 | `Tab` | Next control | `Esc` | Close what is open |
+| `Ctrl B` | Hide or show the side bar | | |
+
+You can change them in Settings, *Shortcuts*.
 
 Inside a terminal the keys belong to the agent, so find and new session are `Ctrl Shift K` and
 `Ctrl Shift N` there.

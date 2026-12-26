@@ -4,18 +4,20 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use alibi_core::{Task, *};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Position};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::Alibi;
+use crate::menu::Undo;
+use crate::overlay::Draft;
 use crate::proof::Line;
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 
 /// Where in a change: the file, its line if it is still there, and the code.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Spot {
     pub file: String,
     pub number: Option<u32>,
@@ -31,6 +33,7 @@ impl Spot {
     }
 }
 
+#[derive(Clone)]
 pub struct Remark {
     pub at: Spot,
     pub text: String,
@@ -42,6 +45,17 @@ pub struct Writing {
     at: Spot,
     text: Entity<InputState>,
     _heard: Subscription,
+}
+
+/// The place of a line of a change, if it has code.
+pub fn spot_at(lines: &[Line], at: usize) -> Option<Spot> {
+    let line = lines.get(at).filter(|l| l.is_code())?;
+    let file = lines[..at].iter().rev().find_map(Line::file)?;
+    Some(Spot {
+        file: file.into(),
+        number: line.number,
+        code: line.code().into(),
+    })
 }
 
 /// What the agent reads.
@@ -57,14 +71,21 @@ fn as_read(r: &Remark) -> String {
 
 impl Alibi {
     pub fn remark_on(&mut self, task: Id, at: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_remark_aside(cx);
         let old = self.remarks.get(&task).into_iter().flatten();
         let old = old.filter(|r| r.at == at).map(|r| r.text.clone()).next();
+        let half = self.drafts.remove(&Draft::Remark(task, at.clone()));
+        let old = half.or(old).unwrap_or_default();
+        let end = Position::new(0, old.chars().count() as u32);
         let text = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("What should change here?")
-                .default_value(old.unwrap_or_default())
+                .default_value(old)
         });
-        text.update(cx, |t, cx| t.focus(window, cx));
+        text.update(cx, |t, cx| {
+            t.focus(window, cx);
+            t.set_cursor_position(end, window, cx);
+        });
         let heard = cx.subscribe_in(&text, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.keep_remark(window, cx);
@@ -83,17 +104,114 @@ impl Alibi {
         let Some(writing) = self.remarking.take() else {
             return;
         };
-        let text = writing.text.read(cx).value().trim().to_string();
-        let all = self.remarks.entry(writing.task).or_default();
-        all.retain(|r| r.at != writing.at);
-        if !text.is_empty() {
-            all.push(Remark {
-                at: writing.at,
-                text,
-            });
-        }
+        let text = writing.text.read(cx).value().to_string();
+        self.say_of(writing.task, writing.at, text);
         self.take_keys(window, cx);
         cx.notify();
+    }
+
+    fn say_of(&mut self, task: Id, at: Spot, text: String) {
+        let text = text.trim().to_string();
+        let all = self.remarks.entry(task).or_default();
+        let place = all.iter().position(|r| r.at == at);
+        match (place, text.is_empty()) {
+            (Some(i), true) => _ = all.remove(i),
+            (Some(i), false) => all[i].text = text,
+            (None, true) => {}
+            (None, false) => all.push(Remark { at, text }),
+        }
+    }
+
+    /// Keeps what is half written about a line, if it says something new.
+    pub fn put_remark_aside(&mut self, cx: &App) {
+        let Some(w) = self.remarking.take() else {
+            return;
+        };
+        let text = w.text.read(cx).value().trim().to_string();
+        let mut said = self.remarks.get(&w.task).into_iter().flatten();
+        if !text.is_empty() && !said.any(|r| r.at == w.at && r.text == text) {
+            self.drafts.insert(Draft::Remark(w.task, w.at), text);
+        }
+    }
+
+    /// How many comments of a task are half written.
+    pub fn half_said(&self, task: Id) -> usize {
+        let kept = self.drafts.keys();
+        let kept = kept.filter(|d| matches!(d, Draft::Remark(id, _) if *id == task));
+        kept.count() + usize::from(self.remarking.as_ref().is_some_and(|w| w.task == task))
+    }
+
+    /// When the work goes back, what was half written about its lines goes with it: the user reads
+    /// it all once more in the note.
+    pub fn keep_half_said(&mut self, cx: &App) {
+        self.put_remark_aside(cx);
+        let Some(task) = self.task else { return };
+        let half = |d: &Draft, _: &mut String| matches!(d, Draft::Remark(id, _) if *id == task);
+        let half: Vec<_> = self.drafts.extract_if(half).collect();
+        for (draft, text) in half {
+            if let Draft::Remark(_, at) = draft {
+                self.say_of(task, at, text);
+            }
+        }
+    }
+
+    // ---- with the keyboard
+
+    /// The lines of the change on the page.
+    fn change_lines(&self) -> Option<Rc<[Line]>> {
+        let lines = self.lines.get(&format!("diff {}", self.task?))?;
+        Some(lines.clone())
+    }
+
+    /// Goes to the change and puts the keyboard on its lines. Already there, writes about the line.
+    pub fn comment_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)) else {
+            return;
+        };
+        if self.view != crate::app::View::Review || !self.world.edited(task) {
+            return;
+        }
+        let (id, last) = (task.id, self.world.claims(task.id).len());
+        if self.claim != last {
+            self.pick_claim(last, cx);
+        }
+        let spot = self.line.zip(self.change_lines());
+        match spot.and_then(|(at, lines)| spot_at(&lines, at)) {
+            Some(spot) => self.remark_on(id, spot, window, cx),
+            // The page puts it on the first line that changed.
+            None => self.line = Some(0),
+        }
+        cx.notify();
+    }
+
+    /// Moves the keyboard over the lines of the change, if it is on them.
+    pub fn step_line(&mut self, by: isize) -> bool {
+        let Some((at, lines)) = self.line.zip(self.change_lines()) else {
+            return false;
+        };
+        let next = match by > 0 {
+            true => (at + 1..lines.len()).find(|i| lines[*i].is_code()),
+            false => (0..at).rev().find(|i| lines[*i].is_code()),
+        };
+        if let Some(next) = next {
+            self.line = Some(next);
+            self.page_scroll
+                .scroll_to_item(next, ScrollStrategy::Center);
+        }
+        true
+    }
+
+    /// Puts the keyboard on the first change, when it was just called to the page.
+    pub fn land_on_line(&mut self, lines: &[Line]) {
+        if self
+            .line
+            .is_some_and(|at| lines.get(at).is_none_or(|l| !l.is_code()))
+        {
+            self.line = lines.iter().position(Line::is_changed);
+            if let Some(at) = self.line {
+                self.page_scroll.scroll_to_item(at, ScrollStrategy::Center);
+            }
+        }
     }
 
     /// The remarks that are not in the note yet, for the end of it.
@@ -143,6 +261,9 @@ impl Alibi {
         let p = palette(cx);
         let all = self.remarks.get(&task).map_or(&[][..], |r| r);
         let writing = self.remarking.as_ref().filter(|w| w.task == task);
+        let old = writing.is_some_and(|w| all.iter().any(|r| r.at == w.at));
+        let half = self.half_said(task) - usize::from(writing.is_some());
+        let key = crate::keys::hint("comment");
         let rows = all.iter().enumerate().map(|(i, r)| {
             div()
                 .flex()
@@ -176,7 +297,8 @@ impl Alibi {
                             if let Some(all) = this.remarks.get_mut(&task)
                                 && i < all.len()
                             {
-                                all.remove(i);
+                                let gone = all.remove(i);
+                                this.did(Undo::Unsaid(task, gone));
                             }
                             cx.notify();
                         })),
@@ -218,7 +340,7 @@ impl Alibi {
                                 .gap(px(8.))
                                 .child(div().flex_1().min_w_0().child(Input::new(&w.text)))
                                 .child(
-                                    button("keep-remark", "plus", "Add", "Enter", true, &p)
+                                    button("keep-remark", "plus", if old { "Save" } else { "Add" }, "Enter", true, &p)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.keep_remark(window, cx)
                                         })),
@@ -226,9 +348,15 @@ impl Alibi {
                         ),
                 ),
                 None => d.child(div().text_size(px(12.)).text_color(p.muted).child(
-                    match all.is_empty() {
-                        true => "Click a line to say something about it".to_string(),
-                        false => format!(
+                    match (self.line.is_some(), all.len() + half) {
+                        (true, _) => format!("\u{2191} \u{2193} to move, {key} to comment on the line, Esc to leave"),
+                        (_, 0) => format!("Click a line to comment on it, or press {key}"),
+                        (_, _) if half > 0 => format!(
+                            "{} not finished. Everything goes to the agent with \u{201c}Send back\u{201d}, {}",
+                            count(half, "comment", "comments"),
+                            crate::keys::hint("send_back")
+                        ),
+                        _ => format!(
                             "They go to the agent with \u{201c}Send back\u{201d}, {}",
                             crate::keys::hint("send_back")
                         ),

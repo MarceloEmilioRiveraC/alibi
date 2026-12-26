@@ -36,6 +36,7 @@ shortcuts!(
     "accept" "Accept the work" "a" BROWSING Accept,
     "send_back" "Send it back" "s" BROWSING SendBack,
     "check_again" "Run its checks again" "r" BROWSING CheckAgain,
+    "comment" "Comment on a line of the change" "c" BROWSING Comment,
     "next_task" "Next work to review" "j" BROWSING NextTask,
     "previous_task" "Previous work" "k" BROWSING PreviousTask,
     "undo" "Undo" "ctrl-z" BROWSING TakeBack,
@@ -205,6 +206,15 @@ pub fn choose(name: &str, stroke: &Keystroke, mine: &Keys) -> Result<String, Str
             other.label
         ));
     }
+    if ["ctrl-c", "ctrl-v", "ctrl-x", "ctrl-a"]
+        .into_iter()
+        .any(same)
+    {
+        return Err(format!(
+            "{} is to copy, paste or select",
+            written_out(&keys)
+        ));
+    }
     if ["ctrl-shift-k", "ctrl-shift-n", "ctrl-shift-b", "?"]
         .into_iter()
         .any(same)
@@ -241,6 +251,8 @@ mod tests {
         );
         // A terminal would never get its Ctrl+C.
         assert!(try_out("work", "ctrl-c", &mine).is_err());
+        assert!(try_out("accept", "ctrl-c", &mine).is_err());
+        assert!(try_out("accept", "ctrl-g", &mine).is_ok());
         assert!(try_out("work", "w", &mine).is_err());
         assert!(try_out("work", "ctrl-shift-w", &mine).is_ok());
         assert!(try_out("accept", "tab", &mine).is_err());

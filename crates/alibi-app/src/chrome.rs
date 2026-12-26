@@ -239,6 +239,9 @@ impl Alibi {
         if self.world.servers.is_empty() && limits.is_empty() && visiting.is_none() {
             return None;
         }
+        // One that stopped is news. The others only say that all is well.
+        let mut servers: Vec<_> = self.world.servers.values().collect();
+        servers.sort_by_key(|s| s.healthy);
         let bar = div()
             .flex()
             .flex_none()
@@ -252,11 +255,11 @@ impl Alibi {
             .child(
                 div()
                     .flex()
-                    .flex_1()
+                    .flex_auto()
                     .min_w_0()
                     .overflow_hidden()
                     .gap(px(18.))
-                    .children(self.world.servers.values().take(6).map(|s| {
+                    .children(servers.into_iter().take(6).map(|s| {
                         let color = if s.healthy { p.muted } else { p.bad };
                         let detail = match (s.healthy, s.latency_ms, s.stopped_at) {
                             (true, Some(ms), _) => format!(":{}, {ms} ms", s.port),
@@ -264,7 +267,7 @@ impl Alibi {
                             _ => format!(":{}, no answer", s.port),
                         };
                         div()
-                            .flex_none()
+                            .min_w(px(22.))
                             .id(("server", s.port as usize))
                             .named(format!("Open {}, {detail}", s.name), &p)
                             .flex()
@@ -281,14 +284,19 @@ impl Alibi {
                                 }
                             }))
                             .child(icon("server", 13., color))
-                            .child(s.name.clone())
-                            .child(detail)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("{} {detail}", s.name)),
+                            )
                     })),
             )
             .children(visiting.map(|text| {
                 div()
                     .id("visiting")
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .named(text.clone(), &p)
                     .cursor_pointer()
                     .hover(|s| s.text_color(p.text))

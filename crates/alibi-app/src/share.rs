@@ -130,7 +130,7 @@ impl Alibi {
         let diff = self.diffs.get(&task.id).map(|d| &**d);
         let text = proof_text(&self.world, task, diff);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.undo = Some((crate::menu::Undo::Copied, now()));
+        self.did(crate::menu::Undo::Copied);
         cx.notify();
     }
 

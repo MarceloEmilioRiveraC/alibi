@@ -355,9 +355,8 @@ impl Others {
     pub fn visiting(&self, now: Millis) -> Option<String> {
         let last = self.kept.clients.iter().max_by_key(|(_, c)| c.last)?;
         let (name, client) = last;
-        let can = client.level.label().to_lowercase();
         (self.kept.open && now - client.last < 5 * 60_000)
-            .then(|| format!("{} was here, can {can}", known_name(name)))
+            .then(|| format!("{} looked in {}", known_name(name), ago(client.last, now)))
     }
 }
 

@@ -235,7 +235,8 @@ impl Alibi {
             .text_size(px(12.))
             .text_color(p.muted)
             .child(part(Did::Edit, "changing files"))
-            .child(part(Did::Run, "reading and running"))
+            .child(part(Did::Run, "running"))
+            .child(part(Did::Read, "reading"))
             .child(part(Did::Wait, "waiting for you"))
     }
 
@@ -363,6 +364,9 @@ impl Alibi {
                             .gap(px(5.))
                             .text_color(p.muted)
                             .map(|d| match result.map(|t| self.world.verdict(t)) {
+                                Some(_) if self.world.decision(id).is_some() => {
+                                    d.child(div().text_color(p.warn).child("Asks you"))
+                                }
                                 Some(v) => {
                                     d.child(div().text_color(p.words(v)).child(verdict_word(v)))
                                 }
@@ -432,7 +436,7 @@ impl Alibi {
                         None => text,
                     }),
             )
-            .child(div().flex_none().child(time))
+            .child(div().flex_none().child(format!("{time} so far")))
     }
 
     /// The newest thing to look at of a finished task, and whether it is a film.

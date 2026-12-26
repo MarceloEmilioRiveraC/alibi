@@ -11,7 +11,7 @@ use crate::theme::*;
 use crate::ui::*;
 
 impl Alibi {
-    pub fn report_card(&self, task: &Task, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn report_card(&self, task: &Task, cx: &App) -> Option<Div> {
         let p = palette(cx);
         let report = self.world.report(task.id)?;
         let part = |title: &'static str, mark: &'static str, points: &[String]| {
@@ -44,15 +44,20 @@ impl Alibi {
             part("For you to do", "right", &report.yours),
             part("Missing or not checked", "ring", &report.missing),
         ];
-        let asked = report.question.as_ref();
-        Some(
+        parts.iter().any(Option::is_some).then(|| {
             div()
                 .flex()
                 .flex_col()
                 .gap(px(14.))
                 .children(parts.into_iter().flatten())
-                .children(asked.map(|choice| self.choice_card(task, choice, cx))),
-        )
+        })
+    }
+
+    /// What the agent asks about its finished work. It goes before the work: the answer can
+    /// change what there is to accept.
+    pub fn asks_card(&self, task: &Task, cx: &mut Context<Self>) -> Option<Div> {
+        let choice = self.world.report(task.id)?.question.as_ref()?;
+        Some(self.choice_card(task, choice, cx))
     }
 
     /// The decision, its answers and which one the agent would take.
@@ -92,6 +97,7 @@ impl Alibi {
                     .when(best, |d| {
                         d.child(div().mt(px(6.)).text_size(px(12.)).child("Recommended"))
                     })
+                    .when(best, |d| d.track_focus(&self.to_answer))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.reply(id, label.clone(), window, cx)
                     }))

@@ -15,6 +15,8 @@ use crate::ui::*;
 
 /// Sessions of other days shown under the open ones.
 const EARLIER: usize = 12;
+/// Finished work with a problem that gets a row of its own.
+const TROUBLED: usize = 4;
 
 /// One mark per step: done, under way, to come.
 pub fn steps_bar(steps: &[Step], p: &Palette) -> Div {
@@ -116,9 +118,10 @@ impl Alibi {
         let p = palette(cx);
         let waiting: Vec<Id> = self.waiting_for_you().iter().map(|a| a.id).collect();
         let working = self.world.counts().working;
+        // Who needs the user is in the sidebar and right under this, so the title tells the rest.
         let title = match (waiting.len(), working) {
             (0, 0) => "No agent is working".to_string(),
-            (0, n) => format!("{} working", count(n, "agent", "agents")),
+            (_, n) if n > 0 => format!("{} working", count(n, "agent", "agents")),
             (1, _) => "1 needs you".to_string(),
             (n, _) => format!("{n} need you"),
         };
@@ -158,13 +161,12 @@ impl Alibi {
                                 .items_end()
                                 .justify_between()
                                 .gap(px(16.))
-                                .child(div().min_w_0().child(page_title(&title)).child(
-                                    self.standing_line(
-                                        if waiting.is_empty() { 0 } else { working },
-                                        &places.join(", "),
-                                        cx,
-                                    ),
-                                ))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .child(page_title(&title))
+                                        .child(self.standing_line(&places.join(", "), cx)),
+                                )
                                 .when(!open.is_empty() && !narrow, |d| d.child(self.legend(cx))),
                         )
                         .children(self.who_waits(&waiting, cx))
@@ -179,9 +181,9 @@ impl Alibi {
         )
     }
 
-    /// How the rest of the work stands: "1 check failed", "1 no evidence", "19 working in
-    /// storefront". Each result opens the first one like it.
-    fn standing_line(&self, working: usize, places: &str, cx: &mut Context<Self>) -> Div {
+    /// How the finished work stands: "1 failed", "4 proven". Each one opens the first like it.
+    /// What has a row of its own below is not counted here too.
+    fn standing_line(&self, places: &str, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let queue = self.world.review_queue();
         // What failed or is in doubt has work left. What is proven only waits to be accepted.
@@ -191,7 +193,10 @@ impl Alibi {
             (Verdict::Outdated, "out of date"),
             (Verdict::Proven, "proven"),
         ];
-        let results = kinds.into_iter().filter_map(|(kind, words)| {
+        let rows = queue.iter().filter(|(_, v)| *v != Verdict::Proven).count() <= TROUBLED;
+        let kinds = kinds.into_iter();
+        let kinds = kinds.filter(|(kind, _)| !rows || *kind == Verdict::Proven);
+        let results = kinds.filter_map(|(kind, words)| {
             let mut like = queue.iter().filter(|(_, v)| *v == kind);
             let first = like.next()?.0.id;
             let text = format!("{} {words}", like.count() + 1);
@@ -213,24 +218,67 @@ impl Alibi {
                 .on_click(cx.listener(move |this, _, _, cx| this.open_task(first, cx)));
             Some(chip)
         });
-        let about = match (working, places) {
-            (0, places) => places.to_string(),
-            (n, "") => format!("{n} working"),
-            (n, places) => format!("{n} working in {places}"),
-        };
         div()
             .flex()
             .flex_wrap()
             .gap_x(px(18.))
             .gap_y(px(4.))
             .mt(px(3.))
-            .children(results)
-            .when(!about.is_empty(), |d| {
-                d.child(div().text_color(p.muted).child(about))
+            .when(!places.is_empty(), |d| {
+                d.child(div().text_color(p.muted).child(places.to_string()))
             })
+            .children(results)
     }
 
-    /// Everyone who stopped for the user, before anything else, each with the way to answer.
+    /// Finished work that failed or shows nothing: the next thing the user has to do something about.
+    fn in_trouble(&self, first: bool, cx: &mut Context<Self>) -> Vec<Div> {
+        let p = palette(cx);
+        let queue = self.world.review_queue();
+        // Who asks about it has a row already.
+        let all = queue
+            .iter()
+            .filter(|(t, v)| *v != Verdict::Proven && self.world.decision(t.agent_id).is_none());
+        all.take(TROUBLED)
+            .enumerate()
+            .map(|(i, (task, verdict))| {
+                let id = task.id;
+                let text = crate::review::sentence(&self.world, task);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(14.))
+                    .py(px(9.))
+                    .when(i > 0 || !first, |d| d.border_t_1().border_color(p.line))
+                    .child(verdict_icon(*verdict, 16., &p))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(task.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(p.muted)
+                                    .child(text),
+                            ),
+                    )
+                    .child(
+                        button(("look", id as u64), "right", "Review", "", false, &p)
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_task(id, cx))),
+                    )
+            })
+            .collect()
+    }
+
+    /// Everyone who stopped for the user, before anything else, each with the way to answer. Then
+    /// the work that is not right.
     fn who_waits(&self, waiting: &[Id], cx: &mut Context<Self>) -> Option<Div> {
         const MOST: usize = 4;
         let p = palette(cx);
@@ -292,8 +340,11 @@ impl Alibi {
                 );
             Some(row)
         });
-        let rows: Vec<Div> = rows.collect();
+        let mut rows: Vec<Div> = rows.collect();
         let more = waiting.len().saturating_sub(MOST);
+        if more == 0 {
+            rows.extend(self.in_trouble(rows.is_empty(), cx));
+        }
         (!rows.is_empty()).then(|| {
             div()
                 .mt(px(18.))
@@ -470,6 +521,7 @@ impl Alibi {
                 .rounded(px(10.))
                 .border_1()
                 .border_color(p.line)
+                .children(self.asks_card(task, cx).map(|card| card.mb(px(16.))))
                 .children(self.report_card(task, cx).map(|card| card.mb(px(16.))))
                 .child(
                     div()

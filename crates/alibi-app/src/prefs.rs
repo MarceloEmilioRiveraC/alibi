@@ -36,6 +36,23 @@ impl Page {
         Self::Storage,
     ];
 
+    /// Other names for what is in it, so that Find knows them.
+    pub fn words(self) -> &'static str {
+        match self {
+            Page::Looks => {
+                "theme themes dark light colour color text size font zoom density compact spacing motion animation wallpaper background picture"
+            }
+            Page::Agents => {
+                "default model effort instructions prompt worktree copy branch proof report workers"
+            }
+            Page::Notices => "notification notifications alert alerts sound mute bell",
+            Page::Window => "tray startup autostart boot close quit sidebar terminal font editor",
+            Page::Keys => "keyboard hotkey hotkeys keys bindings",
+            Page::Others => "mcp server claude codex connect permission level",
+            Page::Storage => "storage data delete forget clear privacy days disk space",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Looks => "Looks",
@@ -279,15 +296,18 @@ impl Alibi {
     fn choice(title: &str, help: &str, control: impl IntoElement, p: &Palette) -> Div {
         div()
             .flex()
+            // The control goes under its name when both do not fit.
+            .flex_wrap()
             .items_center()
-            .gap(px(20.))
+            .gap_x(px(20.))
+            .gap_y(px(9.))
             .py(px(12.))
             .border_b_1()
             .border_color(p.line)
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(210.))
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
@@ -302,7 +322,7 @@ impl Alibi {
                         )
                     }),
             )
-            .child(div().flex_none().child(control))
+            .child(div().max_w_full().child(control))
     }
 
     /// The same, to pick one of a few.
@@ -322,7 +342,7 @@ impl Alibi {
                     .on_click(cx.listener(move |this, _, _, cx| this.change(|s| set(s, value), cx)))
             })
             .collect();
-        div().flex().gap(px(6.)).children(chips)
+        div().flex().flex_wrap().gap(px(6.)).children(chips)
     }
 
     fn on_off(

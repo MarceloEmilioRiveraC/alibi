@@ -16,6 +16,7 @@ use crate::live::{Start, folder_name, returned};
 use crate::menu::Undo;
 use crate::motion::drop_in;
 use crate::prefs::{Page, Prefs};
+use crate::remarks::Spot;
 use crate::settings::Closing;
 use crate::theme::px;
 use crate::theme::*;
@@ -85,11 +86,13 @@ pub const LEADERS: [(&str, &str); 3] = [
 ];
 
 /// Something written and not sent yet.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Draft {
     /// To send the work of a task back, or to answer what it asks.
     Note(Id, bool),
     Letter(Id),
+    /// About a line of what a task changed.
+    Remark(Id, Spot),
 }
 
 /// Where the usual choice is in a list.
@@ -122,9 +125,21 @@ impl Alibi {
     }
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Overlay::New { name, task, .. }) = &self.overlay {
+            let blank =
+                name.read(cx).value().trim().is_empty() && task.read(cx).value().trim().is_empty();
+            self.kept_new = self.overlay.take().filter(|_| !blank);
+        }
         self.overlay = None;
-        self.remarking = None;
-        // Closing by mistake does not throw away what somebody wrote.
+        self.put_aside(cx);
+        self.take_keys(window, cx);
+        cx.notify();
+    }
+
+    /// Closing by mistake, or going to look at something else, does not throw away what somebody
+    /// wrote.
+    pub fn put_aside(&mut self, cx: &App) {
+        self.put_remark_aside(cx);
         if let (Some(note), Some(task)) = (self.note.take(), self.task) {
             let text = note.read(cx).value().to_string();
             self.drafts
@@ -135,8 +150,6 @@ impl Alibi {
             self.drafts.insert(Draft::Letter(agent), text);
         }
         self.drafts.retain(|_, text| !text.trim().is_empty());
-        self.take_keys(window, cx);
-        cx.notify();
     }
 
     // ---- find or run
@@ -179,7 +192,11 @@ impl Alibi {
         let mut items: Vec<Item> = Vec::new();
         for a in self.waiting_for_you() {
             let asked = format!("{}: {}", a.name, self.doing_now(a));
-            items.push(item("question", &asked, "Answer".into(), Run::Answer(a.id)));
+            let how = match self.world.decision(a.id) {
+                Some(_) => "Decide",
+                None => "Answer",
+            };
+            items.push(item("question", &asked, how.into(), Run::Answer(a.id)));
         }
         for (t, v) in self.world.review_queue() {
             items.push(item(
@@ -203,7 +220,7 @@ impl Alibi {
         }
         items.push(item(
             "gear",
-            "Settings",
+            "Settings, how it looks",
             hint("settings"),
             Run::Settings(Page::Looks),
         ));
@@ -218,6 +235,7 @@ impl Alibi {
             ),
             ("keys", "Shortcuts", "keys", Page::Keys),
             ("open", "Let other agents in", "", Page::Others),
+            ("folder", "History on this computer", "", Page::Storage),
         ] {
             let key = if key.is_empty() {
                 String::new()
@@ -252,7 +270,11 @@ impl Alibi {
             .map(Into::into)
             .collect();
         items.retain(|i| {
-            let text = format!("{} {}", i.label, i.detail).to_lowercase();
+            let also = match i.run {
+                Run::Settings(page) => page.words(),
+                _ => "",
+            };
+            let text = format!("{} {} {also}", i.label, i.detail).to_lowercase();
             words.iter().all(|w| text.contains(w))
         });
         items
@@ -302,6 +324,13 @@ impl Alibi {
             );
             cx.notify();
             return;
+        }
+        if let Some(kept) = self.kept_new.take() {
+            if let Overlay::New { name, .. } = &kept {
+                name.update(cx, |n, cx| n.focus(window, cx));
+            }
+            self.overlay = Some(kept);
+            return cx.notify();
         }
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("What is it for? Optional"));
         name.update(cx, |n, cx| n.focus(window, cx));
@@ -389,6 +418,7 @@ impl Alibi {
             self.settings.save(&self.data);
             let effort = if local { String::new() } else { effort };
             self.start_lead(folder, name, task, local, effort, own_copy);
+            self.overlay = None;
             return self.close_overlay(window, cx);
         }
         let start = Start {
@@ -407,6 +437,7 @@ impl Alibi {
         let (from, name) = (start.folder.clone(), start.name.clone());
         let copy =
             cx.background_spawn(async move { crate::crew::own_place(&from, &worktrees, &name) });
+        self.overlay = None;
         self.close_overlay(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let copy = copy.await;
@@ -427,6 +458,7 @@ impl Alibi {
     // ---- send back
 
     pub fn write_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_half_said(cx);
         let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)) else {
             return;
         };
@@ -456,6 +488,7 @@ impl Alibi {
         cx: &mut Context<Self>,
     ) {
         self.note_answers = answers;
+        self.undo = None;
         // What was half written the last time, if it was not sent.
         let text = (self.task.map(|id| Draft::Note(id, answers)))
             .and_then(|key| self.drafts.remove(&key))
@@ -512,7 +545,7 @@ impl Alibi {
         }
         if told {
             self.accept(cx);
-            self.undo = Some((Undo::Sent(agent), now()));
+            self.did(Undo::Sent(agent));
         } else if self.problem.is_none() {
             let lead = self.lead_of(agent);
             self.resume(lead, Some(text), window, cx);
@@ -707,6 +740,8 @@ impl Alibi {
                         96.
                     },
                 ))
+                .pb(px(20.))
+                .px(px(14.))
                 .bg(black().opacity(if p.dark { 0.5 } else { 0.22 }))
                 .on_click(cx.listener(|this, _, window, cx| this.close_overlay(window, cx)))
                 .child(drop_in(
@@ -717,7 +752,9 @@ impl Alibi {
                         .flex()
                         .flex_col()
                         .w(px(width))
-                        .max_h(relative(0.92))
+                        .max_w_full()
+                        .max_h_full()
+                        .min_h_0()
                         .rounded(px(12.))
                         .border_1()
                         .border_color(p.line)
@@ -792,7 +829,8 @@ impl Alibi {
                                     14.,
                                     match item.icon {
                                         "proven" => p.good,
-                                        "outdated" | "unproven" => p.warn,
+                                        "outdated" | "unproven" => p.doubt(),
+                                        "question" if !item.detail.is_empty() => p.warn,
                                         "failed" => p.bad,
                                         _ => p.muted,
                                     },
@@ -1076,18 +1114,27 @@ impl Alibi {
                 .py(px(14.))
                 .border_t_1()
                 .border_color(p.line)
+                .items_center()
+                .when(!ready, |d| {
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(p.muted)
+                            .child("Choose a folder first"),
+                    )
+                })
                 .child(
                     button("no", "close", "Cancel", "Esc", false, &p).on_click(
                         cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                     ),
                 )
-                .when(ready, |d| {
-                    d.child(
-                        button("start", "terminal", "Start session", "Enter", true, &p).on_click(
-                            cx.listener(|this, _, window, cx| this.start_new(window, cx)),
-                        ),
-                    )
-                }),
+                .child(
+                    button("start", "terminal", "Start session", "Enter", ready, &p)
+                        .when(!ready, |b| b.opacity(0.5))
+                        // Without a folder it asks for one.
+                        .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
+                ),
         )
     }
 

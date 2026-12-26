@@ -118,7 +118,16 @@ impl Alibi {
         let next = at.map_or(0, |at| (at + 1) % all.len().max(1));
         if let Some(id) = all.get(next) {
             self.answering = Some(*id);
+            self.problem = None;
             self.answer(*id, window, cx);
+            // Enter answers, unless a terminal is there to write in.
+            if self.terminal.is_none() || self.view != View::Agents {
+                // Once the new page has taken the keyboard.
+                cx.on_next_frame(window, |this, window, cx| {
+                    this.to_answer.focus(window, cx);
+                    cx.notify();
+                });
+            }
         }
     }
 
@@ -356,17 +365,19 @@ impl Alibi {
         let shown = shown.is_some_and(|id| g.sessions.contains(&self.lead_of(id)));
         let open = !words.is_empty() || self.is_unfolded(&g.key, shown || !g.is_quiet());
         let project = g.project.and_then(|id| self.world.projects.get(&id));
+        let id = g.project;
         let (word, color) = match g.standing {
             // Closed, it still says what is the most urgent inside.
             s if !open && s.is_pending() && s != Standing::Proven => {
                 (standing_word(s).to_string(), standing_color(s, &p))
             }
+            // Groups by day or state are only a heading.
+            _ if id.is_none() => ((g.sessions.len() + g.more).to_string(), p.muted),
             _ if g.working > 0 => (format!("{} working", g.working), p.muted),
             _ if g.is_quiet() => ("quiet".into(), p.muted),
             _ => (String::new(), p.muted),
         };
         let key = g.key.clone();
-        let id = g.project;
         let head = div()
             .id(SharedString::from(g.key.clone()))
             .named(format!("{}, {word}", g.title), &p)
@@ -605,7 +616,15 @@ impl Alibi {
                         .ml(px(22.))
                         .border_l_1()
                         .border_color(p.line)
-                        .children(crew.into_iter().map(|w| self.crew_row(w, cx)))
+                        .children(
+                            // In Review the finished ones are in the list above.
+                            crew.into_iter()
+                                .filter(|w| {
+                                    let s = self.now_all.standing(*w);
+                                    self.view != View::Review || s.waits() || !s.is_pending()
+                                })
+                                .map(|w| self.crew_row(w, cx)),
+                        )
                         .when(rest > 0, |d| {
                             let text = match busy {
                                 n if n == rest => format!("{rest} more, all working"),
@@ -707,7 +726,10 @@ impl Alibi {
                             .justify_between()
                             .text_size(px(12.))
                             .text_color(p.muted)
-                            .child(div().text_color(p.words(v)).child(verdict_word(v)))
+                            .child(match self.world.decision(t.agent_id) {
+                                Some(_) => div().text_color(p.warn).child("Asks you"),
+                                None => div().text_color(p.words(v)).child(verdict_word(v)),
+                            })
                             .child(ago(t.finished_at.unwrap_or(t.created_at), self.now)),
                     ),
             )

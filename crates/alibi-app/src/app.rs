@@ -47,6 +47,7 @@ actions!(
         Accept,
         SendBack,
         CheckAgain,
+        Comment,
         GoBack,
         GoForward,
         ShowWork,
@@ -156,6 +157,15 @@ pub struct Alibi {
     pub note_answers: bool,
     /// What was closed before it was sent.
     pub drafts: HashMap<Draft, String>,
+    /// What can be taken back, the last one at the end.
+    pub done: Vec<Undo>,
+    /// A New session sheet that was closed with something written in it.
+    pub kept_new: Option<Overlay>,
+    /// The line of the open change that the keyboard is on.
+    pub line: Option<usize>,
+    pub page_scroll: UniformListScrollHandle,
+    /// The button that answers what an agent asks.
+    pub to_answer: FocusHandle,
     /// Said about lines of a change, by task, until the work goes back.
     pub remarks: HashMap<Id, Vec<Remark>>,
     pub remarking: Option<Writing>,
@@ -302,6 +312,11 @@ impl Alibi {
             note: None,
             note_answers: false,
             drafts: HashMap::new(),
+            done: Vec::new(),
+            kept_new: None,
+            line: None,
+            page_scroll: UniformListScrollHandle::new(),
+            to_answer: cx.focus_handle(),
             remarks: HashMap::new(),
             remarking: None,
             crew: Crew::default(),
@@ -392,6 +407,7 @@ impl Alibi {
     pub fn pick_claim(&mut self, index: usize, cx: &mut Context<Self>) {
         self.claim = index;
         self.run = 0;
+        self.line = None;
         cx.notify();
     }
 
@@ -452,6 +468,7 @@ impl Alibi {
     }
 
     pub fn open_task(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.put_aside(cx);
         self.task = Some(id);
         // Seeing it work says more than anything else, so that comes first.
         let filmed = |c: &Claim| {
@@ -461,7 +478,7 @@ impl Alibi {
         let claims = self.world.claims(id);
         self.claim = claims.iter().position(filmed).unwrap_or(0);
         self.run = 0;
-        self.note = None;
+        self.line = None;
         self.view = View::Review;
         cx.notify();
     }
@@ -484,6 +501,9 @@ impl Alibi {
     }
 
     fn step_claim(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.step_line(by) {
+            return cx.notify();
+        }
         let task = self.task.and_then(|t| self.world.tasks.get(&t));
         let total = task.map_or(0, |t| {
             self.world.claims(t.id).len() + usize::from(self.world.edited(t))
@@ -495,12 +515,39 @@ impl Alibi {
 
     /// Accepts the open task, and says so with a stamp.
     pub fn stamp(&mut self, cx: &mut Context<Self>) {
+        let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)) else {
+            return;
+        };
+        if let Some(why) = self.doubts(task).filter(|_| !self.is_sure(task.id)) {
+            self.did(Undo::Sure(task.id, why));
+            return cx.notify();
+        }
         self.stamped = self.task;
         let queue = self.world.review_queue();
         let at = queue.iter().position(|(t, _)| Some(t.id) == self.task);
         self.gap = at.and_then(|at| Some((at, self.places.height("queue", at)?)));
-        self.undo = self.task.map(|id| (Undo::Accepted(id), now()));
+        self.task
+            .into_iter()
+            .for_each(|id| self.did(Undo::Accepted(id)));
         self.accept(cx);
+    }
+
+    /// Why somebody might regret accepting this.
+    fn doubts(&self, task: &alibi_core::Task) -> Option<String> {
+        let said = self.remarks.get(&task.id).map_or(0, Vec::len) + self.half_said(task.id);
+        if said > 0 {
+            let comments = crate::ui::count(said, "comment", "comments");
+            return Some(format!("You have {comments} that the agent has not read."));
+        }
+        if self.world.decision(task.agent_id).is_some() {
+            return Some("It asks you something first.".into());
+        }
+        match self.world.verdict(task) {
+            Verdict::Proven => None,
+            Verdict::Failed => Some("A check failed.".into()),
+            Verdict::Outdated => Some("The code changed after it was checked.".into()),
+            Verdict::Unproven => Some("Nothing shows that it works.".into()),
+        }
     }
 
     /// Marks the open task as reviewed and moves to the next one.
@@ -710,6 +757,7 @@ impl Render for Alibi {
             .on_action(cx.listener(|this, _: &Leave, window, cx| {
                 this.looking_for = None;
                 this.menu = None;
+                this.line = None;
                 this.take_keys(window, cx);
                 cx.notify();
             }))
@@ -734,6 +782,9 @@ impl Render for Alibi {
             .on_action(cx.listener(|this, _: &Accept, _, cx| {
                 tap("accept", cx);
                 this.stamp(cx);
+            }))
+            .on_action(cx.listener(|this, _: &Comment, window, cx| {
+                this.comment_here(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go(-1, cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go(1, cx)))
