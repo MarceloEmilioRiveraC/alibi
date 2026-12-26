@@ -7,6 +7,7 @@ use gpui_kit::*;
 
 use crate::app::Alibi;
 use crate::keys::hint;
+use crate::menu::Undo;
 use crate::motion::*;
 use crate::strip::*;
 use crate::theme::px;
@@ -128,6 +129,12 @@ impl Alibi {
             let things = count(missing, "thing", "things");
             format!("The agent says it left {things} missing or not checked.")
         });
+        let accepted = task
+            .reviewed_at
+            .map(|at| format!("You accepted this {}.", ago(at, self.now)));
+        let took = accepted.is_some();
+        // While writing in a short window, there is only room for what is written.
+        let room = !(narrow && self.is_writing() && window.viewport_size().height < px(700.));
         let asks = self.world.decision(by).is_some();
         // Until the user is on that change, accepting is not what comes next.
         let read_first = rewritten.is_some() && self.claim + 1 != rows;
@@ -278,9 +285,14 @@ impl Alibi {
                                                     );
                                                     spoken("verdict", all).child(text)
                                                 })
-                                                .children(left.map(|text| {
-                                                    div().mt(px(2.)).text_color(p.muted).child(text)
-                                                }))
+                                                .children(accepted.into_iter().chain(left).map(
+                                                    |text| {
+                                                        div()
+                                                            .mt(px(2.))
+                                                            .text_color(p.muted)
+                                                            .child(text)
+                                                    },
+                                                ))
                                                 .children(rewritten.map(|text| {
                                                     div()
                                                         .id("rewritten")
@@ -330,20 +342,33 @@ impl Alibi {
                                 .py(px(if narrow { 9. } else { 14. }))
                                 .border_t_1()
                                 .border_color(p.line)
-                                .child(
-                                    button(
-                                        "accept",
-                                        "seal",
-                                        last_word,
-                                        &hint("accept"),
-                                        verdict == Verdict::Proven
-                                            && !read_first
-                                            && said == 0
-                                            && !asks,
-                                        &p,
+                                .when(took, |d| {
+                                    d.child(
+                                        button("unaccept", "back", "Take it back", "", false, &p)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(what) = this.unaccept(id, cx) {
+                                                    this.did(Undo::Said(what));
+                                                }
+                                                cx.notify();
+                                            })),
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| this.stamp(cx))),
-                                )
+                                })
+                                .when(!took, |d| {
+                                    d.child(
+                                        button(
+                                            "accept",
+                                            "seal",
+                                            last_word,
+                                            &hint("accept"),
+                                            verdict == Verdict::Proven
+                                                && !read_first
+                                                && said == 0
+                                                && !asks,
+                                            &p,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| this.stamp(cx))),
+                                    )
+                                })
                                 .child(
                                     button(
                                         "again",
@@ -383,7 +408,7 @@ impl Alibi {
                         )
                     }),
             )
-            .child(self.proof(&task, picked.as_ref(), narrow, window, cx))
+            .children(room.then(|| self.proof(&task, picked.as_ref(), narrow, window, cx)))
             .into_any_element()
     }
 

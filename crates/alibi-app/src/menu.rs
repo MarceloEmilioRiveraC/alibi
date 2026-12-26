@@ -137,6 +137,18 @@ impl Alibi {
         self.did(Undo::Archived(id));
     }
 
+    /// Work that was accepted waits for review again. Gives what to say of it.
+    pub fn unaccept(&mut self, id: Id, cx: &mut Context<Self>) -> Option<String> {
+        let mut task = self.world.tasks.get(&id)?.clone();
+        let what = format!("\u{201c}{}\u{201d} is not accepted any more.", task.title);
+        task.reviewed_at = None;
+        self.record(vec![Change::Task(task)]);
+        self.done
+            .retain(|u| !matches!(u, Undo::Accepted(of) if *of == id));
+        self.open_task(id, cx);
+        Some(what)
+    }
+
     pub fn take_back(&mut self, cx: &mut Context<Self>) {
         // What was just said cannot be taken back, and the user does not mean something older.
         if let Some((last, at)) = &self.undo
@@ -153,13 +165,7 @@ impl Alibi {
                 let name = self.world.agents.get(&id).map(|a| a.name.clone());
                 name.map(|name| format!("\u{201c}{name}\u{201d} is in the list again."))
             }
-            Some(Undo::Accepted(id)) => self.world.tasks.get(&id).cloned().map(|mut task| {
-                let what = format!("\u{201c}{}\u{201d} is not accepted any more.", task.title);
-                task.reviewed_at = None;
-                self.record(vec![Change::Task(task)]);
-                self.open_task(id, cx);
-                what
-            }),
+            Some(Undo::Accepted(id)) => self.unaccept(id, cx),
             Some(Undo::Unsaid(task, remark)) => {
                 self.remarks.entry(task).or_default().push(remark);
                 self.keep_words(cx);

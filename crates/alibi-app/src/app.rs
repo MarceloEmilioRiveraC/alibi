@@ -182,6 +182,10 @@ pub struct Alibi {
     pub let_go: bool,
     /// The work whose changes were on the page.
     pub seen: HashSet<Id>,
+    /// Since when the window is not the one in use.
+    pub left_at: Option<Millis>,
+    /// The list goes to the agent that was opened from somewhere else.
+    pub show_agent: bool,
     /// Files of a change that they marked as read, by task and what the change says of them.
     pub read: HashSet<(Id, u64)>,
     /// Work that git is putting in a commit now.
@@ -360,6 +364,8 @@ impl Alibi {
             kept_words: words.new.clone(),
             let_go: true,
             seen: HashSet::new(),
+            left_at: None,
+            show_agent: false,
             read: HashSet::new(),
             committing: HashSet::new(),
             files: None,
@@ -414,8 +420,19 @@ impl Alibi {
             this.opening = Some(start);
         }
         this.set_behind(window, cx);
+        if options.demo > 0 {
+            // To show what coming back looks like.
+            this.timeline.away = Some(now() - 4 * 60_000);
+        }
         // Back from an editor, a look may have changed.
         cx.observe_window_activation(window, |this, window, cx| {
+            // A moment in another window is not being away.
+            let since = |at: &Millis| now() - *at > 3 * 60_000;
+            if !window.is_window_active() {
+                this.left_at.get_or_insert_with(now);
+            } else if let Some(at) = this.left_at.take().filter(since) {
+                this.timeline.away = Some(at);
+            }
             if window.is_window_active() {
                 // Also when another Alibi, started again, brought this one back.
                 this.calls.hidden = false;
@@ -615,6 +632,10 @@ impl Alibi {
         let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)) else {
             return;
         };
+        if task.reviewed_at.is_some() {
+            self.did(Undo::Said("You accepted this already.".into()));
+            return cx.notify();
+        }
         if let Some(why) = self.doubts(task).filter(|why| !self.is_sure(task.id, why)) {
             self.did(Undo::Sure(task.id, why));
             return cx.notify();

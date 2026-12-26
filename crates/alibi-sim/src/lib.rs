@@ -333,6 +333,12 @@ impl Simulator {
                 ("claude", "Sonnet 5.6"),
                 ("codex", "devstral"),
             ][i % 3];
+            // Only a session of Claude Code asks for permission.
+            let asks = [FINISHED.len(), FINISHED.len() + 4].map(|n| n + parents.len());
+            let (kind, model) = match asks.contains(&i) {
+                true => ("claude", "Sonnet 5.6"),
+                false => (kind, model),
+            };
             let title = match i - parents.len() {
                 n if n < FINISHED.len() => FINISHED[n].0,
                 n => TITLES[(n - FINISHED.len()) % TITLES.len()],

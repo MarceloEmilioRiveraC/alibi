@@ -316,6 +316,20 @@ impl Alibi {
                 .iter()
                 .any(|(t, _)| t.agent_id == a.id && t.title == a.name)
         };
+        let accepted = self.world.tasks.values().rev();
+        for t in accepted.filter(|t| t.reviewed_at.is_some()).take(60) {
+            let verdict = self.world.verdict(t);
+            let state = match verdict {
+                Verdict::Proven => "Accepted".to_string(),
+                v => format!("Accepted, {}", verdict_word(v).to_lowercase()),
+            };
+            items.push(item(
+                verdict_name(verdict),
+                &t.title,
+                state,
+                Run::Task(t.id),
+            ));
+        }
         for a in self.world.agents.values().rev().filter(|a| !shown(a)) {
             let state = format!("Agent, {}", state_word(a.state).to_lowercase());
             items.push(item("terminal", &a.name, state, Run::Agent(a.id)));
@@ -620,10 +634,14 @@ impl Alibi {
         let note = cx.new(|cx| {
             TextareaState::new(window, cx)
                 // A short window keeps room for the buttons.
-                .rows(match window.viewport_size().height < px(620.) {
-                    true => 3,
-                    false => 7,
-                })
+                .rows(
+                    match window.viewport_size().height < px(620.)
+                        && window.viewport_size().width >= px(1120.)
+                    {
+                        true => 3,
+                        false => 7,
+                    },
+                )
                 .default_value(text.clone())
         });
         note.update(cx, |n, cx| {

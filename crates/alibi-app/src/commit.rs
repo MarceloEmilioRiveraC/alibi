@@ -27,26 +27,36 @@ pub struct Commit {
     /// The files that stay out.
     left_out: BTreeSet<String>,
     problem: Option<String>,
+    /// When they were told what is wrong with this work. A second press goes on.
+    told: Option<Millis>,
     _heard: Subscription,
 }
 
 /// The title, and under it every claim with what backs it.
 fn message(world: &World, task: &Task) -> String {
     let mut out = task.title.trim().to_string();
-    let mut checked = Vec::new();
+    let (mut checked, mut not) = (Vec::new(), Vec::new());
     for claim in world.claims(task.id) {
-        if world.claim_verdict(task, claim.id) != Verdict::Proven || world.is_look(claim.id) {
+        if world.is_look(claim.id) {
             continue;
         }
         let evidence = world.evidence(claim.id).iter();
         let newest = evidence.max_by_key(|e| (e.created_at, e.id));
-        checked.push(match newest {
-            Some(e) => format!("- {} ({})", claim.text, e.summary),
-            None => format!("- {}", claim.text),
-        });
+        let said = newest.map_or("nothing was run", |e| &*e.summary);
+        let line = |but: &str| format!("- {} ({said}{but})", claim.text);
+        match world.claim_verdict(task, claim.id) {
+            Verdict::Proven => checked.push(line("")),
+            Verdict::Failed => not.push(format!("- FAILED: {} ({said})", claim.text)),
+            Verdict::Outdated => not.push(line(", but the code changed later")),
+            Verdict::Unproven => not.push(line("")),
+        }
     }
     if !checked.is_empty() {
         out += &format!("\n\nChecked:\n{}", checked.join("\n"));
+    }
+    // Whoever reads the history has the right to know this too.
+    if !not.is_empty() {
+        out += &format!("\n\nNot shown to work:\n{}", not.join("\n"));
     }
     out
 }
@@ -86,7 +96,8 @@ impl Alibi {
             }
         });
         let demo = self.is_demo().then(|| {
-            let (branch, files) = ("alibi/fix-the-cart".to_string(), files.clone());
+            let words = task.title.to_lowercase().replace(' ', "-");
+            let (branch, files) = (format!("alibi/{words}"), files.clone());
             let left = Vec::new();
             Ok(Ready {
                 branch,
@@ -103,6 +114,7 @@ impl Alibi {
             ready: demo,
             left_out: BTreeSet::new(),
             problem: None,
+            told: None,
             _heard: heard,
         }));
         cx.notify();
@@ -135,6 +147,10 @@ impl Alibi {
 
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let demo = self.is_demo();
+        let Some(Overlay::Commit(c)) = &self.overlay else {
+            return;
+        };
+        let doubts = self.commit_doubts(c.task);
         let Some(Overlay::Commit(c)) = &mut self.overlay else {
             return;
         };
@@ -151,6 +167,11 @@ impl Alibi {
         c.problem = match (message.is_empty(), files.is_empty()) {
             (true, _) => Some("Say what the commit is about.".into()),
             (_, true) => Some("Choose at least one file.".into()),
+            // A key that is held down does not answer that.
+            _ if !doubts.is_empty() && c.told.is_none_or(|at| now() - at < 300) => {
+                c.told.get_or_insert_with(now);
+                Some("Press Commit again to commit it like this.".into())
+            }
             _ if demo => Some("This is the demo, so there is no git behind it.".into()),
             _ => None,
         };
@@ -195,6 +216,36 @@ impl Alibi {
         .detach();
     }
 
+    /// What they should know before it is in the history of the project, and the icon of each.
+    fn commit_doubts(&self, task: Id) -> Vec<(&'static str, String)> {
+        let Some(task) = self.world.tasks.get(&task) else {
+            return Vec::new();
+        };
+        let verdict = self.world.verdict(task);
+        let mut all = Vec::new();
+        match verdict {
+            Verdict::Proven => {}
+            Verdict::Failed => all.push("A check of this work failed."),
+            Verdict::Outdated => all.push("The code changed after it was checked."),
+            Verdict::Unproven => all.push("Nothing shows that this work does what it says."),
+        }
+        let mut all: Vec<_> = (all.into_iter())
+            .map(|text| (verdict_name(verdict), text.to_string()))
+            .collect();
+        let diff = self.diffs.get(&task.id);
+        if let Some([one, more @ ..]) = diff.map(|d| d.rewritten_tests()).as_deref() {
+            let also = match more.len() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            all.push((
+                "file",
+                format!("It also rewrote a test: {one}{also}. A pass says less until you read it."),
+            ));
+        }
+        all
+    }
+
     pub fn draw_commit(&self, c: &Commit, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
         let ready = c.ready.as_ref().and_then(|r| r.as_ref().ok());
@@ -203,14 +254,7 @@ impl Alibi {
             Some("") | None => "Commit".to_string(),
             Some(branch) => format!("Commit on {branch}"),
         };
-        // What the user should know before it is in the history of the project.
-        let task = self.world.tasks.get(&c.task);
-        let doubt = task.and_then(|t| match self.world.verdict(t) {
-            Verdict::Proven => None,
-            Verdict::Failed => Some("A check of this work failed."),
-            Verdict::Outdated => Some("The code changed after it was checked."),
-            Verdict::Unproven => Some("Nothing shows that this work does what it says."),
-        });
+        let doubts = self.commit_doubts(c.task);
         let about = match &c.ready {
             None => "Asking git".to_string(),
             Some(Err(why)) => why.clone(),
@@ -250,15 +294,16 @@ impl Alibi {
             .p(px(24.))
             .child(Self::sheet_title(&title))
             .child(div().mt(px(6.)).text_color(p.muted).child(about))
-            .children(doubt.map(|text| {
+            .children(doubts.into_iter().map(|(name, text)| {
+                let color = if name == "failed" { p.bad } else { p.warn };
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .mt(px(10.))
-                    .text_color(p.warn)
-                    .child(icon("unproven", 14., p.warn))
-                    .child(text)
+                    .text_color(color)
+                    .child(icon(name, 14., color))
+                    .child(div().flex_1().min_w_0().child(text))
             }))
             .when(writes, |d| {
                 d.child(div().mt(px(14.)).child(Textarea::new(&c.message)))
@@ -338,7 +383,11 @@ impl Alibi {
                     .gap(px(8.))
                     .pt(px(16.))
                     .when(can, |d| {
-                        let word = if busy { "Committing" } else { "Commit" };
+                        let word = match busy {
+                            true => "Committing",
+                            false if c.told.is_some() => "Commit anyway",
+                            false => "Commit",
+                        };
                         d.child(
                             button("commit-now", "commit", word, "Ctrl Enter", true, &p)
                                 .when(busy, |b| b.opacity(0.6))
@@ -377,7 +426,8 @@ mod tests {
             )
         );
         let failed = of("Reject expired coupons");
-        assert!(!failed.contains("1 failed"), "{failed}");
-        assert_eq!(of("Make search twice as fast"), "Make search twice as fast");
+        assert!(failed.contains("Not shown to work:\n- FAILED: All tests pass (npm test"));
+        let unproven = of("Make search twice as fast");
+        assert!(!unproven.contains("Checked:") && unproven.contains("Not shown to work:"));
     }
 }

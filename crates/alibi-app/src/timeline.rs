@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use alibi_core::*;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -24,6 +25,10 @@ pub struct Timeline {
     /// The moment being looked at. `None` is the present.
     pub marker: Option<Millis>,
     pub playing: bool,
+    /// When they left the last time that they were away.
+    pub away: Option<Millis>,
+    /// Everything that happened, and not only the last of it.
+    all_news: bool,
     /// As much time as everybody on the page needs.
     whole: bool,
     area: Bounds<Pixels>,
@@ -36,6 +41,8 @@ impl Default for Timeline {
             end: None,
             marker: None,
             playing: false,
+            away: None,
+            all_news: false,
             whole: false,
             area: Bounds::default(),
         }
@@ -349,12 +356,33 @@ impl Alibi {
                 })
             };
             if let Some(at) = t.finished_at.filter(within) {
-                let what = format!("finished \u{201c}{}\u{201d}", t.title);
-                add(at, what, ("ring", p.text));
+                let v = self.world.verdict(t);
+                let (how, look) = match v {
+                    _ if self.world.claims(t.id).is_empty() && !self.world.edited(t) => {
+                        ("", ("ring", p.muted))
+                    }
+                    Verdict::Proven => (", proven", (verdict_name(v), p.verdict(v))),
+                    Verdict::Failed => (", and a check failed", (verdict_name(v), p.verdict(v))),
+                    Verdict::Outdated => (
+                        ", and the code changed later",
+                        (verdict_name(v), p.verdict(v)),
+                    ),
+                    Verdict::Unproven => (", without evidence", (verdict_name(v), p.verdict(v))),
+                };
+                add(
+                    at,
+                    format!("finished \u{201c}{}\u{201d}{how}", t.title),
+                    look,
+                );
             }
             if let Some(at) = t.reviewed_at.filter(within) {
-                let what = format!("\u{201c}{}\u{201d} was accepted", t.title);
-                add(at, what, ("seal", p.good));
+                let v = self.world.verdict(t);
+                let (how, color) = match v {
+                    Verdict::Proven => (String::new(), p.good),
+                    v => (format!(", {}", verdict_word(v).to_lowercase()), p.warn),
+                };
+                let what = format!("\u{201c}{}\u{201d} was accepted{how}", t.title);
+                add(at, what, ("seal", color));
             }
             for claim in self.world.claims(t.id) {
                 for e in self.world.evidence(claim.id) {
@@ -406,6 +434,67 @@ impl Alibi {
             then.push(format!("{waiting} waiting for you"));
         }
         let more = all.len().saturating_sub(fits);
+        let open = self.timeline.all_news && more > 0;
+        // Between what they saw and what they did not.
+        let away = self.timeline.away.map(|left| {
+            let new = all.iter().take_while(|n| n.at > left).count();
+            (new, format!("You left at {}", clock(left, self.zone_min)))
+        });
+        let shown = if open { all.len().min(300) } else { fits };
+        let tall = window.viewport_size().height * 0.4;
+        let quiet = all.is_empty();
+        let rows = all.into_iter().take(shown).enumerate().map(|(i, n)| {
+            let name = self.world.agents.get(&n.agent).map(|a| a.name.clone());
+            let name = name.unwrap_or_default();
+            let (agent, task) = (n.agent, n.task);
+            let row = div()
+                .id(("news", i))
+                .named(format!("{name} {}, {}", n.what, ago(n.at, self.now)), &p)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .child(
+                    div()
+                        .w(px(40.))
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(p.muted)
+                        .child(clock(n.at, self.zone_min)),
+                )
+                .child(icon(n.look.0, 14., n.look.1))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(200.))
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(n.what))
+                .on_click(cx.listener(move |this, _, window, cx| match task {
+                    Some(task) => this.open_task(task, cx),
+                    None => this.open_agent(agent, window, cx),
+                }));
+            let left = away.as_ref().filter(|(new, _)| *new == i && i > 0);
+            let left = left.map(|(_, text)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .text_size(px(12.))
+                    .text_color(p.info)
+                    .child(text.clone())
+                    .child(div().flex_1().h(px(1.)).bg(p.info.opacity(0.35)))
+            });
+            div().flex_none().children(left).child(in_sight(row))
+        });
         div()
             .flex()
             .flex_col()
@@ -430,12 +519,32 @@ impl Alibi {
                     .when(more > 0, |d| {
                         d.child(
                             div()
+                                .id("all-news")
+                                .named(
+                                    if open {
+                                        "Show fewer"
+                                    } else {
+                                        "Show all of them"
+                                    },
+                                    &p,
+                                )
+                                .px(px(6.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
                                 .text_color(p.muted)
-                                .child(format!("{more} before these")),
+                                .hover(|s| s.bg(p.hover).text_color(p.text))
+                                .child(match open {
+                                    true => "Show fewer".to_string(),
+                                    false => format!("Show {more} before these"),
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.timeline.all_news ^= true;
+                                    cx.notify();
+                                })),
                         )
                     }),
             )
-            .when(all.is_empty(), |d| {
+            .when(quiet, |d| {
                 d.child(
                     div()
                         .px(px(8.))
@@ -443,44 +552,14 @@ impl Alibi {
                         .child("Nobody asked, finished or failed in this time."),
                 )
             })
-            .children(all.into_iter().take(fits).enumerate().map(|(i, n)| {
-                let name = self.world.agents.get(&n.agent).map(|a| a.name.clone());
-                let name = name.unwrap_or_default();
-                let (agent, task) = (n.agent, n.task);
+            .child(
                 div()
-                    .id(("news", i))
-                    .named(format!("{name} {}, {}", n.what, ago(n.at, self.now)), &p)
                     .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.hover))
-                    .child(
-                        div()
-                            .w(px(40.))
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(p.muted)
-                            .child(clock(n.at, self.zone_min)),
-                    )
-                    .child(icon(n.look.0, 14., n.look.1))
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(200.))
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(n.what))
-                    .on_click(cx.listener(move |this, _, window, cx| match task {
-                        Some(task) => this.open_task(task, cx),
-                        None => this.open_agent(agent, window, cx),
-                    }))
-            }))
+                    .flex_col()
+                    .when(open, |d| d.h(tall))
+                    .children(rows)
+                    .overflow_y_scrollbar(),
+            )
     }
 
     fn move_marker(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {

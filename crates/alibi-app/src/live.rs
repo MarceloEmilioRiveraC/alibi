@@ -763,6 +763,7 @@ impl Alibi {
 
     pub fn open_session_of(&mut self, agent: Id, window: &mut Window, cx: &mut Context<Self>) {
         self.agent = Some(agent);
+        self.show_agent = true;
         self.view = View::Agents;
         self.terminal = self.session_of(agent).filter(|_| !self.is_worker(agent));
         self.take_keys(window, cx);

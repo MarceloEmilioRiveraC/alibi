@@ -129,6 +129,20 @@ impl Alibi {
                 .map(|a| a.id)
                 .or(self.rows.first().map(|r| r.0));
         }
+        if std::mem::take(&mut self.show_agent) {
+            let place = |this: &Self| this.rows.iter().position(|(id, _)| Some(*id) == this.agent);
+            for filter in [self.filter, Filter::All, Filter::Earlier] {
+                if place(self).is_some() {
+                    break;
+                }
+                self.filter = filter;
+                self.rows = self.family_order(filter);
+            }
+            if let Some(at) = place(self) {
+                self.agents_scroll
+                    .scroll_to_item(at, ScrollStrategy::Center);
+            }
+        }
         let wide = window.viewport_size().width > px(1080.);
         div()
             .flex()
@@ -520,6 +534,11 @@ impl Alibi {
             .values()
             .rfind(|t| t.agent_id == id && t.finished_at.is_some())
             .map(|t| t.id);
+        let accepted =
+            task.filter(|t| (self.world.tasks.get(t)).is_some_and(|t| t.reviewed_at.is_some()));
+        // It has no line of its own to write in.
+        let inside = (a.kind == "claude" && a.parent_id.is_some() && a.state.is_live())
+            .then_some("It works inside the session that launched it, so that is the one to write to or to stop.");
         let mut files: Vec<(&str, usize)> = Vec::new();
         for path in events
             .iter()
@@ -574,6 +593,7 @@ impl Alibi {
                             )
                             .child(div().mt(px(4.)).text_color(p.muted).child(who(a)))
                             .children(boss.map(|b| div().text_color(p.muted).child(b)))
+                            .children(inside.map(|t| div().mt(px(6.)).text_color(p.muted).child(t)))
                             .children(self.spent(id, &p))
                             .when_some(self.world.question(id), |d, q| {
                                 d.child(
@@ -636,6 +656,16 @@ impl Alibi {
                                     )
                                 },
                             )
+                            .when_some(accepted, |d, t| {
+                                d.child(
+                                    div().flex().mt(px(16.)).child(
+                                        button("see", "seal", "What you accepted", "", false, &p)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_task(t, cx)
+                                            })),
+                                    ),
+                                )
+                            })
                             .when(self.settings.arranged.archived.contains(&id), |d| {
                                 d.child(
                                     div().flex().mt(px(16.)).child(

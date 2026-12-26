@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::app::{Alibi, View};
 use crate::live::folder_name;
+use crate::menu::Undo;
 use crate::overlay::Draft;
 use crate::ui::state_word;
 
@@ -853,6 +854,12 @@ impl Alibi {
     /// Ends what a worker is doing. It can be told to go on later.
     pub fn stop_worker(&mut self, id: Id, cx: &mut Context<Self>) {
         let Some(m) = self.crew.members.get_mut(&id).filter(|m| m.can_stop()) else {
+            if self.is_demo() {
+                self.did(Undo::Said(
+                    "This is the demo, so there is nobody to stop.".into(),
+                ));
+                cx.notify();
+            }
             return;
         };
         m.told.clear();
@@ -867,6 +874,10 @@ impl Alibi {
             at: now(),
         });
         self.record(changes);
+        let name = self.world.agents.get(&id).map_or("It", |a| &a.name);
+        self.did(Undo::Said(format!(
+            "{name} was stopped. Write to it to go on."
+        )));
         cx.notify();
     }
 
@@ -906,11 +917,19 @@ impl Alibi {
             return;
         }
         self.letter = None;
-        if !self.is_demo()
-            && let Err(e) = self.tell_worker(id, text.clone())
-        {
+        let busy = self.crew.is_busy(id);
+        if self.is_demo() {
+            self.did(Undo::Said("This is the demo, so nobody reads it.".into()));
+        } else if let Err(e) = self.tell_worker(id, text.clone()) {
             self.problem = Some(e);
             self.drafts.insert(Draft::Letter(id), text);
+        } else {
+            let when = if busy {
+                "It reads it when its current turn ends."
+            } else {
+                "It starts now."
+            };
+            self.did(Undo::Said(format!("Sent. {when}")));
         }
         self.keep_words(cx);
         self.take_keys(window, cx);
