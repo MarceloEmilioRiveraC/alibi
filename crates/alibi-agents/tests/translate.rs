@@ -328,6 +328,7 @@ fn an_answer_on_another_day_goes_on_with_the_work_it_is_about() {
         created_at: 1,
         finished_at: Some(2),
         reviewed_at: None,
+        outcome: None,
     };
     let mut translator = Translator::new(agent());
     translator.go_on(old.clone());

@@ -129,10 +129,18 @@ impl Alibi {
             let things = count(missing, "thing", "things");
             format!("The agent says it left {things} missing or not checked.")
         });
-        let accepted = task
-            .reviewed_at
-            .map(|at| format!("You accepted this {}.", ago(at, self.now)));
-        let took = accepted.is_some();
+        let took = task.accepted_at().is_some();
+        let accepted = task.reviewed_at.map(|at| {
+            let when = ago(at, self.now);
+            match task.accepted_as().filter(|v| *v != verdict) {
+                _ if !took => format!("You sent this back {when}."),
+                Some(then) => {
+                    let then = verdict_word(then).to_lowercase();
+                    format!("You accepted this {when}. Then it was: {then}.")
+                }
+                None => format!("You accepted this {when}."),
+            }
+        });
         // While writing in a short window, there is only room for what is written.
         let room = !(narrow && self.is_writing() && window.viewport_size().height < px(700.));
         let asks = self.world.decision(by).is_some();

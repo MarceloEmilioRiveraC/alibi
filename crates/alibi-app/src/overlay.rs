@@ -97,6 +97,8 @@ pub enum Draft {
     Letter(Id),
     /// What a commit of that work says.
     Commit(Id),
+    /// What Alibi had written for that commit, to know what the user changed.
+    Made(Id),
     /// About a line of what a task changed.
     Remark(Id, Spot),
 }
@@ -317,8 +319,18 @@ impl Alibi {
                 .any(|(t, _)| t.agent_id == a.id && t.title == a.name)
         };
         let accepted = self.world.tasks.values().rev();
-        for t in accepted.filter(|t| t.reviewed_at.is_some()).take(60) {
-            let verdict = self.world.verdict(t);
+        let words: Vec<String> = (query.to_lowercase().split_whitespace())
+            .map(Into::into)
+            .collect();
+        // To look at the files of all of them on every key would take too long.
+        let named = |t: &alibi_core::Task| {
+            let title = t.title.to_lowercase();
+            !words.is_empty() && words.iter().all(|w| title.contains(w))
+        };
+        let accepted = accepted.filter(|t| t.accepted_at().is_some()).enumerate();
+        let accepted = accepted.filter(|(i, t)| *i < 60 || named(t));
+        for (_, t) in accepted.take(120) {
+            let verdict = t.accepted_as().unwrap_or_else(|| self.world.verdict(t));
             let state = match verdict {
                 Verdict::Proven => "Accepted".to_string(),
                 v => format!("Accepted, {}", verdict_word(v).to_lowercase()),
@@ -334,11 +346,6 @@ impl Alibi {
             let state = format!("Agent, {}", state_word(a.state).to_lowercase());
             items.push(item("terminal", &a.name, state, Run::Agent(a.id)));
         }
-        let words: Vec<String> = query
-            .to_lowercase()
-            .split_whitespace()
-            .map(Into::into)
-            .collect();
         // One or two letters are in the name of every file.
         let files = query.trim().len() > 2;
         items.retain(|i| {
@@ -703,10 +710,10 @@ impl Alibi {
         } else {
             self.remarks.remove(&id);
             if told {
-                self.accept(cx);
+                self.leave(Outcome::SentBack, cx);
                 self.did(Undo::Sent(agent));
             } else {
-                self.mark_reviewed(id);
+                self.mark_reviewed(id, Outcome::SentBack);
                 self.task = None;
                 self.claim = 0;
             }

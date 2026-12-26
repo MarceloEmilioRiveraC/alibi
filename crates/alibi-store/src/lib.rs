@@ -31,7 +31,7 @@ pub struct Store {
     pending: RefCell<HashSet<String>>,
 }
 
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE projects (id INTEGER PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL,
@@ -74,6 +74,9 @@ ALTER TABLE usage ADD COLUMN seven_day_resets INTEGER;
 ALTER TABLE usage ADD COLUMN at INTEGER;
 ";
 
+/// Work that was sent back is not work that was accepted.
+const OUTCOMES: &str = "ALTER TABLE tasks ADD COLUMN outcome TEXT;";
+
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
         let blobs = dir.join("blobs");
@@ -112,6 +115,11 @@ fn migrate(conn: &Connection) -> Result<()> {
     if version < 3 {
         conn.execute_batch(&format!(
             "BEGIN IMMEDIATE; {RESETS} PRAGMA user_version = 3; COMMIT;"
+        ))?;
+    }
+    if version < 4 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {OUTCOMES} PRAGMA user_version = 4; COMMIT;"
         ))?;
     }
     Ok(())

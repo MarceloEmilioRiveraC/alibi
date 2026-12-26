@@ -228,6 +228,10 @@ fn text_end(line: &str, from: usize, rust: bool) -> Option<usize> {
 /// on here, and is left as the next line needs it.
 pub fn inks(line: &str, language: Language, inside: &mut bool) -> Vec<(Range<usize>, Ink)> {
     let mut out: Vec<(Range<usize>, Ink)> = Vec::new();
+    // A file that a program wrote in one line is not read by anybody.
+    if line.len() > 5_000 {
+        return out;
+    }
     let mut at = 0;
     while at < line.len() {
         let rest = &line[at..];

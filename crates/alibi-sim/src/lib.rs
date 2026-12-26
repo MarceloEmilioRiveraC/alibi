@@ -380,6 +380,7 @@ impl Simulator {
                 created_at: agent.started_at,
                 finished_at: finished.then_some(end),
                 reviewed_at: over.then_some(end),
+                outcome: None,
             };
             out.push(Change::Task(task.clone()));
             out.push(self.plan(&agent, index, parents.len(), end, finished));

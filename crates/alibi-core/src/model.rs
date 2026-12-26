@@ -94,6 +94,28 @@ text_enum!(Verdict {
     Proven = "proven",
 });
 
+text_enum!(
+    /// How the user left some work: back with the agent, or accepted with that verdict.
+    Outcome {
+        SentBack = "sent_back",
+        Failed = "failed",
+        Outdated = "outdated",
+        Unproven = "unproven",
+        Proven = "proven",
+    }
+);
+
+impl From<Verdict> for Outcome {
+    fn from(verdict: Verdict) -> Self {
+        match verdict {
+            Verdict::Failed => Self::Failed,
+            Verdict::Outdated => Self::Outdated,
+            Verdict::Unproven => Self::Unproven,
+            Verdict::Proven => Self::Proven,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub id: Id,
@@ -130,6 +152,25 @@ pub struct Task {
     /// Set when the agent says it finished.
     pub finished_at: Option<Millis>,
     pub reviewed_at: Option<Millis>,
+    /// `None` too when an older Alibi wrote it, which did not say.
+    pub outcome: Option<Outcome>,
+}
+
+impl Task {
+    pub fn accepted_at(&self) -> Option<Millis> {
+        self.reviewed_at
+            .filter(|_| self.outcome != Some(Outcome::SentBack))
+    }
+
+    pub fn sent_back_at(&self) -> Option<Millis> {
+        self.reviewed_at
+            .filter(|_| self.outcome == Some(Outcome::SentBack))
+    }
+
+    /// What Alibi said of it when the user accepted it.
+    pub fn accepted_as(&self) -> Option<Verdict> {
+        Verdict::parse(self.outcome?.as_str())
+    }
 }
 
 /// One line of the plan an agent wrote for itself.

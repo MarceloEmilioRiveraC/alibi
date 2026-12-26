@@ -27,8 +27,10 @@ pub struct Commit {
     /// The files that stay out.
     left_out: BTreeSet<String>,
     problem: Option<String>,
-    /// When they were told what is wrong with this work. A second press goes on.
-    told: Option<Millis>,
+    /// When they were told what is wrong with this work, and what. A second press goes on.
+    told: Option<(Millis, Vec<String>)>,
+    /// They wrote the message before the newest check.
+    old: bool,
     _heard: Subscription,
 }
 
@@ -58,7 +60,24 @@ fn message(world: &World, task: &Task) -> String {
     if !not.is_empty() {
         out += &format!("\n\nNot shown to work:\n{}", not.join("\n"));
     }
+    if checked.is_empty() && not.is_empty() {
+        out += "\n\nNot checked: nothing was run or shown.";
+    }
     out
+}
+
+/// What was written, with the newest checks under it. The other is whether they are missing.
+fn renewed(words: String, before: &str, made: &str) -> (String, bool) {
+    // The title is one line, and what Alibi adds goes under it.
+    let checks = |text: &str| text.find("\n\n").unwrap_or(text.len());
+    let (old, new) = (&before[checks(before)..], &made[checks(made)..]);
+    if old == new {
+        return (words, false);
+    }
+    match words.strip_suffix(old) {
+        Some(own) => (format!("{own}{new}"), false),
+        None => (words, true),
+    }
 }
 
 impl Alibi {
@@ -84,7 +103,12 @@ impl Alibi {
         let folder = PathBuf::from(folder);
         let made = message(&self.world, task);
         let words = self.drafts.remove(&Draft::Commit(id));
-        let words = words.unwrap_or_else(|| made.clone());
+        let before = self.drafts.remove(&Draft::Made(id));
+        let before = before.unwrap_or_else(|| made.clone());
+        let (words, old) = match words {
+            Some(words) => renewed(words, &before, &made),
+            None => (made.clone(), false),
+        };
         let message = cx.new(|cx| TextareaState::new(window, cx).rows(7).default_value(words));
         message.update(cx, |m, cx| m.focus(window, cx));
         let heard = cx.subscribe_in(&message, window, |this, _, event, window, cx| {
@@ -92,7 +116,10 @@ impl Alibi {
                 secondary: true, ..
             } = event
             {
-                this.commit(window, cx);
+                // A key that is held down does not answer anything.
+                if std::mem::take(&mut this.let_go) {
+                    this.commit(window, cx);
+                }
             }
         });
         let demo = self.is_demo().then(|| {
@@ -115,6 +142,7 @@ impl Alibi {
             left_out: BTreeSet::new(),
             problem: None,
             told: None,
+            old,
             _heard: heard,
         }));
         cx.notify();
@@ -142,6 +170,8 @@ impl Alibi {
         let text = commit.message.read(cx).value().to_string();
         if text != commit.made {
             self.drafts.insert(Draft::Commit(commit.task), text);
+            let made = commit.made.clone();
+            self.drafts.insert(Draft::Made(commit.task), made);
         }
     }
 
@@ -150,7 +180,8 @@ impl Alibi {
         let Some(Overlay::Commit(c)) = &self.overlay else {
             return;
         };
-        let doubts = self.commit_doubts(c.task);
+        let doubts = self.commit_doubts(c);
+        let doubts: Vec<String> = doubts.into_iter().map(|(_, text)| text).collect();
         let Some(Overlay::Commit(c)) = &mut self.overlay else {
             return;
         };
@@ -167,9 +198,14 @@ impl Alibi {
         c.problem = match (message.is_empty(), files.is_empty()) {
             (true, _) => Some("Say what the commit is about.".into()),
             (_, true) => Some("Choose at least one file.".into()),
-            // A key that is held down does not answer that.
-            _ if !doubts.is_empty() && c.told.is_none_or(|at| now() - at < 300) => {
-                c.told.get_or_insert_with(now);
+            // Two presses in a hurry are one, and what is wrong can change between them.
+            _ if !doubts.is_empty()
+                && (c.told.as_ref())
+                    .is_none_or(|(at, what)| now() - at < 300 || *what != doubts) =>
+            {
+                if c.told.as_ref().is_none_or(|(_, what)| *what != doubts) {
+                    c.told = Some((now(), doubts));
+                }
                 Some("Press Commit again to commit it like this.".into())
             }
             _ if demo => Some("This is the demo, so there is no git behind it.".into()),
@@ -201,6 +237,7 @@ impl Alibi {
                             this.take_keys(window, cx);
                         }
                         this.drafts.remove(&Draft::Commit(id));
+                        this.drafts.remove(&Draft::Made(id));
                         let place = match branch.is_empty() {
                             true => String::new(),
                             false => format!(" on {branch}"),
@@ -217,8 +254,8 @@ impl Alibi {
     }
 
     /// What they should know before it is in the history of the project, and the icon of each.
-    fn commit_doubts(&self, task: Id) -> Vec<(&'static str, String)> {
-        let Some(task) = self.world.tasks.get(&task) else {
+    fn commit_doubts(&self, commit: &Commit) -> Vec<(&'static str, String)> {
+        let Some(task) = self.world.tasks.get(&commit.task) else {
             return Vec::new();
         };
         let verdict = self.world.verdict(task);
@@ -232,6 +269,10 @@ impl Alibi {
         let mut all: Vec<_> = (all.into_iter())
             .map(|text| (verdict_name(verdict), text.to_string()))
             .collect();
+        if commit.old {
+            let text = "The checks changed after you wrote this message.";
+            all.push(("outdated", text.to_string()));
+        }
         let diff = self.diffs.get(&task.id);
         if let Some([one, more @ ..]) = diff.map(|d| d.rewritten_tests()).as_deref() {
             let also = match more.len() {
@@ -254,7 +295,7 @@ impl Alibi {
             Some("") | None => "Commit".to_string(),
             Some(branch) => format!("Commit on {branch}"),
         };
-        let doubts = self.commit_doubts(c.task);
+        let doubts = self.commit_doubts(c);
         let about = match &c.ready {
             None => "Asking git".to_string(),
             Some(Err(why)) => why.clone(),
@@ -429,5 +470,18 @@ mod tests {
         assert!(failed.contains("Not shown to work:\n- FAILED: All tests pass (npm test"));
         let unproven = of("Make search twice as fast");
         assert!(!unproven.contains("Checked:") && unproven.contains("Not shown to work:"));
+    }
+
+    #[test]
+    fn a_message_kept_for_later_never_says_old_checks() {
+        let before = "Fix it\n\nChecked:\n- Tests pass";
+        let made = "Fix it\n\nNot shown to work:\n- FAILED: Tests pass";
+        let of = |words: &str, made| renewed(words.into(), before, made);
+        let own = "Fix the total\n\nBecause of tax.\n\nChecked:\n- Tests pass";
+        assert_eq!(of(own, before), (own.into(), false));
+        let new = "Fix the total\n\nBecause of tax.\n\nNot shown to work:\n- FAILED: Tests pass";
+        assert_eq!(of(own, made), (new.into(), false));
+        // What they wrote over is theirs, so they are only told.
+        assert_eq!(of("Mine", made), ("Mine".into(), true));
     }
 }

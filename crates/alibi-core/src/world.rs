@@ -427,6 +427,7 @@ mod tests {
             created_at: id,
             finished_at: Some(id),
             reviewed_at: None,
+            outcome: None,
         }
     }
 
@@ -713,6 +714,7 @@ mod tests {
                 2 | 3 => Change::Task(Task {
                     finished_at: (below(4) > 0).then_some(work + below(30) as Id),
                     reviewed_at: (below(3) == 0).then_some(step),
+                    outcome: None,
                     ..task(work, 1 + work % 6)
                 }),
                 4 => Change::Claim(Claim {

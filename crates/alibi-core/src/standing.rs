@@ -116,6 +116,7 @@ mod tests {
                 created_at: 1,
                 finished_at: Some(2),
                 reviewed_at: None,
+                outcome: None,
             }));
             world.apply(Change::Claim(Claim {
                 id: id + 1,

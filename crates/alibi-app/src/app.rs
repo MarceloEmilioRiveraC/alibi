@@ -632,7 +632,7 @@ impl Alibi {
         let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)) else {
             return;
         };
-        if task.reviewed_at.is_some() {
+        if task.accepted_at().is_some() {
             self.did(Undo::Said("You accepted this already.".into()));
             return cx.notify();
         }
@@ -675,6 +675,14 @@ impl Alibi {
 
     /// Marks the open task as reviewed and moves to the next one.
     pub fn accept(&mut self, cx: &mut Context<Self>) {
+        let task = self.task.and_then(|id| self.world.tasks.get(&id));
+        if let Some(verdict) = task.map(|t| self.world.verdict(t)) {
+            self.leave(verdict.into(), cx);
+        }
+    }
+
+    /// The open task leaves the queue like that, and the next one opens.
+    pub fn leave(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
         let Some(id) = self.task else { return };
         let queue: Vec<Id> = self
             .world
@@ -683,7 +691,7 @@ impl Alibi {
             .map(|(t, _)| t.id)
             .collect();
         let at = queue.iter().position(|q| *q == id).unwrap_or(0);
-        self.mark_reviewed(id);
+        self.mark_reviewed(id, outcome);
         self.task = queue
             .get(at + 1)
             .or_else(|| at.checked_sub(1).and_then(|i| queue.get(i)))
@@ -692,9 +700,10 @@ impl Alibi {
         cx.notify();
     }
 
-    pub fn mark_reviewed(&mut self, id: Id) {
+    pub fn mark_reviewed(&mut self, id: Id, outcome: Outcome) {
         if let Some(mut task) = self.world.tasks.get(&id).cloned() {
             task.reviewed_at = Some(now());
+            task.outcome = Some(outcome);
             self.record(vec![Change::Task(task)]);
         }
     }

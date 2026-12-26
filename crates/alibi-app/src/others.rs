@@ -571,7 +571,8 @@ impl Alibi {
         let tasks = self.world.tasks.values().rev();
         let tasks: Vec<&Task> = tasks.filter(|t| t.agent_id == id).take(3).collect();
         for task in tasks {
-            let state = match (task.finished_at, task.reviewed_at) {
+            let state = match (task.finished_at, task.accepted_at()) {
+                _ if task.sent_back_at().is_some() => "sent back by the user".to_string(),
                 (_, Some(_)) => "accepted by the user".to_string(),
                 (Some(_), _) => verdict_word(self.world.verdict(task)).to_lowercase(),
                 _ => "under way".into(),

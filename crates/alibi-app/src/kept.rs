@@ -49,7 +49,9 @@ impl Alibi {
         }
         let (tasks, agents) = (&self.world.tasks, &self.world.agents);
         self.drafts.retain(|draft, _| match draft {
-            Draft::Note(id, _) | Draft::Remark(id, _) | Draft::Commit(id) => tasks.contains_key(id),
+            Draft::Note(id, _) | Draft::Remark(id, _) | Draft::Commit(id) | Draft::Made(id) => {
+                tasks.contains_key(id)
+            }
             Draft::Letter(id) => agents.contains_key(id),
         });
         self.remarks

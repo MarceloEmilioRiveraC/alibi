@@ -1089,7 +1089,7 @@ fn wrap_code(line: Line, wide: usize) -> Vec<Line> {
     };
     while let Some((end, _)) = rest.char_indices().nth(wide) {
         let near = rest[..end].rfind([' ', ',', '(', ';']);
-        let near = near.filter(|at| *at > end / 2);
+        let near = near.filter(|at| *at > end / 2 && *at >= room);
         let cut = near.map_or(end, |at| at + 1);
         let left = rest[cut..].trim_start();
         let start = from + rest.len() - left.len() - room;
@@ -1111,13 +1111,14 @@ fn diff_lines(text: &str, wide: usize) -> Vec<Line> {
     let mut number = 1;
     // What is above the first hunk of a file is not code.
     let mut above = true;
-    let (mut code, mut inside) = (None, false);
+    // What was and what is are two texts, and a comment can go on in one of them.
+    let (mut code, mut was, mut is) = (None, false, false);
     let mut out = Vec::new();
     for line in text.lines() {
         let (text, tone, at) = if let Some(file) = file_in(line) {
             above = true;
             code = language(file);
-            inside = false;
+            (was, is) = (false, false);
             (file.to_string(), Tone::File, None)
         } else if above
             && ["--- ", "+++ ", "index ", "new file", "deleted file"]
@@ -1127,7 +1128,7 @@ fn diff_lines(text: &str, wide: usize) -> Vec<Line> {
             continue;
         } else if let Some(hunk) = line.strip_prefix("@@ ") {
             above = false;
-            inside = false;
+            (was, is) = (false, false);
             let start = hunk
                 .split('+')
                 .nth(1)
@@ -1137,6 +1138,8 @@ fn diff_lines(text: &str, wide: usize) -> Vec<Line> {
                 continue;
             }
             (String::new(), Tone::Gap, None)
+        } else if let Some(note) = line.strip_prefix("\\ ") {
+            (format!("    {note}"), Tone::Quiet, None)
         } else if line.starts_with('-') {
             (line.replace('\t', "    "), Tone::Removed, None)
         } else {
@@ -1151,7 +1154,15 @@ fn diff_lines(text: &str, wide: usize) -> Vec<Line> {
         let mut line = Line::new(text, tone, at);
         if let Some(code) = code.filter(|_| line.is_code()) {
             // The sign is not part of it.
-            let found = inks(line.code(), code, &mut inside);
+            let inside = if tone == Tone::Removed {
+                &mut was
+            } else {
+                &mut is
+            };
+            let found = inks(line.code(), code, inside);
+            if tone == Tone::Plain {
+                was = is;
+            }
             let moved = found
                 .into_iter()
                 .map(|(at, ink)| (at.start + 1..at.end + 1, ink));
@@ -1219,6 +1230,29 @@ mod tests {
         assert_eq!(squeeze("a.py ....      [ 66%]", 18), "a.py ....   [ 66%]");
         assert_eq!(squeeze("fits ======", 11), "fits ======");
         assert_eq!(squeeze("words that do not fit", 5), "words that do not fit");
+    }
+
+    #[test]
+    fn a_long_word_far_to_the_right_ends() {
+        for (wide, deep) in (20..60).flat_map(|w| (0..40).map(move |d| (w, d))) {
+            let code = format!("{:deep$}{}", "", "x".repeat(90));
+            let text = format!("diff --git a/a.ts b/a.ts\n@@ -1,1 +1,1 @@\n+{code}\n");
+            let found: usize = (diff_lines(&text, wide).iter())
+                .map(|l| l.text.matches('x').count())
+                .sum();
+            assert_eq!(found, 90, "{wide} {deep}");
+        }
+    }
+
+    #[test]
+    fn a_comment_that_was_removed_ends_there() {
+        let text = "diff --git a/a.ts b/a.ts\n@@ -1,2 +1,2 @@\n-/* old\n+const a = 1;\n let b;\n\\ No newline at end of file\n";
+        let lines = diff_lines(text, 80);
+        let of = |i: usize| lines[i].inks.first().map(|(_, ink)| *ink);
+        assert_eq!(of(1), Some(Ink::Comment));
+        assert_eq!(of(2), Some(Ink::Word));
+        assert_eq!(of(3), Some(Ink::Word));
+        assert!(of(4).is_none() && lines[4].number.is_none());
     }
 
     #[test]

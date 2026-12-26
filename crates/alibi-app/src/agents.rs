@@ -535,7 +535,7 @@ impl Alibi {
             .rfind(|t| t.agent_id == id && t.finished_at.is_some())
             .map(|t| t.id);
         let accepted =
-            task.filter(|t| (self.world.tasks.get(t)).is_some_and(|t| t.reviewed_at.is_some()));
+            task.filter(|t| (self.world.tasks.get(t)).is_some_and(|t| t.accepted_at().is_some()));
         // It has no line of its own to write in.
         let inside = (a.kind == "claude" && a.parent_id.is_some() && a.state.is_live())
             .then_some("It works inside the session that launched it, so that is the one to write to or to stop.");

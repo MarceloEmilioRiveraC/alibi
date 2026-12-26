@@ -30,6 +30,7 @@ fn history(store: &Store, id: Id, state: AgentState, output: &[u8]) -> Vec<Chang
             created_at: 11,
             finished_at: Some(19),
             reviewed_at: None,
+            outcome: None,
         }),
         Change::Plan {
             agent_id: id,
@@ -280,6 +281,7 @@ fn a_recording_goes_when_the_work_is_accepted_and_the_rest_stays() {
         created_at: 11,
         finished_at: Some(19),
         reviewed_at: Some(at),
+        outcome: None,
     };
     store.record_all(&[Change::Task(accepted(now()))]).unwrap();
     store.prune(0, u64::MAX).unwrap();
@@ -289,4 +291,49 @@ fn a_recording_goes_when_the_work_is_accepted_and_the_rest_stays() {
     assert!(store.blob(&film).is_err());
     let left = std::fs::read_dir(dir.path().join("blobs")).unwrap().count();
     assert_eq!(left, 1, "the output of the check stays");
+}
+
+#[test]
+fn a_history_of_the_first_alibi_opens_and_work_sent_back_is_told_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let task = |id, outcome| Task {
+        id,
+        agent_id: 100,
+        title: "fix it".into(),
+        created_at: 11,
+        finished_at: Some(19),
+        reviewed_at: Some(20),
+        outcome,
+    };
+    let store = Store::open(dir.path()).unwrap();
+    store.record_all(&[Change::Task(task(1, None))]).unwrap();
+    drop(store);
+    let old = rusqlite::Connection::open(dir.path().join("alibi.db")).unwrap();
+    old.execute_batch("ALTER TABLE tasks DROP COLUMN outcome; PRAGMA user_version = 3;")
+        .unwrap();
+    drop(old);
+
+    let store = Store::open(dir.path()).unwrap();
+    let new = [
+        task(2, Some(Outcome::SentBack)),
+        task(3, Some(Outcome::Failed)),
+    ];
+    store.record_all(&new.clone().map(Change::Task)).unwrap();
+    let read = store.load().unwrap().into_iter();
+    let read: Vec<Task> = read
+        .filter_map(|c| match c {
+            Change::Task(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(read, [&[task(1, None)][..], &new[..]].concat());
+    assert_eq!(
+        (read[0].accepted_at(), read[0].accepted_as()),
+        (Some(20), None)
+    );
+    assert_eq!(
+        (read[1].accepted_at(), read[1].sent_back_at()),
+        (None, Some(20))
+    );
+    assert_eq!(read[2].accepted_as(), Some(Verdict::Failed));
 }

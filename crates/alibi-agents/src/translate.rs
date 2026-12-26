@@ -715,6 +715,7 @@ fn start_task(actor: &mut Actor, title: String, out: &mut Translation) -> Id {
         created_at: now(),
         finished_at: None,
         reviewed_at: None,
+        outcome: None,
     };
     let id = task.id;
     out.changes.push(Change::Task(task.clone()));

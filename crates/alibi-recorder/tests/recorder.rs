@@ -68,6 +68,7 @@ impl Bench {
                 created_at: 5,
                 finished_at: None,
                 reviewed_at: None,
+                outcome: None,
             }),
         ]);
         bench

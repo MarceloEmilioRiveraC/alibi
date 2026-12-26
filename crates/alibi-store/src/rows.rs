@@ -78,7 +78,8 @@ impl Store {
             }))
         })?;
         self.read(
-            "SELECT id, agent_id, title, created_at, finished_at, reviewed_at FROM tasks
+            "SELECT id, agent_id, title, created_at, finished_at, reviewed_at, outcome
+             FROM tasks
              ORDER BY id",
             &mut out,
             |r| {
@@ -89,6 +90,7 @@ impl Store {
                     created_at: r.get(3)?,
                     finished_at: r.get(4)?,
                     reviewed_at: r.get(5)?,
+                    outcome: (r.get::<_, Option<String>>(6)?).and_then(|o| Outcome::parse(&o)),
                 })))
             },
         )?;
@@ -290,14 +292,15 @@ fn write(c: &Connection, change: &Change) -> Result<()> {
         ),
         Change::Task(t) => run(
             c,
-            "INSERT OR REPLACE INTO tasks VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR REPLACE INTO tasks VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 t.id,
                 t.agent_id,
                 t.title,
                 t.created_at,
                 t.finished_at,
-                t.reviewed_at
+                t.reviewed_at,
+                t.outcome.map(Outcome::as_str)
             ],
         ),
         Change::Plan { agent_id, steps } => run(

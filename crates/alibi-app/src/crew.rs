@@ -569,9 +569,10 @@ impl Alibi {
         self.moved = true;
         let last = self.task_of(id).cloned();
         if let Some(mut task) =
-            last.filter(|t| t.reviewed_at.is_some_and(|at| now() - at < 300_000))
+            last.filter(|t| t.sent_back_at().is_some_and(|at| now() - at < 300_000))
         {
             task.reviewed_at = None;
+            task.outcome = None;
             self.record(vec![Change::Task(task)]);
         }
     }

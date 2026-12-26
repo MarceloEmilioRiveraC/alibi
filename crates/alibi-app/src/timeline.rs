@@ -375,8 +375,12 @@ impl Alibi {
                     look,
                 );
             }
-            if let Some(at) = t.reviewed_at.filter(within) {
-                let v = self.world.verdict(t);
+            if let Some(at) = t.sent_back_at().filter(within) {
+                let what = format!("\u{201c}{}\u{201d} was sent back", t.title);
+                add(at, what, ("back", p.muted));
+            }
+            if let Some(at) = t.accepted_at().filter(within) {
+                let v = t.accepted_as().unwrap_or_else(|| self.world.verdict(t));
                 let (how, color) = match v {
                     Verdict::Proven => (String::new(), p.good),
                     v => (format!(", {}", verdict_word(v).to_lowercase()), p.warn),

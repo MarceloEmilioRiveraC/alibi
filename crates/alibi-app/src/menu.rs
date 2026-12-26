@@ -142,6 +142,8 @@ impl Alibi {
         let mut task = self.world.tasks.get(&id)?.clone();
         let what = format!("\u{201c}{}\u{201d} is not accepted any more.", task.title);
         task.reviewed_at = None;
+        task.outcome = None;
+        self.stamped = None;
         self.record(vec![Change::Task(task)]);
         self.done
             .retain(|u| !matches!(u, Undo::Accepted(of) if *of == id));
