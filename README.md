@@ -169,9 +169,9 @@ Measured on 2026-12-26 on one Windows 11 computer, with the release build:
 | | |
 |---|---|
 | Opens in | 0.34 to 0.58 s (1.4 s the first time) |
-| Memory | 76 MB with 30 agents, 82 to 91 MB with 100, 135 MB with a history of 516,000 steps |
-| Processor, with 30 agents at work | 1.9 % of one core in Review |
-| Processor, watching 100 agents at work | 5.3 % of one core |
+| Memory | 76 to 80 MB with 30 agents, 82 to 91 MB with 100, 136 MB with a history of 516,000 steps |
+| Processor, with 30 agents at work | 1.9 to 2.6 % of one core in Review |
+| Processor, watching 100 agents at work | 4.6 to 5.3 % of one core |
 | Zip | 15 MB |
 
 ## What it does not do
