@@ -32,6 +32,11 @@ pub trait Named: StatefulInteractiveElement + Sized {
 
 impl<T: StatefulInteractiveElement> Named for T {}
 
+/// Words that a screen reader has to find, because they are the answer and not a control.
+pub fn spoken(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Stateful<Div> {
+    div().id(id).role(Role::Group).aria_label(words)
+}
+
 pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
     svg()
         .path(format!("alibi/{name}.svg"))

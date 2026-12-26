@@ -68,6 +68,16 @@ try {
       'shot' { [Win]::Save($h, $rest) }
       'film' { $long, $prefix = $rest -split ' ', 2; [Win]::Film($h, [double]$long, $prefix) }
       { $_ -in 'down', 'up' } { $x, $y = $rest -split ' '; [Win]::Press($h, [int]$x, [int]$y, $verb -eq 'down') }
+      # What a screen reader finds: "names" tells what can be pressed, "names all" prints it.
+      'names' {
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        $root = [Windows.Automation.AutomationElement]::FromHandle($h); $every = [Windows.Automation.Condition]::TrueCondition
+        [void]$root.FindAll('Descendants', $every); Start-Sleep -Milliseconds 1500
+        $found = $root.FindAll('Descendants', $every) | ForEach-Object { $_.Current }
+        $press = $found | Where-Object { $_.ControlType.ProgrammaticName -match 'Button|Tab|List|CheckBox' }
+        '{0} things, {1} can be pressed, {2} of those without a name' -f @($found).Count, @($press).Count, @($press | Where-Object { -not $_.Name }).Count
+        if ($rest) { $found | ForEach-Object { '  {0}: {1}' -f ($_.ControlType.ProgrammaticName -replace 'ControlType.'), $_.Name } }
+      }
       'text' { foreach ($c in $rest.ToCharArray()) { [Win]::Char($h, $c) } }
       'key' { if ($keys[$rest]) { [Win]::Key($h, $keys[$rest]) } else { [Win]::Key($h, [int][char]$rest.ToUpper()[0]) } }
       'click' { $x, $y = $rest -split ' '; [Win]::Click($h, [int]$x, [int]$y) }

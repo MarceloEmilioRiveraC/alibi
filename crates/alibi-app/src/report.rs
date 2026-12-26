@@ -14,9 +14,9 @@ impl Alibi {
     pub fn report_card(&self, task: &Task, cx: &mut Context<Self>) -> Option<Div> {
         let p = palette(cx);
         let report = self.world.report(task.id)?;
-        let part = |title: &str, mark: &'static str, points: &[String]| {
+        let part = |title: &'static str, mark: &'static str, points: &[String]| {
             (!points.is_empty()).then(|| {
-                div()
+                spoken(title, format!("{title}: {}", points.join(". ")))
                     .child(
                         div()
                             .mb(px(3.))
@@ -102,7 +102,7 @@ impl Alibi {
                 .gap(px(10.))
                 .child(div().pt(px(2.)).child(icon("question", 15., p.warn)))
                 .child(
-                    div()
+                    spoken("asks", choice.text.clone())
                         .flex_1()
                         .min_w_0()
                         .text_size(px(14.))

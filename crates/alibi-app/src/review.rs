@@ -183,7 +183,14 @@ impl Alibi {
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .child(verdict_word(verdict)),
                                                 )
-                                                .child(div().child(sentence(&self.world, &task)))
+                                                .child({
+                                                    let text = sentence(&self.world, &task);
+                                                    let all = format!(
+                                                        "{}. {text}",
+                                                        verdict_word(verdict)
+                                                    );
+                                                    spoken("verdict", all).child(text)
+                                                })
                                                 .children(rewritten.map(|text| {
                                                     div()
                                                         .id("rewritten")

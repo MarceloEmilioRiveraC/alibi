@@ -943,6 +943,7 @@ impl Alibi {
         let explain = |title: &str, text: &str| {
             div()
                 .flex_1()
+                .min_w_0()
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
@@ -1001,6 +1002,7 @@ impl Alibi {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
                                 .child(Self::sheet_title("Let other agents in"))
                                 .child(div().text_color(p.muted).child(
                                     "A session in another app on this computer can see what is going on here, and \
