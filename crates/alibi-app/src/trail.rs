@@ -90,6 +90,7 @@ impl Alibi {
             if !self.stands(&to) || to == self.trail.here {
                 continue;
             }
+            self.put_aside(cx);
             let left = self.trail.here;
             if way < 0 {
                 self.trail.forward.push(left);
@@ -105,7 +106,7 @@ impl Alibi {
                     self.task = to.open;
                     self.claim = 0;
                     self.run = 0;
-                    self.note = None;
+                    self.line = None;
                 }
                 View::Agents => self.terminal = to.open,
                 View::Timeline => {}

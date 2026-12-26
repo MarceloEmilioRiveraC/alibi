@@ -1,6 +1,7 @@
 //! What opens over the window: find or run, a new session, settings, and the note sent back
 //! to an agent. Also the first screen, when there is nothing yet.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use alibi_core::*;
@@ -110,6 +111,17 @@ enum Run {
     Settings(Page),
     How,
     Theme(&'static str),
+    /// Something to do with the work on the page.
+    Do(Deed),
+}
+
+#[derive(Clone, Copy)]
+enum Deed {
+    Accept,
+    SendBack,
+    CheckAgain,
+    CopyProof,
+    OpenCode,
 }
 
 struct Item {
@@ -140,6 +152,10 @@ impl Alibi {
     /// wrote.
     pub fn put_aside(&mut self, cx: &App) {
         self.put_remark_aside(cx);
+        // What was asked about one page is not answered in another.
+        if matches!(self.undo, Some((Undo::Sure(..), _))) {
+            self.undo = None;
+        }
         if let (Some(note), Some(task)) = (self.note.take(), self.task) {
             let text = note.read(cx).value().to_string();
             self.drafts
@@ -206,6 +222,25 @@ impl Alibi {
                 Run::Task(t.id),
             ));
         }
+        let here = self.task.filter(|_| self.view == View::Review);
+        if let Some(task) = here.and_then(|id| self.world.tasks.get(&id)) {
+            let deeds = [
+                ("seal", "Accept", hint("accept"), Deed::Accept),
+                ("back", "Send back", hint("send_back"), Deed::SendBack),
+                (
+                    "again",
+                    "Check again",
+                    hint("check_again"),
+                    Deed::CheckAgain,
+                ),
+                ("copy", "Copy the proof of", String::new(), Deed::CopyProof),
+                ("open", "Open the code of", String::new(), Deed::OpenCode),
+            ];
+            for (icon, label, key, deed) in deeds {
+                let label = format!("{label} \u{201c}{}\u{201d}", task.title);
+                items.push(item(icon, &label, key, Run::Do(deed)));
+            }
+        }
         items.push(item("plus", "New session", hint("new"), Run::New));
         for (view, key) in View::ALL
             .into_iter()
@@ -269,15 +304,27 @@ impl Alibi {
             .split_whitespace()
             .map(Into::into)
             .collect();
+        // One or two letters are in the name of every file.
+        let files = query.trim().len() > 2;
         items.retain(|i| {
             let also = match i.run {
-                Run::Settings(page) => page.words(),
-                _ => "",
+                Run::Settings(page) => page.words().to_string(),
+                Run::Task(id) if files => self.files_of(self.world.tasks[&id].agent_id),
+                Run::Agent(id) if files && self.is_open(id) => self.files_of(id),
+                _ => String::new(),
             };
             let text = format!("{} {} {also}", i.label, i.detail).to_lowercase();
             words.iter().all(|w| text.contains(w))
         });
         items
+    }
+
+    /// The files an agent changed, to look among them.
+    fn files_of(&self, agent: Id) -> String {
+        let events = self.world.events(agent).iter();
+        let edits = events.filter(|e| e.kind == EventKind::Edit);
+        let paths: BTreeSet<&str> = edits.filter_map(|e| e.path.as_deref()).collect();
+        paths.into_iter().collect::<Vec<_>>().join(" ")
     }
 
     pub fn step_found(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
@@ -312,6 +359,18 @@ impl Alibi {
             Run::Settings(page) => self.open_settings(page, window, cx),
             Run::How => self.open_how(cx),
             Run::Theme(name) => self.set_theme(name, cx),
+            Run::Do(deed) => match deed {
+                Deed::Accept => self.stamp(cx),
+                Deed::SendBack => self.write_back(window, cx),
+                Deed::CheckAgain => self.check_again(cx),
+                Deed::CopyProof => self.task.into_iter().for_each(|id| self.copy_proof(id, cx)),
+                Deed::OpenCode => {
+                    let by = self.task.and_then(|id| self.world.tasks.get(&id));
+                    if let Some(by) = by.map(|t| t.agent_id) {
+                        self.open_in_editor(by, None, cx);
+                    }
+                }
+            },
         }
     }
 
@@ -471,7 +530,6 @@ impl Alibi {
             .drafts
             .remove(&Draft::Note(task.id, false))
             .unwrap_or(text);
-        let text = self.with_remarks(task, text);
         self.write_note(text, false, window, cx);
     }
 
@@ -495,7 +553,11 @@ impl Alibi {
             .unwrap_or(text);
         let note = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .rows(7)
+                // A short window keeps room for the buttons.
+                .rows(match window.viewport_size().height < px(620.) {
+                    true => 3,
+                    false => 7,
+                })
                 .default_value(text.clone())
         });
         note.update(cx, |n, cx| {
@@ -525,7 +587,10 @@ impl Alibi {
         let (Some(note), Some(id)) = (self.note.clone(), self.task) else {
             return;
         };
-        let text = note.read(cx).value().trim().to_string();
+        let mut text = note.read(cx).value().trim().to_string();
+        if let Some(task) = self.world.tasks.get(&id).filter(|_| !self.note_answers) {
+            text = self.whole_note(task, &text);
+        }
         if text.is_empty() {
             return;
         }
@@ -561,6 +626,10 @@ impl Alibi {
 
     pub fn composer(&self, answerable: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
+        let comments = self.task.filter(|_| !self.note_answers).and_then(|id| {
+            let n = self.remarks.get(&id).map_or(0, Vec::len);
+            (n > 0).then_some((id, n))
+        });
         div()
             .flex()
             .flex_col()
@@ -579,6 +648,14 @@ impl Alibi {
                     }),
             )
             .children(self.note.as_ref().map(Textarea::new))
+            .children(comments.map(|(id, n)| {
+                div()
+                    .child(div().text_size(px(12.)).text_color(p.muted).child(format!(
+                        "And {} on the change",
+                        count(n, "comment", "comments")
+                    )))
+                    .child(self.remark_rows(id, "note", cx))
+            }))
             .when(!answerable, |d| {
                 d.child(
                     div()

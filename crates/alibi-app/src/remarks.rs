@@ -64,6 +64,14 @@ pub fn remarks_text(title: &str, all: &[Remark]) -> String {
     format!("About your changes in \"{title}\":\n{}", lines.join("\n"))
 }
 
+fn whole(title: &str, note: &str, all: &[Remark]) -> String {
+    match (note.is_empty(), all.is_empty()) {
+        (_, true) => note.into(),
+        (true, _) => remarks_text(title, all),
+        _ => format!("{note}\n{}", remarks_text(title, all)),
+    }
+}
+
 fn as_read(r: &Remark) -> String {
     let code: String = r.at.code.trim().chars().take(120).collect();
     format!("- {} (`{code}`): {}", r.at.name(), r.text)
@@ -91,6 +99,14 @@ impl Alibi {
                 this.keep_remark(window, cx);
             }
         });
+        // The box takes room from the page, so the line is brought back into sight.
+        if let Some(lines) = self.lines.get(&format!("diff {task}")) {
+            let line = (0..lines.len()).find(|i| spot_at(lines, *i).as_ref() == Some(&at));
+            if let Some(line) = line {
+                self.page_scroll
+                    .scroll_to_item(line, ScrollStrategy::Center);
+            }
+        }
         self.remarking = Some(Writing {
             task,
             at,
@@ -214,25 +230,10 @@ impl Alibi {
         }
     }
 
-    /// The remarks that are not in the note yet, for the end of it.
-    pub fn with_remarks(&self, task: &Task, mut note: String) -> String {
+    /// What the agent will read: what the user wrote, and the comments as they are now.
+    pub fn whole_note(&self, task: &Task, note: &str) -> String {
         let all = self.remarks.get(&task.id).map_or(&[][..], |r| r);
-        if note.trim().is_empty() && !all.is_empty() {
-            return remarks_text(&task.title, all);
-        }
-        let new: Vec<String> = all
-            .iter()
-            .map(as_read)
-            .filter(|l| !note.contains(l))
-            .collect();
-        if !new.is_empty() {
-            note = format!(
-                "{}\nAbout your changes:\n{}",
-                note.trim_end(),
-                new.join("\n")
-            );
-        }
-        note
+        whole(&task.title, note.trim(), all)
     }
 
     /// Which lines of the page have a remark.
@@ -256,14 +257,15 @@ impl Alibi {
         at.into()
     }
 
-    /// Under a change: where to write, and what is already written.
-    pub fn draw_remarks(&self, task: Id, cx: &mut Context<Self>) -> Div {
+    /// What was said about the lines of a change, each with a way to take it away.
+    pub fn remark_rows(
+        &self,
+        task: Id,
+        place: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let p = palette(cx);
         let all = self.remarks.get(&task).map_or(&[][..], |r| r);
-        let writing = self.remarking.as_ref().filter(|w| w.task == task);
-        let old = writing.is_some_and(|w| all.iter().any(|r| r.at == w.at));
-        let half = self.half_said(task) - usize::from(writing.is_some());
-        let key = crate::keys::hint("comment");
         let rows = all.iter().enumerate().map(|(i, r)| {
             div()
                 .flex()
@@ -286,7 +288,7 @@ impl Alibi {
                 )
                 .child(
                     div()
-                        .id(("forget-remark", i))
+                        .id((place, i))
                         .named("Remove this comment", &p)
                         .p(px(5.))
                         .rounded(px(6.))
@@ -304,6 +306,50 @@ impl Alibi {
                         })),
                 )
         });
+        let half = self.drafts.iter().filter_map(|(draft, text)| match draft {
+            Draft::Remark(id, at) if *id == task => Some((at.name(), text.clone())),
+            _ => None,
+        });
+        let half = half.map(|(at, text)| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .py(px(4.))
+                .child(icon("note", 13., p.muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_color(p.muted).child(text))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(p.muted)
+                                .child(format!("{at}, not finished")),
+                        ),
+                )
+        });
+        div()
+            .id((place, 999_usize))
+            .max_h(px(190.))
+            .overflow_y_scroll()
+            .children(rows)
+            .children(half)
+    }
+
+    /// Under a change: where to write, and what is already written.
+    pub fn draw_remarks(&self, task: Id, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        let all = self.remarks.get(&task).map_or(&[][..], |r| r);
+        let writing = self.remarking.as_ref().filter(|w| w.task == task);
+        let old = writing.is_some_and(|w| all.iter().any(|r| r.at == w.at));
+        let half = self.half_said(task) - usize::from(writing.is_some());
+        let key = crate::keys::hint("comment");
+        // While the note is open, they are listed in it.
+        let listed = self.is_writing() && !self.note_answers;
+        let rows = (!listed).then(|| self.remark_rows(task, "page", cx));
         div()
             .flex()
             .flex_col()
@@ -312,13 +358,7 @@ impl Alibi {
             .py(px(10.))
             .border_t_1()
             .border_color(p.line)
-            .child(
-                div()
-                    .id("remarks")
-                    .max_h(px(190.))
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
+            .children(rows)
             .map(|d| match writing {
                 Some(w) => d.child(
                     div()
@@ -387,5 +427,13 @@ mod tests {
             "About your changes in \"Cart\":\n- src/a.ts, line 4 (`let a = 1`): Why one?\n\
              - src/a.ts, a removed line (`let a = 1`): Keep it"
         );
+        // A comment that was taken away or changed leaves no trace of how it was.
+        assert_eq!(
+            whole("Cart", "", &all[..1]),
+            remarks_text("Cart", &all[..1])
+        );
+        assert_eq!(whole("Cart", "Go on.", &[]), "Go on.");
+        let both = whole("Cart", "Go on.", &all[1..]);
+        assert!(both.starts_with("Go on.\nAbout your changes") && !both.contains("Why one?"));
     }
 }

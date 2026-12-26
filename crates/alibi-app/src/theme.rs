@@ -408,8 +408,8 @@ impl Palette {
     /// Changing files is the one step that stands out in a strip.
     pub fn event(&self, k: EventKind) -> Hsla {
         match k {
-            EventKind::Read | EventKind::Prompt => self.muted.opacity(0.5),
-            EventKind::Run | EventKind::Done => self.muted.opacity(0.75),
+            EventKind::Read | EventKind::Prompt => self.muted.opacity(0.38),
+            EventKind::Run | EventKind::Done => self.muted.opacity(0.8),
             EventKind::Edit => self.info,
             EventKind::Waiting => self.warn,
             EventKind::Error => self.bad,

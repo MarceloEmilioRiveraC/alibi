@@ -230,6 +230,7 @@ impl Alibi {
                     )
                     .child(
                         uniform_list("rows", self.rows.len(), cx.processor(Self::tracks))
+                            .track_scroll(&self.agents_scroll)
                             .size_full(),
                     )
                     .when_some(marker, |d, m| {
@@ -319,9 +320,17 @@ impl Alibi {
                         .items_center()
                         .h(px(ROW))
                         .pr(px(20.))
-                        .when(self.agent == Some(id), |d| d.bg(p.hover.opacity(0.6)))
+                        .when(self.agent == Some(id), |d| d.bg(p.hover))
                         .child(
                             div()
+                                .id(("name", id as u64))
+                                .named(format!("Open {}", a.name), &p)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_agent(id, window, cx)
+                                }))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.hover))
+                                .h_full()
                                 .flex()
                                 .flex_none()
                                 .items_center()
@@ -402,7 +411,19 @@ impl Alibi {
                     .gap(px(6.))
                     .text_size(px(12.))
                     .text_color(p.muted)
-                    .child(div().size(px(8.)).rounded(px(2.)).bg(p.event(kind)))
+                    // As it is in the tracks, where reading is low.
+                    .child(
+                        div().size(px(9.)).flex().items_end().child(
+                            div()
+                                .w_full()
+                                .rounded(px(2.))
+                                .bg(p.event(kind))
+                                .h(match kind {
+                                    EventKind::Read => px(4.),
+                                    _ => px(9.),
+                                }),
+                        ),
+                    )
                     .child(label)
             }))
     }

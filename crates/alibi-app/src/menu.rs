@@ -58,7 +58,7 @@ impl Undo {
 const STEPS: usize = 100;
 
 /// How long there is to change your mind.
-const REGRET: Millis = 8_000;
+const REGRET: Millis = 5_000;
 
 impl Alibi {
     /// Says what was just done, and remembers how to take it back.

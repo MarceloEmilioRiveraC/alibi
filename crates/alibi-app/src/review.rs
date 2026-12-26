@@ -83,7 +83,7 @@ impl Alibi {
             return self.nothing_to_review(cx).into_any_element();
         };
         let (id, by) = (task.id, task.agent_id);
-        let said = self.remarks.get(&id).map_or(0, Vec::len);
+        let said = self.remarks.get(&id).map_or(0, Vec::len) + self.half_said(id);
         let narrow = window.viewport_size().width < px(1120.);
         // In a tight page the buttons drop their keys, so that they stay in one row.
         let side = match self.settings.side_shown {

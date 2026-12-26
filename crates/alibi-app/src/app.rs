@@ -500,6 +500,29 @@ impl Alibi {
         self.open_task(queue[next], cx);
     }
 
+    /// Moves over the agents of the list, or of the timeline.
+    fn step_agent(&mut self, by: isize, cx: &mut Context<Self>) {
+        let at = self.rows.iter().position(|(id, _)| Some(*id) == self.agent);
+        let last = self.rows.len().saturating_sub(1) as isize;
+        let next = at.map_or(0, |at| (at as isize + by).clamp(0, last) as usize);
+        if let Some((id, _)) = self.rows.get(next) {
+            self.agent = Some(*id);
+            self.agents_scroll
+                .scroll_to_item(next, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    /// Up, down and their letters move over the list of the page.
+    fn step(&mut self, by: isize, whole: bool, cx: &mut Context<Self>) {
+        match self.view {
+            View::Agents | View::Timeline => self.step_agent(by, cx),
+            View::Review if !whole => self.step_claim(by, cx),
+            _ if whole => self.step_task(by, cx),
+            _ => {}
+        }
+    }
+
     fn step_claim(&mut self, by: isize, cx: &mut Context<Self>) {
         if self.step_line(by) {
             return cx.notify();
@@ -515,6 +538,10 @@ impl Alibi {
 
     /// Accepts the open task, and says so with a stamp.
     pub fn stamp(&mut self, cx: &mut Context<Self>) {
+        // Only what is on the page.
+        if self.view != View::Review {
+            return;
+        }
         let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)) else {
             return;
         };
@@ -577,6 +604,9 @@ impl Alibi {
     }
 
     pub fn show(&mut self, view: View, cx: &mut Context<Self>) {
+        if self.view != view {
+            self.put_aside(cx);
+        }
         self.view = view;
         cx.notify();
     }
@@ -775,10 +805,22 @@ impl Render for Alibi {
                 this.step_found(-1, cx);
             }))
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &NextTask, _, cx| this.step_task(1, cx)))
-            .on_action(cx.listener(|this, _: &PreviousTask, _, cx| this.step_task(-1, cx)))
-            .on_action(cx.listener(|this, _: &NextClaim, _, cx| this.step_claim(1, cx)))
-            .on_action(cx.listener(|this, _: &PreviousClaim, _, cx| this.step_claim(-1, cx)))
+            // On nothing in particular, Enter opens who is chosen in the list.
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let listed = matches!(this.view, View::Agents | View::Timeline);
+                if e.keystroke.key == "enter"
+                    && listed
+                    && this.overlay.is_none()
+                    && this.focus.is_focused(window)
+                    && let Some(id) = this.agent
+                {
+                    this.open_agent(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextTask, _, cx| this.step(1, true, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTask, _, cx| this.step(-1, true, cx)))
+            .on_action(cx.listener(|this, _: &NextClaim, _, cx| this.step(1, false, cx)))
+            .on_action(cx.listener(|this, _: &PreviousClaim, _, cx| this.step(-1, false, cx)))
             .on_action(cx.listener(|this, _: &Accept, _, cx| {
                 tap("accept", cx);
                 this.stamp(cx);

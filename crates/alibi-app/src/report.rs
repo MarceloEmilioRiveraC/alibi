@@ -64,7 +64,12 @@ impl Alibi {
     fn choice_card(&self, task: &Task, choice: &Choice, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let id = task.id;
-        let box_ = div().p(px(14.)).rounded(px(8.)).bg(p.hover);
+        // Going to it leaves the keyboard on the question: choosing takes one more step.
+        let box_ = div()
+            .p(px(14.))
+            .rounded(px(8.))
+            .bg(p.hover)
+            .track_focus(&self.to_answer);
         if let Some(answer) = &choice.answer {
             return box_
                 .child(div().text_color(p.muted).child(choice.text.clone()))
@@ -97,7 +102,6 @@ impl Alibi {
                     .when(best, |d| {
                         d.child(div().mt(px(6.)).text_size(px(12.)).child("Recommended"))
                     })
-                    .when(best, |d| d.track_focus(&self.to_answer))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.reply(id, label.clone(), window, cx)
                     }))
