@@ -826,7 +826,14 @@ impl Alibi {
                 let id = new_id();
                 self.others.coming.insert(id);
                 let how = (model, String::new(), false);
-                self.start_lead_as(Some(id), folder, name, task, with == "local", how);
+                self.start_lead_as(
+                    crate::crew::By::Visitor(id),
+                    folder,
+                    name,
+                    task,
+                    with == "local",
+                    how,
+                );
                 id
             }
             _ => return Err("agent must be claude, codex or local".into()),

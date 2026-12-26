@@ -381,7 +381,7 @@ impl Alibi {
         let p = palette(cx);
         let now = self.now;
         // What it does says more than the small strip, so the strip goes first.
-        let wide = window.viewport_size().width > px(1240.);
+        let wide = window.viewport_size().width > px(1500.);
         let row = || {
             let (id, depth) = *self.rows.get(i)?;
             let a = self.world.agents.get(&id)?;
@@ -390,6 +390,11 @@ impl Alibi {
             let doing = self.doing_now(a);
             let standing = self.now_all.standing(id);
             let lead = depth == 0;
+            // Since when it waits, was last seen doing something, or is over.
+            let since = match a.ended_at.filter(|_| !a.state.is_live()) {
+                Some(at) => at,
+                None => events.last().map_or(a.started_at, |e| e.at),
+            };
             Some(
                 div()
                     .w_full()
@@ -449,6 +454,18 @@ impl Alibi {
                                     .h(px(16.)),
                                 )
                             })
+                            .child(
+                                div()
+                                    .w(px(74.))
+                                    .flex_none()
+                                    .text_right()
+                                    .text_size(px(12.))
+                                    .text_color(match standing.waits() {
+                                        true => standing_color(standing, &p),
+                                        false => p.muted,
+                                    })
+                                    .child(ago(since, now)),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -752,8 +769,8 @@ impl Alibi {
                             .children(events.iter().rev().take(40).map(|e| {
                                 let time = match e.duration_ms {
                                     0 if Some(e.id) == last && a.state.is_live() => "now".into(),
-                                    0..1000 => String::new(),
-                                    ms => lasted(ms),
+                                    0..10_000 => ago(e.at, self.now),
+                                    ms => format!("took {}, {}", lasted(ms), ago(e.at, self.now)),
                                 };
                                 div()
                                     .flex()

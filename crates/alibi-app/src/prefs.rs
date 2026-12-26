@@ -339,8 +339,10 @@ impl Alibi {
             .into_iter()
             .enumerate()
             .map(|(i, (label, value, on))| {
-                Self::chip((name, i), &label.into(), on, &p)
-                    .on_click(cx.listener(move |this, _, _, cx| this.change(|s| set(s, value), cx)))
+                let chip = Self::chip((name, i), &label.into(), on, &p).on_click(
+                    cx.listener(move |this, _, _, cx| this.change(|s| set(s, value), cx)),
+                );
+                in_sight(chip)
             })
             .collect();
         div().flex().flex_wrap().gap(px(6.)).children(chips)
@@ -354,8 +356,9 @@ impl Alibi {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = palette(cx);
-        switch(name, name, on, &p)
-            .on_click(cx.listener(move |this, _, _, cx| this.change(flip, cx)))
+        let row = switch(name, name, on, &p)
+            .on_click(cx.listener(move |this, _, _, cx| this.change(flip, cx)));
+        in_sight(row)
     }
 
     fn draw_defaults(&self, prefs: &Prefs, cx: &mut Context<Self>) -> Div {

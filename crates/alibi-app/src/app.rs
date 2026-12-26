@@ -50,6 +50,8 @@ actions!(
         CheckAgain,
         Comment,
         GoBack,
+        Before,
+        After,
         GoForward,
         ShowWork,
         ShowReview,
@@ -161,15 +163,26 @@ pub struct Alibi {
     /// What can be taken back, the last one at the end.
     pub done: Vec<Undo>,
     /// A New session sheet that was closed with something written in it.
-    pub kept_new: Option<Overlay>,
+    pub kept_new: Vec<Overlay>,
     /// The sheet of a session that is on its way, in case it does not arrive.
-    pub starting: Option<Overlay>,
+    pub starting: HashMap<Id, Overlay>,
+    /// Whether one of them arrived since the words were last written down.
+    pub moved: bool,
+    /// Whether the user is typing in a terminal or a filter.
+    pub typing: bool,
+    /// Whether the history was read. Without it nobody knows which work still exists.
+    pub loaded: bool,
     /// The name and the task of a sheet from the last time Alibi was open.
-    pub kept_words: Option<(String, String)>,
+    pub kept_words: Vec<(String, String)>,
     /// What is written down of all that waits to be sent.
     pub words: Words,
     /// Whether the key of the last accept went up again.
     pub let_go: bool,
+    /// The work whose changes were on the page.
+    pub seen: HashSet<Id>,
+    /// Whether the window is small, and whether the sidebar is open in it all the same.
+    pub tiny: bool,
+    pub side_over: bool,
     /// What Alibi itself wrote in the note that is open.
     pub note_made: Option<String>,
     /// The line of the open change that the keyboard is on.
@@ -262,6 +275,9 @@ impl Alibi {
                     if !every(5) {
                         return;
                     }
+                    if std::mem::take(&mut this.moved) {
+                        this.keep_words(cx);
+                    }
                     let before = std::mem::replace(&mut this.now, now());
                     this.timeline.advance(this.now - before, this.now);
                     let changes = this
@@ -328,10 +344,16 @@ impl Alibi {
             note_answers: false,
             drafts: words.drafts.iter().cloned().collect(),
             done: Vec::new(),
-            kept_new: None,
-            starting: None,
+            kept_new: Vec::new(),
+            starting: HashMap::new(),
+            moved: false,
+            typing: false,
+            loaded: false,
             kept_words: words.new.clone(),
             let_go: true,
+            seen: HashSet::new(),
+            tiny: false,
+            side_over: false,
             note_made: None,
             line: None,
             page_scroll: UniformListScrollHandle::new(),
@@ -556,6 +578,23 @@ impl Alibi {
         cx.notify();
     }
 
+    /// How much the sidebar takes. A small window keeps its room for the page.
+    pub fn side_width(&self, window: &Window) -> f32 {
+        let shown = match is_small(window) {
+            true => self.side_over,
+            false => self.settings.side_shown,
+        };
+        if shown { self.settings.side } else { 0. }
+    }
+
+    pub fn toggle_side(&mut self, cx: &mut Context<Self>) {
+        match self.tiny {
+            true => self.side_over ^= true,
+            false => self.change(|s| s.side_shown ^= true, cx),
+        }
+        cx.notify();
+    }
+
     /// Accepts the open task, and says so with a stamp.
     pub fn stamp(&mut self, cx: &mut Context<Self>) {
         // Only what is on the page.
@@ -590,7 +629,12 @@ impl Alibi {
             return Some("It asks you something first.".into());
         }
         match self.world.verdict(task) {
-            Verdict::Proven => None,
+            // A test that was changed can pass because of the change.
+            Verdict::Proven => {
+                let diff = self.diffs.get(&task.id)?;
+                (!diff.rewritten_tests().is_empty() && !self.seen.contains(&task.id))
+                    .then(|| "It rewrote a test, and you did not open that change.".into())
+            }
             Verdict::Failed => Some("A check failed.".into()),
             Verdict::Outdated => Some("The code changed after it was checked.".into()),
             Verdict::Unproven => Some("Nothing shows that it works.".into()),
@@ -784,6 +828,8 @@ impl Render for Alibi {
         let (side, page) = self.veils(&p);
         let backdrop = self.draw_backdrop().filter(|_| side < 1.);
         let stamped = self.stamped.map(|id| stamp(id as u64, p.good, p.ground));
+        self.tiny = is_small(window);
+        self.typing = self.is_typing(window, cx) || self.is_filtering(window, cx);
         let contents = div()
             .relative()
             .key_context(context)
@@ -841,8 +887,14 @@ impl Render for Alibi {
             }))
             .on_action(cx.listener(|this, _: &NextTask, _, cx| this.step(1, true, cx)))
             .on_action(cx.listener(|this, _: &PreviousTask, _, cx| this.step(-1, true, cx)))
-            .on_action(cx.listener(|this, _: &NextClaim, _, cx| this.step(1, false, cx)))
-            .on_action(cx.listener(|this, _: &PreviousClaim, _, cx| this.step(-1, false, cx)))
+            .on_action(cx.listener(|this, _: &NextClaim, window, cx| {
+                this.take_keys(window, cx);
+                this.step(1, false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousClaim, window, cx| {
+                this.take_keys(window, cx);
+                this.step(-1, false, cx)
+            }))
             .on_action(cx.listener(|this, _: &Accept, _, cx| {
                 // Holding the key down is one word, not many.
                 if std::mem::take(&mut this.let_go) {
@@ -854,6 +906,8 @@ impl Render for Alibi {
             .on_action(cx.listener(|this, _: &Comment, window, cx| {
                 this.comment_here(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &Before, _, cx| this.step_time(-1, cx)))
+            .on_action(cx.listener(|this, _: &After, _, cx| this.step_time(1, cx)))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go(-1, cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go(1, cx)))
             .on_mouse_down(
@@ -870,7 +924,7 @@ impl Render for Alibi {
             .on_action(cx.listener(|this, _: &ShowTimeline, _, cx| this.show(View::Timeline, cx)))
             .on_action(cx.listener(|this, _: &NextTheme, _, cx| this.next_theme(cx)))
             .on_action(cx.listener(|this, _: &ToggleSide, _, cx| {
-                this.change(|s| s.side_shown ^= true, cx);
+                this.toggle_side(cx);
             }))
             .when(self.edge.is_some(), |d| {
                 d.cursor_col_resize()
@@ -894,7 +948,7 @@ impl Render for Alibi {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.settings.side_shown, |d| {
+                    .when(self.side_width(window) > 0., |d| {
                         d.child(self.parts.side(self.settings.side))
                             .child(self.edge(Edge::Side, cx))
                     })
@@ -925,7 +979,7 @@ impl Render for Alibi {
                             })),
                     ),
             )
-            .children(self.status_bar(cx))
+            .children(self.status_bar(window, cx))
             .children(self.problem_bar(cx))
             .children(self.undo_bar(cx))
             .children({
@@ -939,6 +993,10 @@ impl Render for Alibi {
             .children(backdrop)
             .child(contents)
     }
+}
+
+fn is_small(window: &Window) -> bool {
+    window.viewport_size().width < px(1000.)
 }
 
 fn zone_minutes() -> i64 {

@@ -86,10 +86,7 @@ impl Alibi {
         let said = self.remarks.get(&id).map_or(0, Vec::len) + self.half_said(id);
         let narrow = window.viewport_size().width < px(1120.);
         // In a tight page the buttons drop their keys, so that they stay in one row.
-        let side = match self.settings.side_shown {
-            true => self.settings.side,
-            false => 0.,
-        };
+        let side = self.side_width(window);
         let page = window.viewport_size().width - px(side);
         let tight = page * if narrow { 1. } else { 0.52 } < px(500.);
         let hint = |name| match tight {
@@ -134,6 +131,9 @@ impl Alibi {
         let asks = self.world.decision(by).is_some();
         // Until the user is on that change, accepting is not what comes next.
         let read_first = rewritten.is_some() && self.claim + 1 != rows;
+        if edited && self.claim + 1 == rows && self.diffs.contains_key(&id) {
+            self.seen.insert(id);
+        }
         let answerable = self.is_demo()
             || self.is_worker(task.agent_id)
             || self.session_of(task.agent_id).is_some();
@@ -397,7 +397,7 @@ impl Alibi {
                 "Nothing was run or shown".to_string(),
             ),
         };
-        div()
+        let row = div()
             .id(("claim", index))
             .named(format!("{}, {}", c.text, verdict_word(v)), &p)
             .aria_selected(on)
@@ -450,7 +450,8 @@ impl Alibi {
                         _ => who,
                     }),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.pick_claim(index, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick_claim(index, cx)));
+        in_sight(row)
     }
 
     /// What the agent changed: always there to read, never counted as proof.
@@ -475,7 +476,7 @@ impl Alibi {
             .diffs
             .get(&task.id)
             .map(|d| format!("{} added, {} removed", d.added, d.removed));
-        div()
+        let row = div()
             .id("changes")
             .named("What it changed", &p)
             .aria_selected(on)
@@ -496,7 +497,8 @@ impl Alibi {
                     .child(format!("Changed {}", count(files.len(), "file", "files"))),
             )
             .children(size.map(|s| div().text_size(px(12.)).text_color(p.muted).child(s)))
-            .on_click(cx.listener(move |this, _, _, cx| this.pick_claim(index, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick_claim(index, cx)));
+        in_sight(row)
     }
 
     fn how_it_went(&self, task: &Task, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -504,7 +506,7 @@ impl Alibi {
         let (from, to) = (task.created_at, task.finished_at.unwrap_or(self.now));
         let events = self.world.task_events(task);
         let agent = task.agent_id;
-        div()
+        let row = div()
             .id("work")
             .named("How it went", &p)
             .mt(px(26.))
@@ -530,7 +532,8 @@ impl Alibi {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.agent = Some(agent);
                 this.show(crate::app::View::Agents, cx);
-            }))
+            }));
+        in_sight(row)
     }
 
     fn nothing_to_review(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

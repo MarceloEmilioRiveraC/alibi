@@ -30,6 +30,8 @@ pub fn meter(percent: f32, wide: f32, color: Hsla, p: &Palette) -> Div {
 impl Alibi {
     pub fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let side = self.side_width(window) > 0.;
+        let waiting = self.waiting_for_you().len();
         let project = match self.world.projects.len() {
             0 => String::new(),
             1 => self
@@ -63,15 +65,17 @@ impl Alibi {
             .items_center()
             .w_full()
             .h(px(44.))
+            .tab_index(2)
+            .tab_group()
             .child(
                 div()
                     .window_control_area(WindowControlArea::Drag)
                     .flex()
                     .items_center()
                     .gap(px(9.))
-                    .map(|d| match self.settings.side_shown {
+                    .map(|d| match side {
                         true => d.w(px(self.settings.side)),
-                        false => d.pr(px(20.)),
+                        false => d.pr(px(12.)),
                     })
                     .h_full()
                     .pl(px(14.))
@@ -83,8 +87,52 @@ impl Alibi {
                             .text_size(px(16.))
                             .child("Alibi"),
                     )
-                    .child(div().ml(px(4.)).text_color(p.muted).child(project)),
+                    .when(!self.tiny, |d| {
+                        d.child(div().ml(px(4.)).text_color(p.muted).child(project))
+                    }),
             )
+            .when(!side, |d| {
+                d.child(
+                    div()
+                        .id("show-side")
+                        .named("Show the sidebar", &p)
+                        .occlude()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(28.))
+                        .mr(px(6.))
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .child(icon("side", 16., p.muted))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
+                )
+                // The sidebar would say it.
+                .when(waiting > 0, |d| {
+                    d.child(
+                        div()
+                            .id("title-waiting")
+                            .named(format!("{waiting} need you. Go to the next one"), &p)
+                            .occlude()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .h(px(26.))
+                            .px(px(9.))
+                            .mr(px(8.))
+                            .rounded(px(7.))
+                            .bg(p.warn.opacity(0.15))
+                            .hover(|s| s.bg(p.warn.opacity(0.24)))
+                            .cursor_pointer()
+                            .child(icon("question", 14., p.warn))
+                            .child(waiting.to_string())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.next_waiting(window, cx)),
+                            ),
+                    )
+                })
+            })
             .child(self.places.glide(
                 "views",
                 div().flex().h_full(),
@@ -232,9 +280,10 @@ impl Alibi {
     }
 
     /// Nothing at all while there is nothing to tell.
-    pub fn status_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let p = palette(cx);
         let limits = self.limits();
+        let tight = window.viewport_size().width < px(1000.);
         let visiting = self.others.visiting(self.now);
         if self.world.servers.is_empty() && limits.is_empty() && visiting.is_none() {
             return None;
@@ -242,6 +291,12 @@ impl Alibi {
         // One that stopped is news. The others only say that all is well.
         let mut servers: Vec<_> = self.world.servers.values().collect();
         servers.sort_by_key(|s| s.healthy);
+        // Where they do not fit, a name that is cut says less than how many there are.
+        let well = servers.iter().filter(|s| s.healthy).count();
+        let well = (tight && well > 1).then(|| {
+            servers.retain(|s| !s.healthy);
+            format!("{well} servers running")
+        });
         let bar = div()
             .flex()
             .flex_none()
@@ -249,6 +304,8 @@ impl Alibi {
             .gap(px(18.))
             .h(px(30.))
             .px(px(14.))
+            .tab_index(3)
+            .tab_group()
             .text_size(px(12.))
             .text_color(p.muted)
             // In a narrow window the servers give way.
@@ -259,6 +316,7 @@ impl Alibi {
                     .min_w_0()
                     .overflow_hidden()
                     .gap(px(18.))
+                    .children(well.map(|text| div().flex_none().child(text)))
                     .children(servers.into_iter().take(6).map(|s| {
                         let color = if s.healthy { p.muted } else { p.bad };
                         let detail = match (s.healthy, s.latency_ms, s.stopped_at) {
@@ -292,7 +350,7 @@ impl Alibi {
                             )
                     })),
             )
-            .children(visiting.map(|text| {
+            .children(visiting.filter(|_| !tight).map(|text| {
                 div()
                     .id("visiting")
                     .min_w_0()

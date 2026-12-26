@@ -34,25 +34,49 @@ pub struct Line {
     text: SharedString,
     tone: Tone,
     pub number: Option<u32>,
+    /// The whole line, when only its beginning fits here.
+    whole: Option<SharedString>,
+    /// It goes on with the line above.
+    goes_on: bool,
 }
 
 impl Line {
+    fn new(text: impl Into<SharedString>, tone: Tone, number: Option<u32>) -> Self {
+        Self {
+            text: text.into(),
+            tone,
+            number,
+            whole: None,
+            goes_on: false,
+        }
+    }
+
     /// The file that starts here.
     pub fn file(&self) -> Option<&str> {
         (self.tone == Tone::File).then_some(&*self.text)
     }
 
     pub fn is_changed(&self) -> bool {
-        matches!(self.tone, Tone::Added | Tone::Removed)
+        !self.goes_on && matches!(self.tone, Tone::Added | Tone::Removed)
     }
 
     pub fn is_code(&self) -> bool {
-        self.number.is_some() || self.tone == Tone::Removed
+        !self.goes_on && (self.number.is_some() || self.tone == Tone::Removed)
     }
 
     pub fn code(&self) -> &str {
-        self.text.get(1..).unwrap_or_default()
+        let all = self.whole.as_ref().unwrap_or(&self.text);
+        all.get(1..).unwrap_or_default()
     }
+}
+
+/// Where the line starts that this one belongs to.
+pub fn start_of(lines: &[Line], at: usize) -> usize {
+    let mut at = at.min(lines.len().saturating_sub(1));
+    while at > 0 && lines[at].goes_on {
+        at -= 1;
+    }
+    at
 }
 
 /// What a press on a line of a page does.
@@ -127,20 +151,28 @@ impl Alibi {
         }
     }
 
-    /// The text of a proof in lines. What a program said is cut where the page ends, after
-    /// `wide` characters. Code keeps its shape, and is moved sideways.
-    fn lines(&mut self, key: &str, diff: bool, wide: usize) -> Option<Rc<[Line]>> {
+    /// How many characters fit in a line of the page. The lines are cut again when it changes.
+    fn fit(&mut self, narrow: bool, window: &Window) -> usize {
+        let all = window.viewport_size().width - px(self.side_width(window));
+        let wide = characters(if narrow { all } else { all * 0.48 }, window);
         if wide != self.page_wide {
             self.page_wide = wide;
             self.lines.clear();
+            // It was a place in the lines of before.
+            self.line = self.line.map(|_| usize::MAX);
         }
+        wide
+    }
+
+    /// The text of a proof in lines, cut where the page ends, after `wide` characters.
+    fn lines(&mut self, key: &str, diff: bool, wide: usize) -> Option<Rc<[Line]>> {
         if let Some(lines) = self.lines.get(key) {
             return Some(lines.clone());
         }
         let bytes = self.blobs.get(key)?;
         let text = without_escapes(&String::from_utf8_lossy(bytes));
         let lines: Rc<[Line]> = if diff {
-            diff_lines(&text)
+            diff_lines(&text, wide)
         } else {
             let text: Vec<String> = text.lines().map(|l| squeeze(l, wide)).collect();
             let lines = output_lines(&text.join("\n")).into_iter();
@@ -183,16 +215,14 @@ impl Alibi {
                 self.recording(e, window, cx).into_any_element()
             }
             (Some(e), _) if e.kind != EvidenceKind::Note || e.blob.is_some() => {
-                let side = match self.settings.side_shown {
-                    true => px(self.settings.side),
-                    false => px(0.),
-                };
-                let all = window.viewport_size().width - side;
-                let wide = characters(if narrow { all } else { all * 0.48 }, window);
+                let wide = self.fit(narrow, window);
                 self.exhibit(e, wide, cx).into_any_element()
             }
             (note, Some(_)) => self.no_proof(note.as_ref(), cx).into_any_element(),
-            (_, None) if self.world.edited(task) => self.changes(task, cx).into_any_element(),
+            (_, None) if self.world.edited(task) => {
+                let wide = self.fit(narrow, window);
+                self.changes(task, wide, cx).into_any_element()
+            }
             _ => self.no_proof(None, cx).into_any_element(),
         };
         let old = picked.as_ref().zip(claim).filter(|(e, c)| {
@@ -223,13 +253,15 @@ impl Alibi {
                 .child(icon("outdated", 15., p.warn))
                 .child(div().flex_1().min_w_0().child(text))
         });
+        // Under the claims, reading a change needs the room more than they do.
+        let tall = if claim.is_none() { 0.58 } else { 0.4 };
         div()
             .flex()
             .flex_col()
             .flex_none()
             .bg(p.sheet)
             .border_color(p.line)
-            .when(narrow, |d| d.w_full().h(relative(0.4)).border_t_1())
+            .when(narrow, |d| d.w_full().h(relative(tall)).border_t_1())
             .when(!narrow, |d| d.w(relative(0.48)).h_full().border_l_1())
             .when(evidence.len() > 1 && shots == 0, |d| {
                 d.child(self.runs(&evidence, cx))
@@ -414,7 +446,12 @@ impl Alibi {
             )
     }
 
-    fn changes(&mut self, task: &Task, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn changes(
+        &mut self,
+        task: &Task,
+        wide: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let p = palette(cx);
         let Some(diff) = self.diffs.get(&task.id).cloned() else {
             return div()
@@ -426,7 +463,7 @@ impl Alibi {
         let key = format!("diff {}", task.id);
         if !self.lines.contains_key(&key) {
             self.lines
-                .insert(key.clone(), diff_lines(&diff.text).into());
+                .insert(key.clone(), diff_lines(&diff.text, wide).into());
         }
         let lines = self.lines[&key].clone();
         let bytes: Arc<[u8]> = diff.text.as_bytes().into();
@@ -449,6 +486,7 @@ impl Alibi {
             let marks = self.remarked(task.id, &lines);
             let (me, id, by, all) = (cx.weak_entity(), task.id, task.agent_id, lines.clone());
             let press: OnLine = Rc::new(move |i, window, cx| {
+                let i = start_of(&all, i);
                 let _ = me.update(cx, |this, cx| {
                     if let Some(at) = spot_at(&all, i) {
                         // The keyboard goes on from the line that was clicked.
@@ -613,15 +651,13 @@ fn wrap(line: Line, wide: usize) -> Vec<Line> {
         };
         let next = format!("{IN}{}", rest[cut..].trim_start());
         rest.truncate(cut);
-        out.push(Line {
-            text: std::mem::replace(&mut rest, next).into(),
-            ..line
-        });
+        out.push(Line::new(
+            std::mem::replace(&mut rest, next),
+            line.tone,
+            None,
+        ));
     }
-    out.push(Line {
-        text: rest.into(),
-        ..line
-    });
+    out.push(Line::new(rest, line.tone, None));
     out
 }
 
@@ -641,18 +677,19 @@ fn page(
     let widest = (0..total).max_by_key(|i| lines[*i].text.len());
     uniform_list("page", total, move |range: Range<usize>, _, _| {
         let row = |i: usize| {
-            let l = &lines[i];
-            let row = line(l, marks.contains(&i), &p);
+            let start = start_of(&lines, i);
+            let (l, whole) = (&lines[i], &lines[start]);
+            let row = line(l, marks.contains(&start), &p);
             match press
                 .clone()
-                .filter(|_| l.is_code() || l.tone == Tone::File)
+                .filter(|_| whole.is_code() || l.tone == Tone::File)
             {
                 None => row.into_any_element(),
                 Some(press) => row
                     .id(("line", i))
                     .named(
-                        match l.is_code() {
-                            true => format!("Comment on: {}", l.code()),
+                        match whole.is_code() {
+                            true => format!("Comment on: {}", whole.code()),
                             false => format!("Open {}", l.text),
                         },
                         &p,
@@ -661,7 +698,7 @@ fn page(
                     .tab_stop(false)
                     .cursor_pointer()
                     .hover(|s| s.bg(p.select))
-                    .when(at == Some(i), |d| d.bg(p.select).border_color(p.text))
+                    .when(at == Some(start), |d| d.bg(p.select).border_color(p.text))
                     .on_click(move |_, window, cx| press(i, window, cx))
                     .into_any_element(),
             }
@@ -690,7 +727,7 @@ fn line(l: &Line, marked: bool, p: &Palette) -> Div {
         Tone::Removed => (p.bad, Some(p.bad.opacity(0.11))),
         Tone::File => (p.text, Some(p.hover)),
     };
-    let numbered = l.number.is_some() || matches!(l.tone, Tone::Removed);
+    let numbered = l.is_code() || l.goes_on;
     div()
         .flex()
         .min_w_full()
@@ -751,16 +788,45 @@ fn output_lines(text: &str) -> Vec<Line> {
             } else {
                 Tone::Plain
             };
-            Line {
-                text: text.replace('\t', "    ").into(),
-                tone,
-                number: None,
-            }
+            Line::new(text.replace('\t', "    "), tone, None)
         })
         .collect()
 }
 
-fn diff_lines(text: &str) -> Vec<Line> {
+/// Cuts a long line of code like `wrap`, and what goes under it keeps its shape.
+fn wrap_code(line: Line, wide: usize) -> Vec<Line> {
+    // The numbers and the sign take room too.
+    let wide = wide.saturating_sub(5).max(20);
+    if !line.is_code() || line.text.chars().count() <= wide {
+        return vec![line];
+    }
+    let whole = line.text.clone();
+    let deep = whole.chars().skip(1).take_while(|c| *c == ' ').count();
+    let deep = deep.min(wide / 3) + 5;
+    let mut out: Vec<Line> = Vec::new();
+    let mut rest = whole.to_string();
+    while let Some((end, _)) = rest.char_indices().nth(wide) {
+        let near = rest[..end].rfind([' ', ',', '(', ';']);
+        let near = near.filter(|at| *at > end / 2);
+        let cut = near.map_or(end, |at| at + 1);
+        let next = format!("{:deep$}{}", "", rest[cut..].trim_start());
+        rest.truncate(cut);
+        out.push(Line::new(
+            std::mem::replace(&mut rest, next),
+            line.tone,
+            None,
+        ));
+    }
+    out.push(Line::new(rest, line.tone, None));
+    for part in &mut out[1..] {
+        part.goes_on = true;
+    }
+    out[0].number = line.number;
+    out[0].whole = Some(whole);
+    out
+}
+
+fn diff_lines(text: &str, wide: usize) -> Vec<Line> {
     let mut number = 1;
     let mut out = Vec::new();
     for line in text.lines() {
@@ -796,11 +862,7 @@ fn diff_lines(text: &str) -> Vec<Line> {
             };
             (line.replace('\t', "    "), tone, Some(number - 1))
         };
-        out.push(Line {
-            text: text.into(),
-            tone,
-            number: at,
-        });
+        out.extend(wrap_code(Line::new(text, tone, at), wide));
     }
     out
 }
@@ -864,13 +926,26 @@ mod tests {
     }
 
     #[test]
+    fn a_long_line_of_code_is_still_one_line() {
+        let long = "+    public function total(Cart $cart, Money $amount): Money {";
+        let lines = diff_lines(
+            &format!("diff --git a/x.php b/x.php\n@@ -1 +7 @@\n{long}"),
+            40,
+        );
+        assert!(lines.len() > 2);
+        assert!(lines.iter().all(|l| l.text.chars().count() <= 40));
+        assert_eq!((lines[1].number, lines[1].code()), (Some(7), &long[1..]));
+        assert_eq!(lines.iter().filter(|l| l.is_code()).count(), 1);
+        assert_eq!(start_of(&lines, lines.len() - 1), 1);
+        assert_eq!(start_of(&lines, 0), 0);
+        let end = lines.iter().map(|l| l.text.trim()).collect::<Vec<_>>();
+        assert!(end.join("").ends_with("Money {"), "{end:?}");
+    }
+
+    #[test]
     fn a_long_line_is_cut_at_a_space_and_nothing_is_lost() {
         let cut = |text: &str, wide| -> Vec<String> {
-            let line = Line {
-                text: text.to_string().into(),
-                tone: Tone::Bad,
-                number: None,
-            };
+            let line = Line::new(text.to_string(), Tone::Bad, None);
             let all = wrap(line, wide);
             assert!(all.iter().all(|l| l.tone == Tone::Bad));
             all.iter().map(|l| l.text.to_string()).collect()

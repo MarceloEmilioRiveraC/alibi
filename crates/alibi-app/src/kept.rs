@@ -18,8 +18,8 @@ const FILE: &str = "unsent.json";
 pub struct Words {
     pub drafts: Vec<(Draft, String)>,
     pub remarks: Vec<(Id, Vec<Remark>)>,
-    /// The name and the task of a session that did not start.
-    pub new: Option<(String, String)>,
+    /// The name and the task of the sessions that did not start.
+    pub new: Vec<(String, String)>,
 }
 
 impl Words {
@@ -44,7 +44,7 @@ impl Alibi {
     /// Writes down what waits to be sent.
     pub fn keep_words(&mut self, cx: &App) {
         // Before the history is read, nobody knows which work still exists.
-        if self.is_demo() || !self.ready {
+        if self.is_demo() || !self.loaded {
             return;
         }
         let (tasks, agents) = (&self.world.tasks, &self.world.agents);
@@ -54,13 +54,15 @@ impl Alibi {
         });
         self.remarks
             .retain(|id, all| !all.is_empty() && tasks.contains_key(id));
-        let new = match self.kept_new.as_ref().or(self.starting.as_ref()) {
-            Some(Overlay::New { name, task, .. }) => {
+        let sheets = self.kept_new.iter().chain(self.starting.values());
+        let sheets = sheets.filter_map(|sheet| match sheet {
+            Overlay::New { name, task, .. } => {
                 let (name, task) = (name.read(cx).value(), task.read(cx).value());
                 Some((name.to_string(), task.to_string()))
             }
-            _ => self.kept_words.clone(),
-        };
+            _ => None,
+        });
+        let new = self.kept_words.iter().cloned().chain(sheets).collect();
         let words = Words {
             drafts: self.drafts.clone().into_iter().collect(),
             remarks: self.remarks.clone().into_iter().collect(),
@@ -102,7 +104,7 @@ mod tests {
                     text: "Rename it".into(),
                 }],
             )],
-            new: Some(("Cart".into(), "Fix it".into())),
+            new: vec![("Cart".into(), "Fix it".into())],
         };
         words.save(&dir);
         assert_eq!(Words::load(&dir), words);

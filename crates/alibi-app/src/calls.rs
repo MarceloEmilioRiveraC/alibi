@@ -186,7 +186,7 @@ impl Alibi {
     /// only to close the window.
     fn may_close(&mut self, for_good: bool, cx: &mut Context<Self>) -> bool {
         if let Some(Overlay::New { .. }) = &self.overlay {
-            self.kept_new = self.overlay.take();
+            self.kept_new.extend(self.overlay.take());
         }
         self.put_aside(cx);
         let sure = self.calls.leaving || !for_good && self.settings.closing == Closing::Leave;

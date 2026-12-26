@@ -99,10 +99,15 @@ pub struct Session {
 }
 
 /// `cmd.exe` ends a line at a line break and gives a meaning to some signs, even inside quotes.
-/// Words for an agent say the same without them. The path of a file stays as it is.
-fn for_cmd(arg: &str) -> String {
-    if Path::new(arg).is_absolute() {
-        return arg.into();
+/// Words for an agent say the same without them. The path of a file has to stay as it is, so one
+/// with such a sign cannot be used.
+fn for_cmd(arg: &str) -> Result<String, String> {
+    let path = Path::new(arg);
+    if path.is_absolute() && path.exists() {
+        return match arg.contains(['%', '&', '^', '!']) {
+            true => Err(format!("a script cannot be given this path: {arg}")),
+            false => Ok(arg.into()),
+        };
     }
     let plain = arg.chars().map(|c| match c {
         '\n' | '\r' => ' ',
@@ -116,7 +121,7 @@ fn for_cmd(arg: &str) -> String {
         '!' => '\u{ff01}',
         c => c,
     });
-    plain.collect()
+    Ok(plain.collect())
 }
 
 impl Session {
@@ -133,9 +138,10 @@ impl Session {
         let mut args = args;
         let mut command = if script {
             let mut shell = CommandBuilder::new("cmd.exe");
-            shell.args(["/d", "/c"]);
+            // With `call`, the quotes around a program in a folder with spaces are not lost.
+            shell.args(["/d", "/c", "call"]);
             shell.arg(&found);
-            plain = args.iter().map(|a| for_cmd(a)).collect();
+            plain = args.iter().map(|a| for_cmd(a)).collect::<Result<_, _>>()?;
             args = &plain;
             shell
         } else {

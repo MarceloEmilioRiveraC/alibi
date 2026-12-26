@@ -280,3 +280,45 @@ fn a_copy_of_the_project_brings_what_the_project_says() {
     assert_eq!(made.filter(|f| f.path().is_dir()).count(), 1);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn words_given_to_a_script_never_run_anything() {
+    let dir = std::env::temp_dir().join(format!("alibi script {}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("agent.cmd");
+    std::fs::write(
+        &script,
+        "@echo off\r\necho first=[%~1]\r\necho second=[%~2]\r\n",
+    )
+    .unwrap();
+    let size = Size {
+        cols: 200,
+        rows: 20,
+    };
+    let program = script.display().to_string();
+    let nasty = [
+        "C:\\shop\\cart.ts says \"total & echo RAN",
+        "C:/shop/cart.ts&echo.RAN",
+        "a\nb | echo RAN > ran.txt",
+        "%OS% ^& echo RAN \"\" & echo RAN",
+        "!OS! 100% && echo RAN",
+    ];
+    for words in nasty {
+        let args = [words.to_string(), "the end".to_string()];
+        let session = Session::start(&program, &args, &dir, size).unwrap();
+        wait(|| session.exit_code());
+        let screen = wait(|| Some(session.screen()).filter(|s| s.contains("second=")));
+        assert!(screen.contains("second=[the end]"), "{words}: {screen}");
+        // It is written as it was said, on the line of the first one and nowhere else.
+        let ran = screen.lines().any(|l| l.trim_start().starts_with("RAN"));
+        assert!(!ran && !screen.contains("Windows_NT"), "{words}: {screen}");
+        assert!(!dir.join("ran.txt").exists(), "{words}");
+    }
+    // The path of a file that is there arrives as it is.
+    let args = [program.clone()];
+    let session = Session::start(&program, &args, &dir, size).unwrap();
+    let screen = wait(|| Some(session.screen()).filter(|s| s.contains("second=")));
+    assert!(screen.contains(&format!("first=[{program}]")), "{screen}");
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
+}

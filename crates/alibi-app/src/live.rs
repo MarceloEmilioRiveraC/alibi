@@ -115,19 +115,22 @@ impl Live {
 }
 
 impl Alibi {
-    pub fn start_session(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
-        match self.try_start(&start, cx) {
+    /// Whether it started. If not, the problem says why.
+    pub fn start_session(
+        &mut self,
+        start: Start,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let started = self.try_start(&start, cx);
+        let there = started.is_ok();
+        match started {
             Ok(id) => {
                 self.settings.used(&self.origin(&start.folder));
                 self.settings.save(&self.data);
-                // The sheet it was asked in is done. Anything else that is open stays.
-                if matches!(self.overlay, Some(crate::overlay::Overlay::New { .. }))
-                    && self.starting.is_none()
-                {
-                    self.overlay = None;
-                }
                 self.filter = Filter::All;
-                if self.is_composing() {
+                // Somebody who goes on with a closed session is looking at it.
+                if start.again.is_none() && self.is_composing() {
                     let name = self
                         .world
                         .agents
@@ -142,6 +145,7 @@ impl Alibi {
             Err(problem) => self.problem = Some(problem),
         }
         cx.notify();
+        there
     }
 
     pub fn try_start(&mut self, start: &Start, cx: &mut Context<Self>) -> Result<Id, String> {
@@ -447,6 +451,7 @@ impl Alibi {
             Answer::Loaded(changes) => {
                 self.apply(changes);
                 self.ready = true;
+                self.loaded = true;
                 self.tie_loose_ends();
                 self.look_at_all();
             }
@@ -460,7 +465,10 @@ impl Alibi {
                 self.keep_blob(key, bytes);
             }
             Answer::Diff(task, diff) => {
-                self.diffs.insert(task, diff.into());
+                let old = self.diffs.insert(task, diff.into());
+                if old.is_none_or(|old| old.text != self.diffs[&task].text) {
+                    self.seen.remove(&task);
+                }
                 // They were laid out from the one before.
                 self.lines.remove(&format!("diff {task}"));
             }
@@ -820,9 +828,11 @@ impl Alibi {
             self.world.report(id).cloned(),
             self.world.tasks.get(&id).cloned(),
         ) else {
+            self.problem = Some("That work is gone, so nobody read your answer.".into());
             return;
         };
         let Some(choice) = &mut report.question else {
+            self.problem = Some("It does not ask that any more. Send it back to tell it.".into());
             return;
         };
         let agent = task.agent_id;

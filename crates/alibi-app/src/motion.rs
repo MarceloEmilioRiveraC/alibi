@@ -252,7 +252,8 @@ impl RenderOnce for Key {
         let down = *held.read(cx) || tapped;
         let (press, let_go, leave) = (held.clone(), held.clone(), held);
         let edge = self.edge;
-        self.face
+        let face = self
+            .face
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 press.update(cx, |held, cx| {
                     *held = true;
@@ -272,16 +273,19 @@ impl RenderOnce for Key {
                         cx.notify();
                     }
                 });
-            })
-            .with_spring(
-                name("press"),
-                SpringAnimation::new(KEY).with_epsilon(0.02).to(down),
-                move |face, phase| {
-                    let up = (2. * (1. - phase.0)).clamp(0., 3.);
-                    face.top(px(2. * phase.0))
-                        .shadow(vec![BoxShadow::new(px(0.), px(up), edge)])
-                },
-            )
+            });
+        crate::ui::in_sight(face).with_spring(
+            name("press"),
+            SpringAnimation::new(KEY).with_epsilon(0.02).to(down),
+            move |mut face, phase| {
+                let up = (2. * (1. - phase.0)).clamp(0., 3.);
+                let pressed = StyleRefinement::default()
+                    .top(px(2. * phase.0))
+                    .shadow(vec![BoxShadow::new(px(0.), px(up), edge)]);
+                face.interactivity().base_style.refine(&pressed);
+                face
+            },
+        )
     }
 }
 

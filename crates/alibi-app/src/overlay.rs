@@ -141,7 +141,7 @@ impl Alibi {
         if let Some(Overlay::New { name, task, .. }) = &self.overlay {
             let blank =
                 name.read(cx).value().trim().is_empty() && task.read(cx).value().trim().is_empty();
-            self.kept_new = self.overlay.take().filter(|_| !blank);
+            self.kept_new.extend(self.overlay.take().filter(|_| !blank));
         }
         if let Some(Overlay::Settings(_)) = self.overlay.take() {
             self.change(|_| {}, cx);
@@ -391,14 +391,14 @@ impl Alibi {
             cx.notify();
             return;
         }
-        if let Some(kept) = self.kept_new.take() {
+        if let Some(kept) = self.kept_new.pop() {
             if let Overlay::New { name, .. } = &kept {
                 name.update(cx, |n, cx| n.focus(window, cx));
             }
             self.overlay = Some(kept);
             return cx.notify();
         }
-        let (called, asked) = self.kept_words.take().unwrap_or_default();
+        let (called, asked) = self.kept_words.pop().unwrap_or_default();
         let name = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("What is it for? Optional")
@@ -489,8 +489,8 @@ impl Alibi {
             self.settings.used(&folder);
             self.settings.save(&self.data);
             let effort = if local { String::new() } else { effort };
-            self.start_lead(folder, name, task, local, effort, own_copy);
-            self.starting = self.overlay.take();
+            let sheet = self.on_its_way();
+            self.start_lead(sheet, folder, name, task, local, effort, own_copy);
             return self.close_overlay(window, cx);
         }
         let start = Start {
@@ -502,7 +502,12 @@ impl Alibi {
             again: None,
         };
         if !own_copy {
-            return self.start_session(start, window, cx);
+            // The sheet is done, unless it does not start.
+            let sheet = self.overlay.take();
+            if !self.start_session(start, window, cx) {
+                self.overlay = sheet;
+            }
+            return self.keep_words(cx);
         }
         self.problem = None;
         // Git may take a while with a big project.
@@ -510,37 +515,47 @@ impl Alibi {
         let (from, name) = (start.folder.clone(), start.name.clone());
         let copy =
             cx.background_spawn(async move { crate::crew::own_place(&from, &worktrees, &name) });
-        self.starting = self.overlay.take();
+        let sheet = self.on_its_way();
         self.close_overlay(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let copy = copy.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                match copy {
+                let there = match copy {
                     Ok(copy) => {
                         let folder = copy.folder;
                         this.start_session(Start { folder, ..start }, window, cx)
                     }
-                    Err(why) => this.problem = Some(why),
-                }
-                this.arrived(cx);
+                    Err(why) => {
+                        this.problem = Some(why);
+                        false
+                    }
+                };
+                this.arrived(sheet, there);
+                cx.notify();
             });
         })
         .detach();
     }
 
-    /// The session that was on its way is there, or there is a problem and its sheet comes back.
-    pub fn arrived(&mut self, cx: &mut Context<Self>) {
-        let sheet = self.starting.take();
-        if self.problem.is_some() && self.kept_new.is_none() {
-            self.kept_new = sheet;
-        }
-        self.keep_words(cx);
-        cx.notify();
+    /// Puts the open sheet with the sessions that are on their way.
+    fn on_its_way(&mut self) -> Id {
+        let id = new_id();
+        self.starting
+            .extend(self.overlay.take().map(|sheet| (id, sheet)));
+        id
+    }
+
+    /// The session of that sheet is there, or it is not and the next New session has the sheet.
+    pub fn arrived(&mut self, sheet: Id, there: bool) {
+        let sheet = self.starting.remove(&sheet);
+        self.kept_new.extend(sheet.filter(|_| !there));
+        self.moved = true;
     }
 
     /// Whether the user is in the middle of something that must not lose the keyboard.
     pub fn is_composing(&self) -> bool {
-        self.overlay.is_some()
+        self.typing
+            || self.overlay.is_some()
             || self.note.is_some()
             || self.letter.is_some()
             || self.remarking.is_some()

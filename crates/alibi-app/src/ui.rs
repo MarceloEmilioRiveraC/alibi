@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use alibi_core::{AgentState, Evidence, EvidenceKind, Level, Millis, Verdict};
+use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -31,6 +32,12 @@ pub trait Named: StatefulInteractiveElement + Sized {
 }
 
 impl<T: StatefulInteractiveElement> Named for T {}
+
+/// The last word about a control in a box that scrolls: when the keyboard comes to it, the box
+/// brings it into sight.
+pub fn in_sight(control: Stateful<Div>) -> impl Element + InteractiveElement {
+    control.a11y_disabled(false)
+}
 
 /// Words that a screen reader has to find, because they are the answer and not a control.
 pub fn spoken(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Stateful<Div> {

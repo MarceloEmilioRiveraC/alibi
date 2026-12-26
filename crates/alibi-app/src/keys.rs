@@ -58,6 +58,8 @@ shortcuts!(
 fn fixed() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("down", NextClaim, Some(BROWSING)),
+        KeyBinding::new("left", Before, Some(BROWSING)),
+        KeyBinding::new("right", After, Some(BROWSING)),
         KeyBinding::new("up", PreviousClaim, Some(BROWSING)),
         KeyBinding::new("?", ShowKeys, Some(BROWSING)),
         KeyBinding::new("ctrl-shift-k", Find, Some(ANYWHERE)),

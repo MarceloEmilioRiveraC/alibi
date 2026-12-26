@@ -54,6 +54,8 @@ pub struct Arranged {
     pub open: BTreeMap<String, bool>,
     /// The colour of each project, by its folder.
     pub colours: BTreeMap<String, usize>,
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -110,6 +112,9 @@ pub struct Settings {
     /// What another version of Alibi knows and this one does not. It stays in the file.
     #[serde(flatten)]
     pub other: Map<String, Value>,
+    /// The file is there and could not be opened, so nothing is written over it.
+    #[serde(skip)]
+    closed: bool,
 }
 
 impl Default for Settings {
@@ -147,6 +152,7 @@ impl Default for Settings {
             keys: Keys::new(),
             recent: Vec::new(),
             other: Map::new(),
+            closed: false,
         }
     }
 }
@@ -172,13 +178,34 @@ impl Settings {
     /// One bad value does not take the others with it.
     pub fn load(dir: &Path) -> (Self, Option<String>) {
         let file = dir.join(FILE);
-        let text = match std::fs::read(&file) {
+        // Another program can have it for a moment.
+        let read = || {
+            let busy = |r: &std::io::Result<_>| {
+                r.as_ref()
+                    .is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+            };
+            let mut read = std::fs::read(&file);
+            for _ in 0..5 {
+                if !busy(&read) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                read = std::fs::read(&file);
+            }
+            read
+        };
+        let text = match read() {
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
             Err(e) => {
-                let why =
-                    format!("settings.json could not be opened ({e}), so this is the usual setup.");
-                return (Self::default(), Some(why));
+                let why = format!(
+                    "settings.json could not be opened ({e}), so this is the usual setup. What you change now is not kept."
+                );
+                let usual = Self {
+                    closed: true,
+                    ..Self::default()
+                };
+                return (usual, Some(why));
             }
         };
         // The next save writes over it, and with it over every name and pin.
@@ -220,6 +247,9 @@ impl Settings {
     }
 
     pub fn save(&self, dir: &Path) {
+        if self.closed {
+            return;
+        }
         if let Ok(text) = serde_json::to_string_pretty(self) {
             let _ = std::fs::create_dir_all(dir);
             // In one move, so closing in the middle never leaves half a file.

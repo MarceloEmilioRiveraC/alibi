@@ -81,9 +81,10 @@ struct Order {
     ready: Result<(Place, Option<(Provider, String)>), String>,
 }
 
-enum By {
+pub enum By {
     Agent(Id, Asked),
-    User,
+    /// With the sheet it was asked in.
+    User(Id),
     /// Somebody who came in through the door, with the id it was told.
     Visitor(Id),
 }
@@ -188,7 +189,12 @@ impl Alibi {
             note.push(".from");
             if let Ok(root) = std::fs::read_to_string(copies.join(note)) {
                 let part = inside.strip_prefix(slug).ok()?;
-                return Some(PathBuf::from(root).join(part).components().collect());
+                return Some(
+                    PathBuf::from(root)
+                        .join(part)
+                        .components()
+                        .collect::<PathBuf>(),
+                );
             }
             let copy = copies.join(slug);
             // `gitdir: C:/project/.git/worktrees/name`
@@ -196,13 +202,20 @@ impl Alibi {
             let link = PathBuf::from(link.strip_prefix("gitdir:")?.trim());
             let project = link.ancestors().nth(3)?;
             let part = inside.strip_prefix(slug).ok()?;
-            Some(project.join(part).components().collect())
+            Some(project.join(part).components().collect::<PathBuf>())
         };
-        from().unwrap_or_else(|| folder.into())
+        match from() {
+            // A copy can be made from another copy.
+            Some(from) if from != folder && from.starts_with(&copies) => self.origin(&from),
+            Some(from) => from,
+            None => folder.into(),
+        }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_lead(
         &mut self,
+        sheet: Id,
         folder: PathBuf,
         name: String,
         task: String,
@@ -211,13 +224,13 @@ impl Alibi {
         own_copy: bool,
     ) {
         let how = (None, effort, own_copy);
-        self.start_lead_as(None, folder, name, task, local, how);
+        self.start_lead_as(By::User(sheet), folder, name, task, local, how);
     }
 
-    /// With an id that is already known, it starts without changing what the user looks at.
+    /// For a visitor it starts without changing what the user looks at.
     pub fn start_lead_as(
         &mut self,
-        known: Option<Id>,
+        by: By,
         folder: PathBuf,
         name: String,
         task: String,
@@ -241,7 +254,6 @@ impl Alibi {
                 Ok((place, brain))
             };
             let ready = find();
-            let by = known.map_or(By::User, By::Visitor);
             let _ = out.send(Order {
                 by,
                 name,
@@ -359,9 +371,7 @@ impl Alibi {
                     Ok(provider) => m.provider = Some(provider),
                     Err(e) => {
                         // It is looked for again the next time someone writes to it.
-                        m.told.clear();
-                        m.said = e.clone();
-                        problem = Some((*id, e));
+                        problem = Some((*id, e, std::mem::take(&mut m.told)));
                     }
                 }
             }
@@ -407,9 +417,10 @@ impl Alibi {
                 heard.push((folder.clone(), news));
             }
         }
-        if let Some((id, why)) = problem {
+        if let Some((id, why, told)) = problem {
             self.crew.members.remove(&id);
             self.problem = Some(why);
+            self.not_told(id, told);
         }
         for (id, task, asked) in asked {
             match asked.ask {
@@ -442,9 +453,8 @@ impl Alibi {
                     self.others.coming.remove(&id);
                 }
                 self.problem = Some(e);
-                if let By::User = by {
-                    // Its sheet comes back with the next New session.
-                    self.kept_new = self.kept_new.take().or(self.starting.take());
+                if let By::User(sheet) = by {
+                    self.arrived(sheet, false);
                 }
                 return None;
             }
@@ -464,7 +474,7 @@ impl Alibi {
                 };
                 (Some(*lead), self.world.agents.get(lead)?.project_id, wanted)
             }
-            By::User | By::Visitor(_) => {
+            By::User(_) | By::Visitor(_) => {
                 let project = self.project_at(&place.folder);
                 let id = project.id;
                 changes.push(Change::Project(project));
@@ -503,8 +513,8 @@ impl Alibi {
                 "Worker {} has the task, {branch}, in {folder}. Read its outcome with worker_result.",
                 agent.id
             )));
-        } else if matches!(by, By::User) {
-            self.starting = None;
+        } else if let By::User(sheet) = by {
+            self.arrived(sheet, true);
             // The user has just asked for it, so this is what they want to see.
             if !self.is_composing() {
                 self.work = Some(agent.id);
@@ -542,6 +552,27 @@ impl Alibi {
             ..Default::default()
         };
         Some((folder, news))
+    }
+
+    /// What it was told did not arrive: the words go back to the letter for it, and work that was
+    /// sent back with them waits for the user again.
+    fn not_told(&mut self, id: Id, told: VecDeque<String>) {
+        let mine = told
+            .iter()
+            .map(|text| text.strip_prefix(SAME_WORK).unwrap_or(text));
+        let text = mine.collect::<Vec<_>>().join("\n\n");
+        if text.trim().is_empty() {
+            return;
+        }
+        self.drafts.insert(Draft::Letter(id), text);
+        self.moved = true;
+        let last = self.task_of(id).cloned();
+        if let Some(mut task) =
+            last.filter(|t| t.reviewed_at.is_some_and(|at| now() - at < 300_000))
+        {
+            task.reviewed_at = None;
+            self.record(vec![Change::Task(task)]);
+        }
     }
 
     /// The task a worker is on, or was.

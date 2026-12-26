@@ -188,6 +188,9 @@ impl Alibi {
             .flex_none()
             .w_full()
             .h_full()
+            // Tab goes through the page first: that is where the work is.
+            .tab_index(1)
+            .tab_group()
             .when(waiting > 0, |d| {
                 let text = match waiting {
                     1 => "1 needs you".to_string(),
@@ -429,7 +432,7 @@ impl Alibi {
             .flex_col()
             .flex_none()
             .mb(roomy(8.))
-            .child(head)
+            .child(in_sight(head))
             .when(open, |d| {
                 d.children(
                     g.sessions
@@ -458,7 +461,7 @@ impl Alibi {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = palette(cx);
-        div()
+        let dots = div()
             .id(id)
             .named("More", &p)
             .absolute()
@@ -476,7 +479,8 @@ impl Alibi {
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.open_menu(of, e.position(), window, cx)
-            }))
+            }));
+        in_sight(dots)
     }
 
     fn small_row(
@@ -607,7 +611,7 @@ impl Alibi {
             .flex()
             .flex_col()
             .flex_none()
-            .child(row)
+            .child(in_sight(row))
             .when(open, |d| {
                 d.child(
                     div()
@@ -667,7 +671,8 @@ impl Alibi {
             Standing::Working | Standing::Quiet => standing_word(standing),
             s => word.as_deref().unwrap_or(standing_word(s)),
         };
-        self.small_row(("crew", id as u64), &format!("{name}, {said}"), on, &p)
+        let row = self
+            .small_row(("crew", id as u64), &format!("{name}, {said}"), on, &p)
             .ml(px(4.))
             .child(standing_mark(standing, &p))
             .child(div().flex_1().min_w_0().truncate().child(name))
@@ -678,7 +683,8 @@ impl Alibi {
                     .text_color(standing_color(standing, &p))
                     .child(word)
             }))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_agent(id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_agent(id, window, cx)));
+        in_sight(row)
     }
 
     fn task_row(
@@ -734,6 +740,11 @@ impl Alibi {
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.open_task(id, cx)));
-        arrive(row, ("task-in", id as u64), index, point(px(-18.), px(0.)))
+        arrive(
+            div().child(in_sight(row)),
+            ("task-in", id as u64),
+            index,
+            point(px(-18.), px(0.)),
+        )
     }
 }

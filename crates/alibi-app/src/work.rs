@@ -374,7 +374,7 @@ impl Alibi {
     fn earlier_row(&self, a: &Agent, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
         let id = a.id;
-        div()
+        let row = div()
             .id(("earlier", id as u64))
             .named(a.name.clone(), &p)
             .flex()
@@ -392,7 +392,8 @@ impl Alibi {
                     .text_color(p.muted)
                     .child(ago(a.ended_at.unwrap_or(a.started_at), self.now)),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.open_work(id, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_work(id, cx)));
+        in_sight(row)
     }
 
     /// One piece of work: its plan from top to bottom, and who is on each step.
@@ -659,7 +660,7 @@ impl Alibi {
             ),
         };
         let plan = self.world.plan(id);
-        div()
+        let row = div()
             .id(("worker", id as u64))
             .named(format!("{}, {doing}", a.name), &p)
             .flex()
@@ -693,6 +694,7 @@ impl Alibi {
             .on_click(cx.listener(move |this, _, window, cx| match ready {
                 Some((task, _)) => this.open_task(task, cx),
                 None => this.open_session_of(id, window, cx),
-            }))
+            }));
+        in_sight(row)
     }
 }
