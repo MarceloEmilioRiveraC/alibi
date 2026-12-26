@@ -119,7 +119,7 @@ impl Alibi {
     }
 
     /// Opens whatever matters most of an agent: its question, its result or itself.
-    fn open_agent(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_agent(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         let queue = self.world.review_queue();
         let task = queue
             .iter()

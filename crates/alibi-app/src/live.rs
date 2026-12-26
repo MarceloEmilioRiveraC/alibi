@@ -669,11 +669,14 @@ impl Alibi {
         agent
     }
 
-    /// Whether the session is open now, one of its workers is still busy, or this is the demo.
+    /// Whether the session is open now or one of its workers is still busy.
     pub fn is_open(&self, agent: Id) -> bool {
+        if self.is_demo() {
+            let live = |a: &Agent| a.state.is_live() || self.world.result(agent).is_some();
+            return self.world.agents.get(&agent).is_some_and(live);
+        }
         let mut workers = self.world.children(Some(agent));
-        self.is_demo()
-            || self.live.contains_key(&agent)
+        self.live.contains_key(&agent)
             || self.crew.leads(agent)
             || workers.any(|w| self.crew.is_busy(w.id))
     }

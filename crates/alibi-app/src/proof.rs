@@ -36,7 +36,7 @@ pub struct Line {
 
 impl Alibi {
     /// Asks for what the open claim needs, once. The demo has it all at hand.
-    fn fetch(&mut self, task: &Task, picked: Option<&Evidence>) {
+    pub fn fetch(&mut self, task: &Task, picked: Option<&Evidence>) {
         // The size of the change shows on the left, so it is always asked for.
         if self.world.edited(task) && self.asked.insert(format!("diff {}", task.id)) {
             if self.is_demo() {

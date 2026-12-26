@@ -25,7 +25,9 @@ mod timeline;
 mod trail;
 mod tree;
 mod ui;
+mod weave;
 mod work;
+mod yours;
 
 use gpui_kit::*;
 
@@ -47,6 +49,8 @@ pub struct Options {
     pub prompt: Option<String>,
     pub model: Option<String>,
     pub sheet: String,
+    /// What is wrong with a look of the user, if something is.
+    pub problem: Option<String>,
     /// Open outside the screen without taking the keyboard, for pictures and tests.
     pub away: bool,
     /// Extra arguments for Claude Code, after `--`.
@@ -74,10 +78,12 @@ fn options() -> Options {
         prompt: None,
         model: None,
         sheet: String::new(),
+        problem: None,
         away: false,
         extra: Vec::new(),
     };
     let mut colours = String::new();
+    let mut looks: Vec<(String, String)> = Vec::new();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(at) = args.iter().position(|a| a == "--") {
         o.extra = args.split_off(at).split_off(1);
@@ -89,6 +95,7 @@ fn options() -> Options {
             "--demo" => o.demo = number,
             "--theme" => o.theme = value.clone(),
             "--colours" => colours = value.clone(),
+            "--size" | "--room" | "--behind" => looks.push((name.clone(), value.clone())),
             "--task" => o.task = number,
             "--claim" => o.claim = number,
             "--width" => o.size.0 = number as f32,
@@ -106,6 +113,19 @@ fn options() -> Options {
     }
     if o.demo == 0 {
         o.settings = settings::Settings::load(&o.data);
+        o.problem = theme::find_looks(&o.data);
+    }
+    for (name, value) in looks {
+        let part = value.parse().unwrap_or(100.) / 100.;
+        match name.as_str() {
+            "--size" => o.settings.size = part,
+            "--room" => o.settings.room = part,
+            _ if value == "wallpaper" => o.settings.behind = settings::Behind::Wallpaper,
+            _ => {
+                o.settings.behind = settings::Behind::Picture;
+                o.settings.picture = Some(value.into());
+            }
+        }
     }
     if !colours.is_empty() {
         o.settings.colours = colours;

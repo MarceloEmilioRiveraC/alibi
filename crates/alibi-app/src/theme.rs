@@ -254,6 +254,47 @@ pub fn copy_look(data: &Path, name: &str) -> Result<PathBuf, String> {
     keep_look(data, &look)
 }
 
+/// The file of a look of the user.
+pub fn look_file(data: &Path, name: &str) -> Option<PathBuf> {
+    let files = std::fs::read_dir(folder(data)).ok()?;
+    let mut paths = files.flatten().map(|f| f.path());
+    paths.find(|path| Look::read(path).is_ok_and(|look| look.name.trim() == name))
+}
+
+pub fn is_built_in(name: &str) -> bool {
+    LOOKS.iter().any(|l| l.0 == name)
+}
+
+/// How opaque the side and the page have to be for the quiet words to read well over anything
+/// that may be behind them: white behind a dark look, black behind a light one.
+pub fn veils(p: &Palette) -> (f32, f32) {
+    if p.name == PLAIN {
+        return (1., 1.);
+    }
+    let behind = if p.dark { [1.; 3] } else { [0.; 3] };
+    let parts = |c: Hsla| {
+        let c = c.to_rgb();
+        [c.r, c.g, c.b]
+    };
+    let over = |top: Hsla, under: [f32; 3], a: f32| {
+        let top = parts(top);
+        [0, 1, 2].map(|i| top[i] * a + under[i] * (1. - a))
+    };
+    let whole = |c: [f32; 3]| {
+        let [r, g, b] = c.map(|c| (c * 255.).round() as u32);
+        r << 16 | g << 8 | b
+    };
+    let muted = whole(parts(p.muted));
+    let reads = |back: [f32; 3]| contrast(muted, whole(back)) >= 4.5;
+    let enough = |from: u32, f: &dyn Fn(f32) -> bool| {
+        let found = (from..100).map(|a| a as f32 / 100.).find(|a| f(*a));
+        found.unwrap_or(1.)
+    };
+    let side = enough(76, &|a| reads(over(p.side, behind, a)));
+    let under = over(p.side, behind, side);
+    (side, enough(60, &|a| reads(over(p.ground, under, a))))
+}
+
 pub fn looks() -> Vec<Look> {
     let brought = BROUGHT.lock().map(|b| b.clone()).unwrap_or_default();
     LOOKS.iter().map(own).chain(brought).collect()
@@ -421,6 +462,8 @@ pub fn palette(cx: &App) -> Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The framework has a `test` of its own.
+    use core::prelude::v1::test;
 
     #[test]
     fn every_look_reads_well_and_a_bad_one_is_refused_with_its_reason() {
@@ -449,6 +492,15 @@ mod tests {
                 .unwrap_err()
                 .contains("line has to be a colour")
         );
+    }
+
+    #[test]
+    fn what_is_behind_the_window_never_hides_the_words() {
+        for (name, ..) in LOOKS {
+            let (side, page) = veils(&Palette::named(name, "Clear"));
+            let clear = name != PLAIN;
+            assert_eq!(side < 0.97 && page < 0.97, clear, "{name}: {side} {page}");
+        }
     }
 
     #[test]

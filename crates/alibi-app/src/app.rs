@@ -186,6 +186,8 @@ pub struct Alibi {
     /// Something the user is writing to a worker.
     pub letter: Option<(Id, Entity<TextareaState>)>,
     pub problem: Option<String>,
+    /// The picture behind the window and where it came from.
+    pub backdrop: Option<(PathBuf, Arc<RenderImage>)>,
     demo: Option<Simulator>,
     pub agent: Option<Id>,
     pub filter: Filter,
@@ -293,7 +295,8 @@ impl Alibi {
             stamped: None,
             gap: None,
             letter: None,
-            problem: None,
+            problem: options.problem.clone(),
+            backdrop: None,
             work: options
                 .work
                 .checked_sub(1)
@@ -325,9 +328,18 @@ impl Alibi {
             // Once the history is here, so that the folder keeps its project.
             this.opening = Some(start);
         }
+        this.set_behind(window, cx);
+        // Back from an editor, a look may have changed.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && !this.is_demo() {
+                this.look_at_looks(cx);
+            }
+        })
+        .detach();
         match options.sheet.as_str() {
             "find" => this.find_or_run(window, cx),
             "settings" => this.open_settings(cx),
+            "yours" => this.open_yours(cx),
             "how" => this.open_how(cx),
             "back" => this.write_back(window, cx),
             "new" => this.new_session(window, cx),
@@ -528,7 +540,7 @@ impl Render for Alibi {
             _ => "Alibi Browse",
         };
         let body = match self.view {
-            View::Work => self.work_view(cx).into_any_element(),
+            View::Work => self.work_view(window, cx).into_any_element(),
             View::Review => self.review(window, cx).into_any_element(),
             View::Agents => self.agents_view(window, cx).into_any_element(),
             View::Timeline => self.timeline_view(window, cx).into_any_element(),
@@ -546,8 +558,10 @@ impl Render for Alibi {
             None => (self.view.label().into(), point(px(0.), px(14.))),
         };
         let body = arrive(page, place, 0, from);
+        let (side, page) = self.veils(&p);
+        let backdrop = self.draw_backdrop().filter(|_| side < 1.);
         let stamped = self.stamped.map(|id| stamp(id as u64, p.good, p.ground));
-        div()
+        let contents = div()
             .relative()
             .key_context(context)
             .on_action(cx.listener(|this, _: &SendBack, window, cx| {
@@ -610,7 +624,7 @@ impl Render for Alibi {
             .flex()
             .flex_col()
             .size_full()
-            .bg(p.side)
+            .bg(p.side.opacity(side))
             .text_color(p.text)
             .font_family(BODY)
             .text_size(px(13.))
@@ -633,7 +647,7 @@ impl Render for Alibi {
                             .border_t_1()
                             .border_l_1()
                             .border_color(p.line)
-                            .bg(p.ground)
+                            .bg(p.ground.opacity(page))
                             .relative()
                             .child(self.trail_bar(cx))
                             .child(div().flex().flex_1().min_h_0().child(body))
@@ -656,7 +670,12 @@ impl Render for Alibi {
                 cover(false);
                 self.overlay(cx)
             })
-            .children(self.draw_menu(cx))
+            .children(self.draw_menu(cx));
+        div()
+            .relative()
+            .size_full()
+            .children(backdrop)
+            .child(contents)
     }
 }
 

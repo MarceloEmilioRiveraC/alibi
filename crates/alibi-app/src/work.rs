@@ -23,7 +23,7 @@ pub fn steps_bar(steps: &[Step], p: &Palette) -> Div {
         .w_full()
         .gap(px(3.))
         .children(steps.iter().map(|s| {
-            div().flex_1().h(px(3.)).rounded_full().bg(match s.state {
+            div().flex_1().h(px(4.)).rounded_full().bg(match s.state {
                 StepState::Done => p.muted,
                 StepState::Doing => p.text,
                 StepState::Todo => p.select,
@@ -35,18 +35,6 @@ impl Alibi {
     pub fn open_work(&mut self, lead: Id, cx: &mut Context<Self>) {
         self.work = Some(lead);
         self.show(View::Work, cx);
-    }
-
-    /// Every agent below this one.
-    fn crew_of(&self, lead: Id) -> Vec<&Agent> {
-        let mut all: Vec<&Agent> = self.world.children(Some(lead)).collect();
-        let mut at = 0;
-        while let Some(a) = all.get(at) {
-            let below: Vec<&Agent> = self.world.children(Some(a.id)).collect();
-            all.extend(below);
-            at += 1;
-        }
-        all
     }
 
     /// "Step 3 of 6", once there is a plan.
@@ -83,11 +71,6 @@ impl Alibi {
         )
     }
 
-    /// Whether it stopped for something only the user can say.
-    pub fn asks(&self, a: &Agent) -> bool {
-        a.state == AgentState::NeedsYou || self.world.decision(a.id).is_some()
-    }
-
     /// Everyone who waits for the user, those who are stopped in the middle first.
     pub fn waiting_for_you(&self) -> Vec<&Agent> {
         let mut all = self.world.needs_you();
@@ -96,34 +79,51 @@ impl Alibi {
         all
     }
 
-    pub fn work_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn work_view(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         if self.world.agents.is_empty() {
             return self.welcome(cx).into_any_element();
         }
-        match self.work.and_then(|id| self.world.agents.get(&id)) {
-            Some(lead) => self.work_page(lead, cx).into_any_element(),
-            None => self.all_work(cx).into_any_element(),
+        if let Some(lead) = self.work.and_then(|id| self.world.agents.get(&id)) {
+            return self.work_page(lead, cx).into_any_element();
         }
+        let leads = self.world.children(None).map(|a| a.id);
+        let open: Vec<Id> = leads.filter(|id| self.is_open(*id)).collect();
+        self.fetch_pictures(&open);
+        let narrow = window.viewport_size().width < px(1120.);
+        self.all_work(&open, narrow, cx).into_any_element()
     }
 
-    fn all_work(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn all_work(
+        &self,
+        open: &[Id],
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let p = palette(cx);
         let counts = self.world.counts();
-        let ready = self.world.review_queue().len();
         let title = match counts.working {
             0 => "No agent is working".to_string(),
             n => format!("{} working", count(n, "agent", "agents")),
         };
-        let rest: Vec<String> = [
-            (self.waiting_for_you().len(), "waiting for you"),
-            (ready, "ready to review"),
-        ]
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, what)| format!("{n} {what}"))
-        .collect();
-        let (open, mut earlier): (Vec<&Agent>, Vec<&Agent>) =
-            self.world.children(None).partition(|a| self.is_open(a.id));
+        let earlier = self.world.children(None).filter(|a| !open.contains(&a.id));
+        let mut earlier: Vec<&Agent> = earlier.collect();
+        let open: Vec<&Agent> = open
+            .iter()
+            .filter_map(|id| self.world.agents.get(id))
+            .collect();
+        let mut places: Vec<&str> = Vec::new();
+        for a in open.iter().rev() {
+            let project = self.world.projects.get(&a.project_id);
+            if let Some(name) = project.map(|p| p.name.as_str())
+                && !places.contains(&name)
+            {
+                places.push(name);
+            }
+        }
         earlier.reverse();
         earlier.truncate(EARLIER);
 
@@ -135,113 +135,33 @@ impl Alibi {
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(920.))
+                        .max_w(px(1180.))
                         .px(px(28.))
                         .pt(px(18.))
                         .pb(px(24.))
-                        .child(page_title(&title))
-                        .when(!rest.is_empty(), |d| {
-                            d.child(div().text_color(p.muted).child(rest.join(", ")))
-                        })
-                        .child(div().h(px(14.)))
-                        .children(
-                            open.iter()
-                                .enumerate()
-                                .map(|(i, a)| self.work_row(a, i, cx).into_any_element()),
+                        .child(
+                            div()
+                                .flex()
+                                .items_end()
+                                .justify_between()
+                                .gap(px(16.))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .child(page_title(&title))
+                                        .child(div().text_color(p.muted).child(places.join(", "))),
+                                )
+                                .when(!open.is_empty() && !narrow, |d| d.child(self.legend(cx))),
                         )
+                        .child(self.woven(&open, narrow, cx))
                         .when(!earlier.is_empty(), |d| {
-                            d.child(small_title("Earlier", &p))
+                            d.child(div().h(px(18.)))
+                                .child(small_title("Earlier", &p))
                                 .children(earlier.iter().map(|a| self.earlier_row(a, cx)))
                         }),
                 )
                 .overflow_y_scrollbar(),
         )
-    }
-
-    fn work_row(
-        &self,
-        a: &Agent,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let p = palette(cx);
-        let id = a.id;
-        let crew = self.crew_of(id);
-        let of = |state: fn(AgentState) -> bool| crew.iter().filter(|w| state(w.state)).count();
-        let waiting = of(|s| s == AgentState::NeedsYou);
-        let working = of(|s| matches!(s, AgentState::Working | AgentState::Starting));
-        let finished = of(|s| !s.is_live());
-        let people: Vec<String> = [(working, "working"), (finished, "finished")]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, what)| format!("{n} {what}"))
-            .collect();
-        let row = div()
-            .id(("work", id as u64))
-            .flex()
-            .gap(px(12.))
-            .mx(px(-12.))
-            .px(px(12.))
-            .py(px(14.))
-            .rounded(px(8.))
-            .cursor_pointer()
-            .hover(|s| s.bg(p.hover))
-            .child(div().pt(px(4.)).child(state_mark(a.state, &p)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(a.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(p.muted)
-                                    .child(self.progress(id).unwrap_or_default()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .when(self.asks(a), |d| d.text_color(p.warn))
-                            .child(self.doing_now(a)),
-                    )
-                    .when(!self.world.plan(id).is_empty(), |d| {
-                        d.child(div().py(px(9.)).child(steps_bar(self.world.plan(id), &p)))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(12.))
-                            .text_size(px(12.))
-                            .text_color(p.muted)
-                            .when(waiting > 0, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(p.warn)
-                                        .child(format!("{waiting} waiting for you")),
-                                )
-                            })
-                            .children(people)
-                            .child(div().flex_1())
-                            .child(lasted(a.ended_at.unwrap_or(self.now) - a.started_at)),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.open_work(id, cx)));
-        arrive(row, ("work-in", id as u64), index, point(px(0.), px(12.)))
     }
 
     fn earlier_row(&self, a: &Agent, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -505,6 +425,9 @@ impl Alibi {
 
     /// The task of an agent that waits for a verdict, if there is one.
     fn to_review(&self, agent: Id) -> Option<(&Task, Verdict)> {
+        if !self.now_all.standing(agent).is_pending() {
+            return None;
+        }
         let mut queue = self.world.review_queue().into_iter();
         queue.find(|(t, _)| t.agent_id == agent)
     }

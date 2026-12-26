@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use crate::app::{Alibi, View};
 use crate::live::{Start, folder_name, returned};
-use crate::motion::{allow, drop_in, throw};
+use crate::motion::{drop_in, throw};
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
@@ -36,6 +36,7 @@ pub enum Overlay {
         sure: bool,
     },
     How,
+    Yours,
     Rename {
         session: Id,
         name: Entity<InputState>,
@@ -73,6 +74,7 @@ enum Run {
     View(View),
     New,
     Settings,
+    Yours,
     How,
     Theme(&'static str),
 }
@@ -156,11 +158,12 @@ impl Alibi {
             ));
         }
         items.push(item("gear", "Settings", "Ctrl ,".into(), Run::Settings));
+        items.push(item("image", "Make it yours", String::new(), Run::Yours));
         items.push(item("question", "How it works", String::new(), Run::How));
         for name in names() {
             items.push(item(
                 "gear",
-                &format!("Theme: {name}"),
+                &format!("Look: {name}"),
                 String::new(),
                 Run::Theme(name),
             ));
@@ -215,6 +218,7 @@ impl Alibi {
             Run::View(view) => self.open_tab(view, cx),
             Run::New => self.new_session(window, cx),
             Run::Settings => self.open_settings(cx),
+            Run::Yours => self.open_yours(cx),
             Run::How => self.open_how(cx),
             Run::Theme(name) => self.set_theme(name, cx),
         }
@@ -507,6 +511,7 @@ impl Alibi {
             ),
             Overlay::Settings { sure } => (540., self.draw_settings(*sure, cx).into_any_element()),
             Overlay::How => (640., self.draw_how(cx).into_any_element()),
+            Overlay::Yours => (800., self.draw_yours(cx).into_any_element()),
             Overlay::Rename { name, .. } => (420., self.draw_rename(name, cx).into_any_element()),
         };
         Some(
@@ -633,10 +638,12 @@ impl Alibi {
             .child(text.to_string())
     }
 
-    fn chip(id: impl Into<ElementId>, label: &str, on: bool, p: &Palette) -> Stateful<Div> {
+    pub fn chip(id: impl Into<ElementId>, label: &str, on: bool, p: &Palette) -> Stateful<Div> {
         let (hover, select, muted) = (p.hover, p.select, p.muted);
         div()
             .id(id)
+            .named(label.to_string(), p)
+            .aria_selected(on)
             .px(px(12.))
             .py(px(5.))
             .rounded(px(7.))
@@ -864,83 +871,14 @@ impl Alibi {
                 .child(Self::sheet_title("Settings").mb(px(14.)))
                 .child(
                     row(
-                        "Theme",
-                        "Ctrl Shift T goes to the next one",
-                        div().into_any_element(),
+                        "Make it yours",
+                        "Looks, colours, size, and what is behind the window",
+                        button("yours", "image", "Open", "", false, &p)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_yours(cx)))
+                            .into_any_element(),
                     )
-                    .border_t_0()
-                    .py_0(),
+                    .border_t_0(),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(8.))
-                        .pt(px(8.))
-                        .pb(px(14.))
-                        .children(names().map(|name| {
-                            let look = Palette::named(name, &s.colours);
-                            let on = look.name == p.name;
-                            div()
-                                .id(name)
-                                .w(px(112.))
-                                .p(px(8.))
-                                .rounded(px(8.))
-                                .border_2()
-                                .border_color(if on { p.text } else { p.line })
-                                .bg(look.ground)
-                                .cursor_pointer()
-                                .child(
-                                    div().flex().gap(px(4.)).children(
-                                        [look.good, look.warn, look.bad, look.info]
-                                            .map(|c| div().size(px(10.)).rounded_full().bg(c)),
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .mt(px(8.))
-                                        .text_size(px(12.))
-                                        .text_color(look.text)
-                                        .child(name),
-                                )
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.set_theme(name, cx)),
-                                )
-                        })),
-                )
-                .child(row(
-                    "Colours",
-                    "Results, steps, questions",
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .children(colour_names().map(|name| {
-                            let look = Palette::named(p.name, name);
-                            let dots = [look.good, look.warn, look.bad, look.info];
-                            Self::chip(name, name, s.colours == name, &p)
-                                .flex()
-                                .flex_col()
-                                .gap(px(5.))
-                                .child(div().flex().gap(px(3.)).children(
-                                    dots.map(|c| div().size(px(8.)).rounded_full().bg(c)),
-                                ))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    apply(palette(cx).name, name, cx);
-                                    this.change(|s| s.colours = name.into(), cx);
-                                }))
-                        }))
-                        .into_any_element(),
-                ))
-                .child(row(
-                    "Motion",
-                    "Buttons, lists and results react. Windows can turn this off too",
-                    switch("motion", s.motion)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.change(|s| s.motion ^= true, cx);
-                            allow(this.settings.motion, cx);
-                        }))
-                        .into_any_element(),
-                ))
                 .child(row(
                     "Terminal text",
                     &format!("{} points", s.terminal_text),
