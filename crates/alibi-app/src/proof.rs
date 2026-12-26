@@ -1,5 +1,6 @@
 //! The proof itself: the output, the change or the picture, without opening anything.
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use gpui_kit::*;
 
 use crate::app::Alibi;
 use crate::motion::arrive;
+use crate::remarks::Spot;
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
@@ -31,8 +33,26 @@ enum Tone {
 pub struct Line {
     text: SharedString,
     tone: Tone,
-    number: Option<u32>,
+    pub number: Option<u32>,
 }
+
+impl Line {
+    /// The file that starts here.
+    pub fn file(&self) -> Option<&str> {
+        (self.tone == Tone::File).then_some(&*self.text)
+    }
+
+    pub fn is_code(&self) -> bool {
+        self.number.is_some() || self.tone == Tone::Removed
+    }
+
+    pub fn code(&self) -> &str {
+        self.text.get(1..).unwrap_or_default()
+    }
+}
+
+/// What a press on a line of a page does.
+type OnLine = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 impl Alibi {
     /// Asks for what the open claim needs, once. The demo has it all at hand.
@@ -338,7 +358,11 @@ impl Alibi {
                         .child(e.summary.clone()),
                 )
             })
-            .children(lines.filter(|_| !empty).map(|l| page(l, &p)))
+            .children(
+                lines
+                    .filter(|_| !empty)
+                    .map(|l| page(l, Rc::default(), None, &p)),
+            )
     }
 
     fn changes(&mut self, task: &Task, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -373,14 +397,36 @@ impl Alibi {
                 .child("Alibi has no copy of these files. It skips large, ignored and secret ones, and changes that were undone.")
                 .into_any_element()
         } else {
-            page(lines, &p).into_any_element()
+            let marks = self.remarked(task.id, &lines);
+            let (me, id, by, all) = (cx.weak_entity(), task.id, task.agent_id, lines.clone());
+            let press: OnLine = Rc::new(move |i, window, cx| {
+                let _ = me.update(cx, |this, cx| {
+                    let before = all[..=i].iter().rev();
+                    let Some(file) = before.filter_map(Line::file).next() else {
+                        return;
+                    };
+                    let line = &all[i];
+                    if !line.is_code() {
+                        return this.open_in_editor(by, Some((file, None)), cx);
+                    }
+                    let at = Spot {
+                        file: file.into(),
+                        number: line.number,
+                        code: line.code().into(),
+                    };
+                    this.remark_on(id, at, window, cx);
+                });
+            });
+            page(lines, marks, Some(press), &p).into_any_element()
         };
+        let under = (diff.files > 0).then(|| self.draw_remarks(task.id, cx));
         div()
             .flex()
             .flex_col()
             .size_full()
             .child(head)
             .child(body)
+            .children(under)
             .into_any_element()
     }
 
@@ -436,7 +482,7 @@ impl Alibi {
             .size_full()
             .justify_center()
             .px(px(36.))
-            .child(icon("unproven", 26., p.warn))
+            .child(icon("unproven", 26., p.doubt()))
             .child(div().mt(px(14.)).font_family(DISPLAY).font_weight(FontWeight::SEMIBOLD).text_size(px(19.)).child("There is nothing to look at"))
             .children(note.map(|n| div().mt(px(6.)).child(format!("The agent wrote: \u{201c}{}\u{201d}", n.summary))))
             .child(
@@ -501,12 +547,42 @@ fn wrap(line: Line, wide: usize) -> Vec<Line> {
 }
 
 /// Text of any length: only the lines on screen are drawn.
-fn page(lines: Rc<[Line]>, p: &Palette) -> impl IntoElement + use<> {
+fn page(
+    lines: Rc<[Line]>,
+    marks: Rc<HashSet<usize>>,
+    press: Option<OnLine>,
+    p: &Palette,
+) -> impl IntoElement + use<> {
     let p = *p;
     let total = lines.len();
     let widest = (0..total).max_by_key(|i| lines[*i].text.len());
     uniform_list("page", total, move |range: Range<usize>, _, _| {
-        range.map(|i| line(&lines[i], &p)).collect::<Vec<_>>()
+        let row = |i: usize| {
+            let l = &lines[i];
+            let row = line(l, marks.contains(&i), &p);
+            match press
+                .clone()
+                .filter(|_| l.is_code() || l.tone == Tone::File)
+            {
+                None => row.into_any_element(),
+                Some(press) => row
+                    .id(("line", i))
+                    .named(
+                        match l.is_code() {
+                            true => format!("Comment on: {}", l.code()),
+                            false => format!("Open {}", l.text),
+                        },
+                        &p,
+                    )
+                    // Tab would have to go through every line.
+                    .tab_stop(false)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.select))
+                    .on_click(move |_, window, cx| press(i, window, cx))
+                    .into_any_element(),
+            }
+        };
+        range.map(row).collect::<Vec<_>>()
     })
     .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
     .with_width_from_item(widest)
@@ -518,7 +594,7 @@ fn page(lines: Rc<[Line]>, p: &Palette) -> impl IntoElement + use<> {
     .line_height(px(20.))
 }
 
-fn line(l: &Line, p: &Palette) -> Div {
+fn line(l: &Line, marked: bool, p: &Palette) -> Div {
     let (color, back) = match l.tone {
         Tone::Plain => (p.text, None),
         Tone::Quiet | Tone::Gap => (p.muted, None),
@@ -537,6 +613,8 @@ fn line(l: &Line, p: &Palette) -> Div {
         .whitespace_nowrap()
         .text_color(color)
         .when_some(back, |d, b| d.bg(b))
+        .border_l_2()
+        .border_color(if marked { p.info } else { p.info.opacity(0.) })
         .when(numbered, |d| {
             let number = l.number.map(|n| n.to_string()).unwrap_or_default();
             d.child(
@@ -670,7 +748,8 @@ fn without_escapes(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tone, output_lines, without_escapes};
+    use super::*;
+    use core::prelude::v1::test;
 
     #[test]
     fn colour_codes_and_overwritten_progress_are_dropped() {
@@ -688,12 +767,6 @@ mod tests {
             .collect();
         assert!(tones == [Tone::Good, Tone::BadLine]);
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
 
     #[test]
     fn a_long_line_is_cut_at_a_space_and_nothing_is_lost() {

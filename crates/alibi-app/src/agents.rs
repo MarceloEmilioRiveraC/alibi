@@ -710,8 +710,16 @@ impl Alibi {
                             })
                             .when(!files.is_empty(), |d| {
                                 d.child(head("Files it changed")).children(
-                                    files.iter().take(6).map(|(f, n)| {
+                                    files.iter().take(6).enumerate().map(|(i, (f, n))| {
+                                        let file = f.to_string();
                                         div()
+                                            .id(("changed", i))
+                                            .named(format!("Open {}", self.short_path(f)), &p)
+                                            .cursor_pointer()
+                                            .hover(|s| s.underline())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_in_editor(id, Some((&file, None)), cx)
+                                            }))
                                             .flex()
                                             .justify_between()
                                             .gap(px(10.))

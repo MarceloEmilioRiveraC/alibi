@@ -82,6 +82,8 @@ pub struct Prefs {
     sure: bool,
     /// Whether Alibi starts with Windows. Read when the sheet opens, not on every frame.
     with_windows: bool,
+    /// The editors this computer has. Looked for once too.
+    editors: Vec<(&'static str, &'static str)>,
     words: Entity<TextareaState>,
     /// The shortcut that waits for its new keys, and what was wrong with the last ones.
     choosing: Option<(&'static str, Option<String>)>,
@@ -119,6 +121,7 @@ impl Alibi {
             page,
             sure: false,
             with_windows: with_windows::is_on(),
+            editors: crate::share::editors(),
             words,
             choosing: None,
             _heard: [heard, pressed],
@@ -527,6 +530,14 @@ impl Alibi {
                 &p,
             ))
             .child(Self::choice("Opens with", "", opens, &p))
+            .when(prefs.editors.len() > 1, |d| {
+                let first = prefs.editors[0].1;
+                let chosen = Some(&*s.editor).filter(|e| !e.is_empty()).unwrap_or(first);
+                let editors = prefs.editors.iter();
+                let editors = editors.map(|(name, id)| (*name, *id, chosen == *id));
+                let editors = self.pick_one("editor", editors, |s, to| s.editor = to.into(), cx);
+                d.child(Self::choice("Code opens in", "", editors, &p))
+            })
             .child(Self::choice(
                 "Sidebar",
                 &format!(

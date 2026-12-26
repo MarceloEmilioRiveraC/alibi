@@ -262,6 +262,7 @@ pub fn walk(acts: &[Act], home: Option<&str>, private: &Path) -> Result<Film, St
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let (own, next) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    sweep(private);
     let profile = private.join(format!("browser-{own}-{next}"));
     let _ = std::fs::remove_dir_all(&profile);
     std::fs::create_dir_all(&profile).map_err(|e| format!("could not make a folder: {e}"))?;
@@ -270,14 +271,35 @@ pub fn walk(acts: &[Act], home: Option<&str>, private: &Path) -> Result<Film, St
         page.close();
         film
     });
-    // The browser may take a moment to let go of its files.
-    for _ in 0..20 {
-        if std::fs::remove_dir_all(&profile).is_ok() || !profile.exists() {
-            break;
+    // On a busy computer the browser takes many seconds to let go of its files, and the film is
+    // ready now.
+    std::thread::spawn(move || {
+        for _ in 0..240 {
+            if std::fs::remove_dir_all(&profile).is_ok() || !profile.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    });
     film
+}
+
+/// Removes what a browser left when Alibi closed before it could. The folder of a browser that
+/// still runs cannot be renamed, so it stays whole.
+fn sweep(private: &Path) {
+    let own = format!("browser-{}-", std::process::id());
+    for entry in std::fs::read_dir(private).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("browser-") && !name.starts_with(&own) {
+            let gone = match name.ends_with(".old") {
+                true => entry.path(),
+                false => private.join(format!("{name}.old")),
+            };
+            if gone == entry.path() || std::fs::rename(entry.path(), &gone).is_ok() {
+                let _ = std::fs::remove_dir_all(gone);
+            }
+        }
+    }
 }
 
 struct Page {

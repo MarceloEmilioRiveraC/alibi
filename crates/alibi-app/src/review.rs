@@ -14,7 +14,7 @@ use crate::theme::*;
 use crate::ui::*;
 
 /// The verdict in one sentence, always saying what was checked and never that it is "correct".
-fn sentence(world: &World, task: &Task) -> String {
+pub fn sentence(world: &World, task: &Task) -> String {
     let claims = world.claims(task.id).iter();
     let claims: Vec<_> = claims.filter(|c| !world.is_look(c.id)).collect();
     let total = claims.len();
@@ -82,6 +82,8 @@ impl Alibi {
         let Some(task) = self.task.and_then(|id| self.world.tasks.get(&id)).cloned() else {
             return self.nothing_to_review(cx).into_any_element();
         };
+        let (id, by) = (task.id, task.agent_id);
+        let said = self.remarks.get(&id).map_or(0, Vec::len);
         let narrow = window.viewport_size().width < px(1120.);
         let verdict = self.world.verdict(&task);
         let agent = self.world.agents.get(&task.agent_id);
@@ -158,8 +160,42 @@ impl Alibi {
                                         .line_height(relative(1.2))
                                         .child(task.title.clone()),
                                 )
-                                .children(
-                                    about.map(|a| div().mt(px(6.)).text_color(p.muted).child(a)),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        // Under it when they do not fit beside it.
+                                        .flex_wrap()
+                                        .gap(px(6.))
+                                        .mt(px(6.))
+                                        .text_color(p.muted)
+                                        .child(div().flex_auto().flex_shrink_0().children(about))
+                                        .child(
+                                            quiet_button(
+                                                "copy-proof",
+                                                "copy",
+                                                "Copy the proof",
+                                                &p,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.copy_proof(id, cx)
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            quiet_button(
+                                                "open-code",
+                                                "folder",
+                                                "Open the code",
+                                                &p,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.open_in_editor(by, None, cx)
+                                                }),
+                                            ),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -248,7 +284,7 @@ impl Alibi {
                                         "seal",
                                         last_word,
                                         &hint("accept"),
-                                        verdict == Verdict::Proven && !read_first,
+                                        verdict == Verdict::Proven && !read_first && said == 0,
                                         &p,
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| this.stamp(cx))),
@@ -281,9 +317,12 @@ impl Alibi {
                                     button(
                                         "back",
                                         "back",
-                                        "Send back",
+                                        &match said {
+                                            0 => "Send back".to_string(),
+                                            n => format!("Send back ({n})"),
+                                        },
                                         &hint("send_back"),
-                                        !recheck && verdict != Verdict::Proven,
+                                        said > 0 || !recheck && verdict != Verdict::Proven,
                                         &p,
                                     )
                                     .on_click(cx.listener(

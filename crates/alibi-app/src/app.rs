@@ -27,6 +27,7 @@ use crate::overlay::{Draft, Overlay};
 use crate::parts::Parts;
 use crate::player::Player;
 use crate::prefs::Page;
+use crate::remarks::{Remark, Writing};
 use crate::settings::Settings;
 use crate::shelf::Shelf;
 use crate::sidebar::WIDTHS;
@@ -155,6 +156,9 @@ pub struct Alibi {
     pub note_answers: bool,
     /// What was closed before it was sent.
     pub drafts: HashMap<Draft, String>,
+    /// Said about lines of a change, by task, until the work goes back.
+    pub remarks: HashMap<Id, Vec<Remark>>,
+    pub remarking: Option<Writing>,
     pub crew: Crew,
     pub places: Places,
     pub parts: Parts,
@@ -298,6 +302,8 @@ impl Alibi {
             note: None,
             note_answers: false,
             drafts: HashMap::new(),
+            remarks: HashMap::new(),
+            remarking: None,
             crew: Crew::default(),
             places: Places::default(),
             parts: Parts::new(cx),

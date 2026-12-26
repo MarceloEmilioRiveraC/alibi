@@ -123,6 +123,7 @@ impl Alibi {
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
+        self.remarking = None;
         // Closing by mistake does not throw away what somebody wrote.
         if let (Some(note), Some(task)) = (self.note.take(), self.task) {
             let text = note.read(cx).value().to_string();
@@ -434,6 +435,11 @@ impl Alibi {
             Verdict::Proven => String::new(),
             _ => returned(&self.world, task),
         };
+        let text = self
+            .drafts
+            .remove(&Draft::Note(task.id, false))
+            .unwrap_or(text);
+        let text = self.with_remarks(task, text);
         self.write_note(text, false, window, cx);
     }
 
@@ -501,6 +507,9 @@ impl Alibi {
         self.problem = None;
         let told = self.is_demo() || self.tell(agent, text.clone(), cx);
         // It is with the agent again, so it leaves the queue until it comes back.
+        if told || self.problem.is_none() {
+            self.remarks.remove(&id);
+        }
         if told {
             self.accept(cx);
             self.undo = Some((Undo::Sent(agent), now()));

@@ -148,7 +148,7 @@ fn icon() -> HICON {
     unsafe {
         let own = GetModuleHandleW(None).unwrap_or_default();
         // The number the build gives the icon of the program.
-        LoadIconW(Some(own.into()), PCWSTR(1 as *const u16))
+        LoadIconW(Some(own.into()), PCWSTR(std::ptr::without_provenance(1)))
             .or_else(|_| LoadIconW(None, IDI_APPLICATION))
             .unwrap_or_default()
     }

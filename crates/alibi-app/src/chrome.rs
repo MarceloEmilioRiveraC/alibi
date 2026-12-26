@@ -266,6 +266,7 @@ impl Alibi {
                         div()
                             .flex_none()
                             .id(("server", s.port as usize))
+                            .named(format!("Open {}, {detail}", s.name), &p)
                             .flex()
                             .items_center()
                             .gap(px(7.))

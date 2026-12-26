@@ -235,6 +235,32 @@ pub fn button(
         })
 }
 
+/// A button that keeps quiet until it is needed: for what is done now and then.
+pub fn quiet_button(
+    id: &'static str,
+    icon_name: &str,
+    label: &'static str,
+    p: &Palette,
+) -> Stateful<Div> {
+    let (hover, text) = (p.hover, p.text);
+    div()
+        .id(id)
+        .named(label, p)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .px(px(7.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_size(px(12.))
+        .text_color(p.muted)
+        .hover(move |s| s.bg(hover).text_color(text))
+        .child(icon(icon_name, 13., p.muted))
+        .child(label)
+}
+
 pub fn page_title(text: &str) -> Div {
     div()
         .font_family(DISPLAY)

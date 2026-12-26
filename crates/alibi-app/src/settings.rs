@@ -99,6 +99,8 @@ pub struct Settings {
     pub own_copy: bool,
     /// What every agent is told before anything else, in the user's words.
     pub instructions: String,
+    /// The program that opens files. Empty for the first one found.
+    pub editor: String,
     /// The page Alibi opens with.
     pub opens: View,
     /// Shortcuts that are not the usual ones.
@@ -137,6 +139,7 @@ impl Default for Settings {
             effort: String::new(),
             own_copy: false,
             instructions: String::new(),
+            editor: String::new(),
             opens: View::Work,
             keys: Keys::new(),
             recent: Vec::new(),

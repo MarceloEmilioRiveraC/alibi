@@ -2,6 +2,8 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use alibi_evidence::{Act, walk};
 
@@ -39,12 +41,24 @@ fn serve() -> String {
     home
 }
 
+/// Nothing of the browser stays behind, once Windows has ended it.
+fn assert_nothing_stays(private: &Path) {
+    let left = || std::fs::read_dir(private).unwrap().count();
+    let start = Instant::now();
+    while left() > 0 && start.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(left(), 0);
+}
+
 #[test]
 fn a_page_is_used_filmed_and_checked() {
     let private = tempfile::tempdir().unwrap();
     let home = serve();
     let steps = "open /\nclick Add notebook\ntype ON into Province\nsee Total: $113.00\nsee $999\nclick Pay";
     let acts: Vec<Act> = steps.lines().filter_map(Act::parse).collect();
+    // Left by an Alibi that is gone.
+    std::fs::create_dir_all(private.path().join("browser-0-0/Default")).unwrap();
     let film = match walk(&acts, Some(&home), private.path()) {
         Err(why) if why.starts_with("No Edge") => return,
         film => film.unwrap(),
@@ -64,8 +78,7 @@ fn a_page_is_used_filmed_and_checked() {
             .iter()
             .all(|(_, f)| f.starts_with(&[0xff, 0xd8]))
     );
-    // Nothing of the browser stays behind.
-    assert_eq!(std::fs::read_dir(private.path()).unwrap().count(), 0);
+    assert_nothing_stays(private.path());
     if let Some(out) = std::env::var_os("ALIBI_FILM") {
         std::fs::write(out, film.to_bytes()).unwrap();
     }
@@ -96,5 +109,5 @@ fn the_browser_stays_in_this_computer_and_keeps_passwords() {
         let last = film.steps.last().unwrap();
         assert!(last.why.contains("outside this computer"), "{last:?}");
     }
-    assert_eq!(std::fs::read_dir(private.path()).unwrap().count(), 0);
+    assert_nothing_stays(private.path());
 }

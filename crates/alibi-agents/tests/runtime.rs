@@ -223,3 +223,46 @@ fn a_recording_needs_steps_that_can_be_followed_and_one_that_checks() {
     asked.answer(Ok("ok: See Cart".into()));
     assert!(asker.join().unwrap().contains("ok: See Cart"));
 }
+
+/// A session of its own gets the project as it is in git, and what git leaves out only if the
+/// project asks for it.
+#[test]
+fn a_copy_of_the_project_brings_what_the_project_says() {
+    let root = std::env::temp_dir().join(format!("alibi copy {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (project, copies) = (root.join("shop"), root.join("worktrees"));
+    std::fs::create_dir_all(project.join("app/local")).unwrap();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}: {done:?}");
+    };
+    let write = |file: &str, text: &str| std::fs::write(project.join(file), text).unwrap();
+    git(&["init", "-q"]);
+    // Nothing to copy from yet, so it shares the folder.
+    let shared = alibi_agents::place(&project, &copies, "Early").unwrap();
+    assert_eq!((shared.folder, shared.branch), (project.clone(), None));
+
+    write(".gitignore", "local/\n*.log\n");
+    write("app/main.txt", "code");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "one"]);
+    write("app/local/settings.txt", "mine");
+    write("app/big.log", "noise");
+    write("app/new.txt", "not in git, and not ignored");
+    write(".worktreeinclude", "app/local/\napp/new.txt\n");
+
+    let own = alibi_agents::place(&project.join("app"), &copies, "Fix the Cart!").unwrap();
+    assert!(own.branch.unwrap().starts_with("alibi/fix-the-cart-"));
+    assert!(own.folder.ends_with("app"), "{:?}", own.folder);
+    let there = |file: &str| std::fs::read_to_string(own.folder.join(file)).ok();
+    assert_eq!(there("main.txt").as_deref(), Some("code"));
+    assert_eq!(there("local/settings.txt").as_deref(), Some("mine"));
+    assert_eq!((there("big.log"), there("new.txt")), (None, None));
+    let _ = std::fs::remove_dir_all(&root);
+}

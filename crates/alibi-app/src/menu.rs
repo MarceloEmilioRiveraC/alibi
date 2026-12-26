@@ -36,6 +36,8 @@ pub enum Undo {
     Accepted(Id),
     /// Work that went back to this agent. It reads it at once, so there is no way back.
     Sent(Id),
+    /// The proof is in the clipboard, which is only worth saying.
+    Copied,
 }
 
 /// How long there is to change your mind.
@@ -110,7 +112,7 @@ impl Alibi {
                     self.open_task(id, cx);
                 }
             }
-            Some(Undo::Sent(_)) | None => {}
+            Some(Undo::Sent(_) | Undo::Copied) | None => {}
         }
         self.stamped = None;
         cx.notify();
@@ -122,6 +124,7 @@ impl Alibi {
         let text = match undo {
             Undo::Archived(_) => "Archived. Find it in Agents, Earlier.".to_string(),
             Undo::Accepted(_) => "Accepted.".to_string(),
+            Undo::Copied => "Copied. Paste it in a pull request or a message.".to_string(),
             Undo::Sent(agent) => {
                 let name = self
                     .world
@@ -131,7 +134,7 @@ impl Alibi {
                 format!("Sent back to {name}. It comes here again when it is done.")
             }
         };
-        let can = !matches!(undo, Undo::Sent(_));
+        let can = !matches!(undo, Undo::Sent(_) | Undo::Copied);
         Some(
             div()
                 .absolute()
