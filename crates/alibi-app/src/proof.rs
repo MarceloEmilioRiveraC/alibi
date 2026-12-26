@@ -221,7 +221,7 @@ impl Alibi {
             (note, Some(_)) => self.no_proof(note.as_ref(), cx).into_any_element(),
             (_, None) if self.world.edited(task) => {
                 let wide = self.fit(narrow, window);
-                self.changes(task, wide, cx).into_any_element()
+                self.changes(task, (wide, narrow), cx).into_any_element()
             }
             _ => self.no_proof(None, cx).into_any_element(),
         };
@@ -449,7 +449,7 @@ impl Alibi {
     fn changes(
         &mut self,
         task: &Task,
-        wide: usize,
+        (wide, narrow): (usize, bool),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = palette(cx);
@@ -501,15 +501,72 @@ impl Alibi {
             let keys = Some((self.line, self.page_scroll.clone(), press));
             page(lines, marks, keys, &p).into_any_element()
         };
+        // With one file there is nowhere to go, and a small page needs the room.
+        let index = (diff.files > 1 && !narrow).then(|| self.index(task.id, cx));
         let under = (diff.files > 0).then(|| self.draw_remarks(task.id, cx));
         div()
             .flex()
             .flex_col()
             .size_full()
             .child(head)
+            .children(index)
             .child(body)
             .children(under)
             .into_any_element()
+    }
+
+    /// The files of a change. A press goes to the one.
+    fn index(&self, task: Id, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let mut files: Vec<(usize, SharedString, usize, usize)> = Vec::new();
+        let lines = self.lines.get(&format!("diff {task}"));
+        for (i, line) in lines.iter().flat_map(|l| l.iter()).enumerate() {
+            if line.file().is_some() {
+                files.push((i, line.text.clone(), 0, 0));
+            } else if let Some((.., added, removed)) = files.last_mut()
+                && line.is_changed()
+            {
+                *(if line.tone == Tone::Added {
+                    added
+                } else {
+                    removed
+                }) += 1;
+            }
+        }
+        let tall = (files.len() as f32 * 24. + 8.).min(128.);
+        let rows = files.into_iter().map(|(at, name, added, removed)| {
+            let row = div()
+                .id(("to-file", at))
+                .named(
+                    format!("Go to {name}, {added} added, {removed} removed"),
+                    &p,
+                )
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .px(px(20.))
+                .h(px(24.))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(div().text_color(p.good).child(format!("+{added}")))
+                .child(div().text_color(p.bad).child(format!("\u{2212}{removed}")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page_scroll.scroll_to_item(at, ScrollStrategy::Top);
+                    cx.notify();
+                }));
+            in_sight(row)
+        });
+        div()
+            .flex_none()
+            .h(px(tall))
+            .pb(px(8.))
+            .flex()
+            .flex_col()
+            .children(rows)
+            .overflow_y_scrollbar()
     }
 
     fn pictures(

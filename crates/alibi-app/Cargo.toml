@@ -14,6 +14,7 @@ alibi-core.workspace = true
 alibi-sim.workspace = true
 alibi-agents.workspace = true
 alibi-recorder.workspace = true
+alibi-evidence.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 raw-window-handle = "0.6"

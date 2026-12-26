@@ -1,0 +1,356 @@
+//! Reviewed work into git: its files, and a message that says what was checked.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use alibi_core::{Task, *};
+use alibi_evidence::Ready;
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::Alibi;
+use crate::menu::Undo;
+use crate::overlay::{Draft, Overlay};
+use crate::theme::{MONO, palette, px};
+use crate::ui::*;
+
+pub struct Commit {
+    task: Id,
+    folder: PathBuf,
+    message: Entity<TextareaState>,
+    /// What Alibi wrote in it.
+    made: String,
+    /// `None` while git is asked.
+    ready: Option<Result<Ready, String>>,
+    /// The files that stay out.
+    left_out: BTreeSet<String>,
+    busy: bool,
+    problem: Option<String>,
+    _heard: Subscription,
+}
+
+/// The title, and under it every claim with what backs it.
+fn message(world: &World, task: &Task) -> String {
+    let mut out = task.title.trim().to_string();
+    let mut checked = Vec::new();
+    for claim in world.claims(task.id) {
+        if world.claim_verdict(task, claim.id) != Verdict::Proven || world.is_look(claim.id) {
+            continue;
+        }
+        let evidence = world.evidence(claim.id).iter();
+        let newest = evidence.max_by_key(|e| (e.created_at, e.id));
+        checked.push(match newest {
+            Some(e) => format!("- {} ({})", claim.text, e.summary),
+            None => format!("- {}", claim.text),
+        });
+    }
+    if !checked.is_empty() {
+        out += &format!("\n\nChecked:\n{}", checked.join("\n"));
+    }
+    out
+}
+
+/// The files of a change, as the change calls them.
+fn files_in(diff: &str) -> Vec<String> {
+    let heads = diff.lines().filter_map(|l| l.strip_prefix("diff --git a/"));
+    let names = heads.filter_map(|l| Some(l.split_once(" b/")?.0.to_string()));
+    names.collect()
+}
+
+impl Alibi {
+    pub fn open_commit(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(task) = self.world.tasks.get(&id) else {
+            return;
+        };
+        let Some(diff) = self.diffs.get(&id) else {
+            self.problem = Some("Its changes are still being read. Try again in a moment.".into());
+            return cx.notify();
+        };
+        let files = files_in(&diff.text);
+        let Some(folder) = self.world.agents.get(&task.agent_id).map(|a| a.cwd.clone()) else {
+            return;
+        };
+        let folder = PathBuf::from(folder);
+        let made = message(&self.world, task);
+        let words = self.drafts.remove(&Draft::Commit(id));
+        let words = words.unwrap_or_else(|| made.clone());
+        let message = cx.new(|cx| TextareaState::new(window, cx).rows(7).default_value(words));
+        message.update(cx, |m, cx| m.focus(window, cx));
+        let heard = cx.subscribe_in(&message, window, |this, _, event, window, cx| {
+            if let InputEvent::PressEnter {
+                secondary: true, ..
+            } = event
+            {
+                this.commit(window, cx);
+            }
+        });
+        let demo = self.is_demo().then(|| {
+            let (branch, files) = ("alibi/fix-the-cart".to_string(), files.clone());
+            Ok(Ready { branch, files })
+        });
+        let asks = demo.is_none();
+        self.overlay = Some(Overlay::Commit(Commit {
+            task: id,
+            folder: folder.clone(),
+            message,
+            made,
+            ready: demo,
+            left_out: BTreeSet::new(),
+            busy: false,
+            problem: None,
+            _heard: heard,
+        }));
+        cx.notify();
+        if !asks {
+            return;
+        }
+        let ready = cx.background_spawn(async move { alibi_evidence::to_commit(&folder, &files) });
+        cx.spawn(async move |this, cx| {
+            let ready = ready.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(Overlay::Commit(c)) = &mut this.overlay
+                    && c.task == id
+                {
+                    c.ready = Some(ready);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What was written in it, unless it is what Alibi would write again.
+    pub fn keep_commit(&mut self, commit: &Commit, cx: &App) {
+        let text = commit.message.read(cx).value().to_string();
+        if text != commit.made {
+            self.drafts.insert(Draft::Commit(commit.task), text);
+        }
+    }
+
+    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let demo = self.is_demo();
+        let Some(Overlay::Commit(c)) = &mut self.overlay else {
+            return;
+        };
+        let Some(Ok(ready)) = c.ready.as_ref().filter(|_| !c.busy) else {
+            return;
+        };
+        let chosen = ready.files.iter().filter(|f| !c.left_out.contains(*f));
+        let files: Vec<String> = chosen.cloned().collect();
+        let message = c.message.read(cx).value().trim().to_string();
+        c.problem = match (message.is_empty(), files.is_empty()) {
+            (true, _) => Some("Say what the commit is about.".into()),
+            (_, true) => Some("Choose at least one file.".into()),
+            _ if demo => Some("This is the demo, so there is no git behind it.".into()),
+            _ => None,
+        };
+        if c.problem.is_some() {
+            return cx.notify();
+        }
+        c.busy = true;
+        cx.notify();
+        let (id, folder, branch) = (c.task, c.folder.clone(), ready.branch.clone());
+        let total = count(files.len(), "file", "files");
+        let done = cx.background_spawn(async move {
+            // The hooks of the project run, as with any commit.
+            alibi_evidence::commit(&folder, &files, &message)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let done = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let open = match &mut this.overlay {
+                    Some(Overlay::Commit(c)) if c.task == id => Some(c),
+                    _ => None,
+                };
+                match (done, open) {
+                    (Ok(name), open) => {
+                        if open.is_some() {
+                            this.overlay = None;
+                            this.take_keys(window, cx);
+                        }
+                        this.drafts.remove(&Draft::Commit(id));
+                        let place = match branch.is_empty() {
+                            true => String::new(),
+                            false => format!(" on {branch}"),
+                        };
+                        this.did(Undo::Said(format!("Committed {total} as {name}{place}.")));
+                    }
+                    (Err(why), Some(c)) => {
+                        c.busy = false;
+                        c.problem = Some(why);
+                    }
+                    (Err(why), None) => this.problem = Some(format!("Not committed: {why}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn draw_commit(&self, c: &Commit, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let ready = c.ready.as_ref().and_then(|r| r.as_ref().ok());
+        let nothing = ready.is_some_and(|r| r.files.is_empty());
+        let title = match ready.map(|r| &*r.branch) {
+            Some("") | None => "Commit".to_string(),
+            Some(branch) => format!("Commit on {branch}"),
+        };
+        // What the user should know before it is in the history of the project.
+        let task = self.world.tasks.get(&c.task);
+        let doubt = task.and_then(|t| match self.world.verdict(t) {
+            Verdict::Proven => None,
+            Verdict::Failed => Some("A check of this work failed."),
+            Verdict::Outdated => Some("The code changed after it was checked."),
+            Verdict::Unproven => Some("Nothing shows that this work does what it says."),
+        });
+        let about = match &c.ready {
+            None => "Asking git".to_string(),
+            Some(Err(why)) => why.clone(),
+            Some(Ok(_)) if nothing => {
+                "Nothing to commit: these files are as in the last commit.".into()
+            }
+            Some(Ok(_)) => "These files as they are now. The rest of the project stays as it is, \
+                            and nothing is pushed."
+                .into(),
+        };
+        let can = ready.is_some() && !nothing;
+        // There from the start, so the keyboard has where to be while git is asked.
+        let writes = can || c.ready.is_none();
+        let files = ready.map(|r| r.files.clone()).unwrap_or_default();
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .p(px(24.))
+            .child(Self::sheet_title(&title))
+            .child(div().mt(px(6.)).text_color(p.muted).child(about))
+            .children(doubt.map(|text| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mt(px(10.))
+                    .text_color(p.warn)
+                    .child(icon("unproven", 14., p.warn))
+                    .child(text)
+            }))
+            .when(writes, |d| {
+                d.child(div().mt(px(14.)).child(Textarea::new(&c.message)))
+            })
+            .when(can, |d| {
+                d.child(
+                    div().mt(px(12.)).flex_shrink_1().min_h(px(34.)).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .max_h(px(190.))
+                            .children(files.into_iter().enumerate().map(|(i, file)| {
+                                let on = !c.left_out.contains(&file);
+                                let state = if on { "in the commit" } else { "left out" };
+                                let row = div()
+                                    .id(("file", i))
+                                    .named(format!("{file}, {state}"), &p)
+                                    .role(Role::CheckBox)
+                                    .aria_toggled(on.into())
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .px(px(8.))
+                                    .py(px(4.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.hover))
+                                    .child(match on {
+                                        true => icon("proven", 14., p.text),
+                                        false => icon("ring", 14., p.muted),
+                                    })
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(MONO)
+                                            .text_size(px(12.5))
+                                            .when(!on, |d| d.text_color(p.muted))
+                                            .child(file.clone()),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(Overlay::Commit(c)) = &mut this.overlay
+                                            && !c.left_out.remove(&file)
+                                        {
+                                            c.left_out.insert(file.clone());
+                                        }
+                                        cx.notify();
+                                    }));
+                                in_sight(row)
+                            }))
+                            .overflow_y_scrollbar(),
+                    ),
+                )
+            })
+            .children(c.problem.as_ref().map(|why| {
+                div()
+                    .mt(px(10.))
+                    .max_h(px(120.))
+                    .overflow_hidden()
+                    .text_color(p.bad)
+                    .child(why.clone())
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(8.))
+                    .pt(px(16.))
+                    .when(can, |d| {
+                        let word = if c.busy { "Committing" } else { "Commit" };
+                        d.child(
+                            button("commit-now", "commit", word, "Ctrl Enter", true, &p)
+                                .when(c.busy, |b| b.opacity(0.6))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.commit(window, cx)),
+                                ),
+                        )
+                    })
+                    .child(
+                        button("cancel", "close", "Close", "Esc", false, &p).on_click(
+                            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                        ),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_message_only_says_what_was_shown() {
+        let mut world = World::default();
+        let history = alibi_sim::Simulator::new(7).history(30, now());
+        history.into_iter().for_each(|c| world.apply(c));
+        let of = |title: &str| {
+            let task = world.tasks.values().find(|t| t.title == title).unwrap();
+            message(&world, task)
+        };
+        let proven = of("Fix the cart total");
+        assert!(
+            proven.starts_with(
+                "Fix the cart total\n\nChecked:\n- All tests pass (npm test: 42 passed)"
+            )
+        );
+        let failed = of("Reject expired coupons");
+        assert!(!failed.contains("1 failed"), "{failed}");
+        assert_eq!(of("Make search twice as fast"), "Make search twice as fast");
+    }
+
+    #[test]
+    fn a_change_names_its_files() {
+        let diff = "diff --git a/src/a b.ts b/src/a b.ts\n+x\ndiff --git a/c.ts b/c.ts\n";
+        assert_eq!(files_in(diff), ["src/a b.ts", "c.ts"]);
+    }
+}

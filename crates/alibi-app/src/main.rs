@@ -7,6 +7,7 @@ mod app;
 mod assets;
 mod calls;
 mod chrome;
+mod commit;
 mod crew;
 mod how;
 mod kept;

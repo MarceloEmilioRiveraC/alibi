@@ -13,6 +13,7 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Alibi, View};
+use crate::commit::Commit;
 use crate::keys::hint;
 use crate::live::{Start, folder_name, returned};
 use crate::menu::Undo;
@@ -45,6 +46,7 @@ pub enum Overlay {
         _heard: Subscription,
     },
     Settings(Prefs),
+    Commit(Commit),
     How,
     /// The window closes while agents work.
     Leaving,
@@ -93,6 +95,8 @@ pub enum Draft {
     /// To send the work of a task back, or to answer what it asks.
     Note(Id, bool),
     Letter(Id),
+    /// What a commit of that work says.
+    Commit(Id),
     /// About a line of what a task changed.
     Remark(Id, Spot),
 }
@@ -122,6 +126,7 @@ enum Deed {
     SendBack,
     CheckAgain,
     CopyProof,
+    Commit,
     OpenCode,
 }
 
@@ -143,8 +148,10 @@ impl Alibi {
                 name.read(cx).value().trim().is_empty() && task.read(cx).value().trim().is_empty();
             self.kept_new.extend(self.overlay.take().filter(|_| !blank));
         }
-        if let Some(Overlay::Settings(_)) = self.overlay.take() {
-            self.change(|_| {}, cx);
+        match self.overlay.take() {
+            Some(Overlay::Settings(_)) => self.change(|_| {}, cx),
+            Some(Overlay::Commit(commit)) => self.keep_commit(&commit, cx),
+            _ => {}
         }
         self.put_aside(cx);
         self.take_keys(window, cx);
@@ -241,6 +248,7 @@ impl Alibi {
                     Deed::CheckAgain,
                 ),
                 ("copy", "Copy the proof of", String::new(), Deed::CopyProof),
+                ("commit", "Commit", String::new(), Deed::Commit),
                 ("open", "Open the code of", String::new(), Deed::OpenCode),
             ];
             for (icon, label, key, deed) in deeds {
@@ -371,6 +379,11 @@ impl Alibi {
                 Deed::SendBack => self.write_back(window, cx),
                 Deed::CheckAgain => self.check_again(cx),
                 Deed::CopyProof => self.task.into_iter().for_each(|id| self.copy_proof(id, cx)),
+                Deed::Commit => {
+                    if let Some(id) = self.task {
+                        self.open_commit(id, window, cx);
+                    }
+                }
                 Deed::OpenCode => {
                     let by = self.task.and_then(|id| self.world.tasks.get(&id));
                     if let Some(by) = by.map(|t| t.agent_id) {
@@ -850,6 +863,7 @@ impl Alibi {
                 (540., new.into_any_element())
             }
             Overlay::Settings(prefs) => (900., self.draw_settings(prefs, cx).into_any_element()),
+            Overlay::Commit(commit) => (560., self.draw_commit(commit, cx).into_any_element()),
             Overlay::How => (640., self.draw_how(cx).into_any_element()),
             Overlay::Leaving => (460., self.draw_leaving(cx).into_any_element()),
             Overlay::Rename { name, .. } => (420., self.draw_rename(name, cx).into_any_element()),

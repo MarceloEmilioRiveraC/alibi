@@ -27,8 +27,9 @@ sentence: **who saw it?**
 
 You accept the work, run its checks again, or send it back with the reasons already written. Click a
 line of the change to say something about it, and all your comments go back together. **Copy proof**
-puts the claims, their verdicts and what shows them in the clipboard, ready for a pull request. Accepting work
-that failed, or that nothing proves, takes a second press.
+puts the claims, their verdicts and what shows them in the clipboard, ready for a pull request.
+**Commit** saves the files of that work in git, with what was checked written in the message.
+Accepting work that failed, or that nothing proves, takes a second press.
 
 <img src="docs/media/work.png" alt="Alibi's Work tab: on the left every session grouped by project, and on the right a thread for each agent, coloured by what it was doing" width="960">
 
@@ -151,7 +152,7 @@ days, or whenever you choose.
 | `C` | Comment on a line of the change | `Ctrl Z` | Take back an accept, an archive or a comment |
 | `N` | Next one that needs you, `Enter` answers | `F1` | Every shortcut |
 | `Tab` | Next control | `Esc` | Close what is open |
-| `Ctrl B` | Hide or show the side bar | | |
+| `Ctrl B` | Hide or show the side bar | `←` `→` | In the Timeline, to the step before and after |
 
 You can change them in Settings, *Shortcuts*.
 
@@ -178,7 +179,8 @@ Measured on 2026-12-25 on one Windows 11 computer, with the release build:
 - Recordings show web pages. A program with its own window is not filmed.
 - It recognises the usual test, build, lint and type commands. A check it does not know counts as a
   command that ran, not as proof.
-- It does not commit, push or merge for you.
+- It never commits by itself: you press **Commit**, read the message and choose the files. It does not
+  push or merge.
 
 ## Build it
 

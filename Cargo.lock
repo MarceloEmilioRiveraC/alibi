@@ -250,6 +250,7 @@ version = "0.2.0"
 dependencies = [
  "alibi-agents",
  "alibi-core",
+ "alibi-evidence",
  "alibi-recorder",
  "alibi-sim",
  "gpui-kit",

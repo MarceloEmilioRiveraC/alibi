@@ -220,6 +220,18 @@ impl Alibi {
                                                         this.copy_proof(id, cx)
                                                     })),
                                                 )
+                                                .when(edited, |d| {
+                                                    d.child(
+                                                        quiet_button(
+                                                            "commit", "commit", "Commit", &p,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.open_commit(id, window, cx)
+                                                            },
+                                                        )),
+                                                    )
+                                                })
                                                 .child(
                                                     quiet_button(
                                                         "open-code",
