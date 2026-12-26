@@ -123,7 +123,11 @@ impl Alibi {
         Some(
             div()
                 .absolute()
-                .bottom(px(44.))
+                // Over the buttons at the foot of Review.
+                .bottom(px(match self.view {
+                    crate::app::View::Review => 104.,
+                    _ => 44.,
+                }))
                 .left_0()
                 .right_0()
                 .flex()

@@ -189,6 +189,7 @@ impl Alibi {
                                     .absolute()
                                     .left(place(*t))
                                     .ml(px(-16.))
+                                    .whitespace_nowrap()
                                     .child(clock(*t, zone))
                             })),
                     ),

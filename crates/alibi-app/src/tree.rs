@@ -65,12 +65,15 @@ impl Now {
     }
 
     /// The rows under a session: who has something for the user, the most urgent first, and how
-    /// many more there are and how many of those work.
-    pub fn shown(&self, lead: Id) -> (Vec<Id>, usize, usize) {
+    /// many more there are and how many of those work. While looking for something, who has it.
+    pub fn shown(&self, lead: Id, found: impl Fn(Id) -> bool) -> (Vec<Id>, usize, usize) {
         let mut crew = self.crew(lead).to_vec();
         crew.sort_by_key(|id| self.standing(*id));
         let all = crew.len();
-        if all > FEW {
+        if crew.iter().any(|id| found(*id)) {
+            crew.retain(|id| found(*id));
+            crew.truncate(FEW);
+        } else if all > FEW {
             crew.retain(|id| self.standing(*id).is_pending());
             crew.truncate(FEW);
         }
@@ -131,7 +134,7 @@ impl Sorting<'_> {
             text + "\n" + &a.name.to_lowercase()
         });
         if let Some(project) = self.world.projects.get(&lead.project_id) {
-            text += &project.name.to_lowercase();
+            text = text + "\n" + &project.name.to_lowercase();
         }
         self.words.iter().all(|w| text.contains(w))
     }
@@ -366,7 +369,10 @@ mod tests {
         world.apply(worker(45, 40, "", AgentState::NeedsYou));
         world.apply(worker(46, 40, "", AgentState::Done));
         let now = Now::of(&world);
-        assert_eq!(now.shown(40), (vec![45], 7, 6));
+        assert_eq!(now.shown(40, |_| false), (vec![45], 7, 6));
+        // Looking for something, only who has it.
+        let (found, rest, _) = now.shown(40, |id| id == 42 || id == 43);
+        assert_eq!((found.len(), rest), (2, 6));
         assert_eq!(now.family(40), Standing::Asks);
         assert_eq!(now.family(50), Standing::Quiet);
     }

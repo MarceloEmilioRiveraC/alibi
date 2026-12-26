@@ -265,11 +265,7 @@ impl Alibi {
                                 },
                             ))
                         })
-                        .children(
-                            groups
-                                .iter()
-                                .map(|g| self.group_rows(g, !words.is_empty(), cx)),
-                        )
+                        .children(groups.iter().map(|g| self.group_rows(g, &words, cx)))
                         .overflow_y_scrollbar(),
                 ),
             )
@@ -348,9 +344,9 @@ impl Alibi {
             })
     }
 
-    fn group_rows(&self, g: &Group, found: bool, cx: &mut Context<Self>) -> Div {
+    fn group_rows(&self, g: &Group, words: &[String], cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
-        let open = found || self.is_unfolded(&g.key, !g.is_quiet());
+        let open = !words.is_empty() || self.is_unfolded(&g.key, !g.is_quiet());
         let project = g.project.and_then(|id| self.world.projects.get(&id));
         let (word, color) = match g.standing {
             // Closed, it still says what is the most urgent inside.
@@ -396,6 +392,7 @@ impl Alibi {
                     .flex_none()
                     .text_size(px(12.))
                     .text_color(color)
+                    .when(id.is_some(), |d| d.group_hover("head", |s| s.opacity(0.)))
                     .child(word),
             )
             .when_some(id, |d, id| {
@@ -418,7 +415,7 @@ impl Alibi {
                 d.children(
                     g.sessions
                         .iter()
-                        .map(|id| self.session_rows(*id, found, cx)),
+                        .map(|id| self.session_rows(*id, words, cx)),
                 )
                 .when(g.more > 0, |d| {
                     let text = format!("{} earlier", g.more);
@@ -488,19 +485,22 @@ impl Alibi {
     }
 
     /// One session and, under it, the agents that work for it.
-    fn session_rows(&self, id: Id, found: bool, cx: &mut Context<Self>) -> Div {
+    fn session_rows(&self, id: Id, words: &[String], cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let Some(a) = self.world.agents.get(&id) else {
             return div();
         };
-        let (crew, rest, busy) = self.now_all.shown(id);
+        let (crew, rest, busy) = self.now_all.shown(id, |id| {
+            let name = self.world.agents.get(&id).map(|a| a.name.to_lowercase());
+            name.is_some_and(|name| words.iter().any(|w| name.contains(w)))
+        });
         let has_crew = !self.now_all.crew(id).is_empty();
         let (own, family) = (self.now_all.standing(id), self.now_all.family(id));
         let key = format!("s {id}");
         let open = has_crew
             && self.is_unfolded(
                 &key,
-                found || family.is_pending() && family != Standing::Proven,
+                !words.is_empty() || family.is_pending() && family != Standing::Proven,
             );
         let on = match self.view {
             View::Work => self.work == Some(id),
@@ -573,6 +573,7 @@ impl Alibi {
                     .flex_none()
                     .text_size(px(12.))
                     .text_color(color)
+                    .group_hover("row", |s| s.opacity(0.))
                     .child(word),
             )
             .child(self.dots(("dots", id as u64), "row", Of::Session(id), cx))
