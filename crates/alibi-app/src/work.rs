@@ -46,6 +46,12 @@ impl Alibi {
         })
     }
 
+    /// Whether it took a step just now.
+    pub fn is_fresh(&self, agent: Id) -> bool {
+        let last = self.world.events(agent).last();
+        last.is_some_and(|e| self.now - e.at < FRESH)
+    }
+
     /// What an agent is on, in one line: what it asks, its step, or the last thing it did.
     pub fn doing_now(&self, a: &Agent) -> String {
         if a.state == AgentState::NeedsYou {
@@ -81,7 +87,7 @@ impl Alibi {
 
     pub fn work_view(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         if self.world.agents.is_empty() {
@@ -92,7 +98,7 @@ impl Alibi {
         }
         let leads = self.world.children(None).map(|a| a.id);
         let open: Vec<Id> = leads.filter(|id| self.is_open(*id)).collect();
-        self.fetch_pictures(&open);
+        self.fetch_pictures(&open, window, cx);
         let narrow = window.viewport_size().width < px(1120.);
         self.all_work(&open, narrow, cx).into_any_element()
     }
@@ -353,10 +359,7 @@ impl Alibi {
         let mark = match step.state {
             StepState::Done => icon("seal", 14., p.muted).into_any_element(),
             StepState::Todo => icon("ring", 14., p.muted.opacity(0.5)).into_any_element(),
-            StepState::Doing => {
-                let seen = self.world.events(lead).last().map_or(lead, |e| e.id);
-                pulse(("step-now", seen as u64).into(), p.text, p.info).into_any_element()
-            }
+            StepState::Doing => pulse(self.is_fresh(lead), p.text, p.info).into_any_element(),
         };
         let time = match (step.started_at, step.ended_at) {
             (Some(from), Some(to)) => lasted(to - from),

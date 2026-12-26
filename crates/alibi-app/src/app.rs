@@ -21,8 +21,10 @@ use crate::menu::{Menu, Undo};
 use crate::motion::{Places, arrive, stamp, tap};
 use crate::others::Others;
 use crate::overlay::Overlay;
+use crate::parts::Parts;
 use crate::player::Player;
 use crate::settings::Settings;
+use crate::shelf::Shelf;
 use crate::theme::{BODY, palette, px};
 use crate::timeline::Timeline;
 use crate::trail::Trail;
@@ -157,8 +159,11 @@ pub struct Alibi {
     opening: Option<Start>,
     pub missing: Arc<Mutex<Missing>>,
     pub ports: (mpsc::Sender<Vec<Found>>, mpsc::Receiver<Vec<Found>>),
-    pub blobs: HashMap<String, Arc<[u8]>>,
+    pub blobs: Shelf,
+    /// The pictures of the open proof, whole.
     pub pictures: HashMap<String, Arc<Image>>,
+    /// The small ones beside each finished session. Without a picture while it is made.
+    pub small: HashMap<String, Option<Arc<RenderImage>>>,
     pub lines: HashMap<String, Rc<[crate::proof::Line]>>,
     pub diffs: HashMap<Id, Rc<Diff>>,
     /// Outputs and changes already asked for.
@@ -180,6 +185,7 @@ pub struct Alibi {
     pub note_answers: bool,
     pub crew: Crew,
     pub places: Places,
+    pub parts: Parts,
     /// The task that was just accepted, and the colour of its verdict.
     pub stamped: Option<Id>,
     /// Where it was in the list and how tall, so the rows below can close the gap.
@@ -223,28 +229,36 @@ impl Alibi {
         cx.spawn_in(window, async move |this, cx| {
             let mut turn = 0u32;
             let mut heard = false;
+            let mut quick = true;
+            // What arrived and is not on the screen yet, and when the last of it was drawn.
+            let (mut unseen, mut seen) = (false, 0);
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-                turn += 1;
+                // Short turns while something can arrive at any moment, longer ones to rest.
+                let turns = if quick { 1 } else { REST };
+                cx.background_executor().timer(TURN * turns).await;
+                turn += turns;
+                let every = |n: u32| turn / n != (turn - turns) / n;
                 let alive = this.update_in(cx, |this, window, cx| {
+                    quick = this.is_busy();
                     let news = this.listen(window) | this.answer_door(cx);
                     heard |= news;
+                    unseen |= news;
+                    // The first news shows at once. A stream of them, a few times a second.
+                    if unseen && turn - seen >= CALM {
+                        (unseen, seen) = (false, turn);
+                        cx.notify();
+                    }
                     if let Some(start) = this.opening.take_if(|_| this.ready) {
                         this.start_session(start, window, cx);
                     }
-                    if turn.is_multiple_of(1200) {
+                    if every(1200) {
                         this.look_at_all();
                     }
-                    if turn.is_multiple_of(60) {
+                    if every(60) {
                         this.look_for_servers();
                         this.look_at_open_task();
                     }
-                    if !turn.is_multiple_of(5) {
-                        if news {
-                            cx.notify();
-                        }
+                    if !every(5) {
                         return;
                     }
                     let before = std::mem::replace(&mut this.now, now());
@@ -254,14 +268,14 @@ impl Alibi {
                         .as_mut()
                         .map(|s| s.tick(now()))
                         .unwrap_or_default();
-                    let moved = news || !changes.is_empty();
+                    let moved = !changes.is_empty();
                     this.apply(changes);
                     if this.ready && (std::mem::take(&mut heard) || !this.others.counts()) {
                         this.count_news();
                     }
                     this.deliver(cx);
-                    // With nothing new, one frame a second keeps "12 s ago" honest.
-                    if moved || this.timeline.playing || turn.is_multiple_of(20) {
+                    // With nothing new, a frame now and then keeps "12 s ago" honest.
+                    if moved || this.timeline.playing || every(if quick { 20 } else { 100 }) {
                         cx.notify();
                     }
                 });
@@ -285,8 +299,9 @@ impl Alibi {
             opening: None,
             missing: Arc::default(),
             ports: mpsc::channel(),
-            blobs: HashMap::new(),
+            blobs: Shelf::new(MOST_BLOBS),
             pictures: HashMap::new(),
+            small: HashMap::new(),
             lines: HashMap::new(),
             diffs: HashMap::new(),
             asked: HashSet::new(),
@@ -302,6 +317,7 @@ impl Alibi {
             note_answers: false,
             crew: Crew::default(),
             places: Places::default(),
+            parts: Parts::new(cx),
             stamped: None,
             gap: None,
             letter: None,
@@ -530,12 +546,38 @@ impl Alibi {
     }
 }
 
+impl Alibi {
+    /// Whether something is open over the window.
+    pub fn is_covered(&self) -> bool {
+        self.overlay.is_some() || self.menu.is_some()
+    }
+
+    /// What the chosen tab shows.
+    pub fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match self.view {
+            View::Work => self.work_view(window, cx).into_any_element(),
+            View::Review => self.review(window, cx).into_any_element(),
+            View::Agents => self.agents_view(window, cx).into_any_element(),
+            View::Timeline => self.timeline_view(window, cx).into_any_element(),
+        }
+    }
+}
+
+/// What is read from the history to be looked at does not take more than this.
+const MOST_BLOBS: usize = 32 << 20;
+/// How often the window looks for what arrived.
+const TURN: Duration = Duration::from_millis(50);
+/// Turns between two pictures of what keeps arriving.
+const CALM: u32 = 4;
+/// Turns in one, while nothing can arrive.
+const REST: u32 = 5;
+
 impl Render for Alibi {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         self.follow();
         self.now_all = Now::of(&self.world);
-        cover(self.overlay.is_some() || self.menu.is_some());
+        cover(self.is_covered());
         let shown = (
             self.view,
             self.terminal.filter(|_| self.view == View::Agents),
@@ -551,19 +593,16 @@ impl Render for Alibi {
             _ if self.menu.is_some() || self.is_typing(window, cx) => "Alibi",
             _ => "Alibi Browse",
         };
-        let body = match self.view {
-            View::Work => self.work_view(window, cx).into_any_element(),
-            View::Review => self.review(window, cx).into_any_element(),
-            View::Agents => self.agents_view(window, cx).into_any_element(),
-            View::Timeline => self.timeline_view(window, cx).into_any_element(),
-        };
         let page = div()
             .relative()
             .flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(body);
+            .child(match self.view {
+                View::Agents => self.agents_view(window, cx).into_any_element(),
+                _ => self.parts.page(),
+            });
         // A deeper page comes from the right, a tab from below.
         let (place, from) = match self.work.filter(|_| self.view == View::Work) {
             Some(id) => (ElementId::from(("page", id as u64)), point(px(22.), px(0.))),
@@ -641,13 +680,13 @@ impl Render for Alibi {
             .font_family(BODY)
             .text_size(px(13.))
             .line_height(relative(1.45))
-            .child(self.title_bar(window, cx))
+            .child(self.parts.title())
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.sidebar(cx))
+                    .child(self.parts.side())
                     .child(
                         div()
                             .flex()
@@ -661,7 +700,7 @@ impl Render for Alibi {
                             .border_color(p.line)
                             .bg(p.ground.opacity(page))
                             .relative()
-                            .child(self.trail_bar(cx))
+                            .child(self.parts.trail())
                             .child(div().flex().flex_1().min_h_0().child(body))
                             .children(stamped.map(|s| {
                                 // Over the work, not over its proof.

@@ -42,6 +42,7 @@ impl Alibi {
             .flex()
             .flex_none()
             .items_center()
+            .w_full()
             .h(px(44.))
             .child(
                 div()

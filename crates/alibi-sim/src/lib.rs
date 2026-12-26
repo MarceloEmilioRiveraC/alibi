@@ -547,7 +547,7 @@ impl Simulator {
                 at,
                 duration_ms: 0,
                 kind: EventKind::Waiting,
-                tool: String::new(),
+                tool: "".into(),
                 path: None,
                 summary: QUESTIONS[pick].into(),
             }),
@@ -605,7 +605,7 @@ impl Simulator {
             kind,
             tool: tool.into(),
             path: path.map(Into::into),
-            summary,
+            summary: summary.into(),
         }
     }
 

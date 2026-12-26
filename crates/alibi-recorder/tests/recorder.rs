@@ -90,7 +90,7 @@ impl Bench {
             kind: EventKind::Edit,
             tool: "Edit".into(),
             path: None,
-            summary: String::new(),
+            summary: "".into(),
         })]);
         self.recorder
             .edited(1, event, &self.root, &path.display().to_string(), before);

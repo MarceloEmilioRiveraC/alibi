@@ -72,18 +72,35 @@ impl Alibi {
     }
 
     pub fn keep_blob(&mut self, key: String, bytes: Vec<u8>) {
-        let format = match &bytes[..] {
-            [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
-            [0xff, 0xd8, ..] => Some(ImageFormat::Jpeg),
-            _ => None,
-        };
-        if let Some(format) = format {
-            self.pictures.insert(
-                key.clone(),
-                Arc::new(Image::from_bytes(format, bytes.clone())),
-            );
+        for gone in self.blobs.keep(key, bytes.into()) {
+            // So it is read again the next time somebody looks.
+            self.asked.remove(&gone);
+            self.lines.remove(&gone);
         }
-        self.blobs.insert(key, bytes.into());
+    }
+
+    /// Has the pictures of this proof ready, and lets the ones of the last proof go.
+    fn unwrap_pictures(&mut self, evidence: &[Evidence], cx: &mut Context<Self>) {
+        let shown: Vec<&str> = evidence.iter().filter_map(|e| e.blob.as_deref()).collect();
+        let old = |key: &String, _: &mut Arc<Image>| !shown.contains(&key.as_str());
+        for (_, picture) in self.pictures.extract_if(old) {
+            picture.remove_asset(cx);
+        }
+        for key in shown {
+            if self.pictures.contains_key(key) {
+                continue;
+            }
+            let Some(bytes) = self.blobs.get(key) else {
+                continue;
+            };
+            let format = match bytes[..] {
+                [0x89, b'P', b'N', b'G', ..] => ImageFormat::Png,
+                [0xff, 0xd8, ..] => ImageFormat::Jpeg,
+                _ => continue,
+            };
+            let picture = Image::from_bytes(format, bytes.to_vec());
+            self.pictures.insert(key.into(), picture.into());
+        }
     }
 
     fn lines(&mut self, key: &str, diff: bool) -> Option<Rc<[Line]>> {
@@ -127,6 +144,7 @@ impl Alibi {
                 for e in &evidence {
                     self.fetch(task, Some(e));
                 }
+                self.unwrap_pictures(&evidence, cx);
                 self.pictures(&evidence, shots, cx).into_any_element()
             }
             (Some(e), _) if e.kind == EvidenceKind::Recording => {

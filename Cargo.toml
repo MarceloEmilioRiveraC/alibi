@@ -15,7 +15,7 @@ alibi-agents = { path = "crates/alibi-agents" }
 alibi-evidence = { path = "crates/alibi-evidence" }
 alibi-recorder = { path = "crates/alibi-recorder" }
 alibi-sim = { path = "crates/alibi-sim" }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 
 [workspace.lints.clippy]

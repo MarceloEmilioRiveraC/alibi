@@ -2,6 +2,7 @@
 //! Where the colours change together, something happened.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use alibi_core::{Task, *};
 use alibi_recorder::Film;
@@ -10,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{Alibi, View};
-use crate::motion::{arrive, draw_strip, rise};
+use crate::motion::{arrive, draw_strip, rise, together};
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
@@ -123,29 +124,48 @@ fn did_color(did: Did, p: &Palette) -> Hsla {
     }
 }
 
+/// The picture beside a finished session, in the units of the window.
+const SMALL: (f32, f32) = (190., 120.);
+
+/// Only as many points as the place it is shown in has on a sharp screen.
+fn small_picture(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let film = Film::from_bytes(bytes).and_then(|f| f.frames.into_iter().next_back());
+    let picture = match &film {
+        Some((_, last)) => image::load_from_memory(last),
+        None => image::load_from_memory(bytes),
+    };
+    let picture = picture.ok()?;
+    let (w, h) = (picture.width() as f32, picture.height() as f32);
+    let fill = (2. * SMALL.0 / w).max(2. * SMALL.1 / h).min(1.);
+    let picture = picture.thumbnail_exact((w * fill).ceil() as u32, (h * fill).ceil() as u32);
+    Some(crate::player::ready(picture.into_rgba8()))
+}
+
 /// Draws itself from left to right while `drawn` goes from 0 to 1. `tip` marks where it is now.
 fn draw(pieces: Rc<[Piece]>, tip: Option<Hsla>, p: Palette, drawn: f32) -> Canvas<()> {
     canvas(
         |_, _, _| (),
         move |area, _, window, _| {
-            let gap = px(1.);
-            for (from, to, did) in pieces.iter() {
-                let height = area.size.height * rise(drawn, *from);
-                let (left, right) = (area.size.width * *from, area.size.width * *to);
-                let top = area.top() + (area.size.height - height) / 2.;
-                let place = Bounds::new(
-                    point(area.left() + left, top),
-                    size((right - left - gap).max(px(1.)), height),
-                );
-                let round = px(1.5).min(height / 2.);
-                window.paint_quad(fill(place, did_color(*did, &p)).corner_radii(round));
-            }
-            if let (Some(color), Some((_, end, _))) = (tip, pieces.last()) {
-                let side = area.size.height;
-                let at = area.left() + (area.size.width * *end - px(3.)).max(px(0.));
-                let place = Bounds::new(point(at, area.top()), size(px(3.), side));
-                window.paint_quad(fill(place, color.opacity(drawn)).corner_radii(px(1.5)));
-            }
+            together(area, window, |window| {
+                let gap = px(1.);
+                for (from, to, did) in pieces.iter() {
+                    let height = area.size.height * rise(drawn, *from);
+                    let (left, right) = (area.size.width * *from, area.size.width * *to);
+                    let top = area.top() + (area.size.height - height) / 2.;
+                    let place = Bounds::new(
+                        point(area.left() + left, top),
+                        size((right - left - gap).max(px(1.)), height),
+                    );
+                    let round = px(1.5).min(height / 2.);
+                    window.paint_quad(fill(place, did_color(*did, &p)).corner_radii(round));
+                }
+                if let (Some(color), Some((_, end, _))) = (tip, pieces.last()) {
+                    let side = area.size.height;
+                    let at = area.left() + (area.size.width * *end - px(3.)).max(px(0.));
+                    let place = Bounds::new(point(at, area.top()), size(px(3.), side));
+                    window.paint_quad(fill(place, color.opacity(drawn)).corner_radii(px(1.5)));
+                }
+            });
         },
     )
 }
@@ -471,24 +491,38 @@ impl Alibi {
         to_see.max_by_key(|e| (e.created_at, e.id))
     }
 
-    /// Gets the picture of each finished session, once. Of a film, the way it ended.
-    pub fn fetch_pictures(&mut self, leads: &[Id]) {
+    /// Gets a small picture of each finished session, once. Of a film, the way it ended.
+    pub fn fetch_pictures(&mut self, leads: &[Id], window: &mut Window, cx: &mut Context<Self>) {
+        let mut wanted = Vec::new();
         for id in leads {
-            let Some(task) = self.world.result(*id).cloned() else {
+            let Some(task) = self.world.result(*id) else {
                 continue;
             };
-            let Some(e) = self.seen(&task).cloned() else {
-                continue;
-            };
-            self.fetch(&task, Some(&e));
-            let key = e.blob.unwrap_or_default();
-            if self.pictures.contains_key(&key) {
-                continue;
+            let Some(e) = self.seen(task) else { continue };
+            let key = e.blob.clone().unwrap_or_default();
+            if !self.small.contains_key(&key) {
+                let (task, e) = (task.clone(), e.clone());
+                self.fetch(&task, Some(&e));
+                if let Some(bytes) = self.blobs.get(&key).cloned() {
+                    self.small.insert(key.clone(), None);
+                    let (key, make) = (key.clone(), async move { small_picture(&bytes) });
+                    cx.spawn(async move |this, cx| {
+                        let picture = cx.background_executor().spawn(make).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(place) = this.small.get_mut(&key) {
+                                *place = picture;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
             }
-            let film = self.blobs.get(&key).and_then(|b| Film::from_bytes(b));
-            if let Some((_, last)) = film.and_then(|f| f.frames.into_iter().next_back()) {
-                let picture = Image::from_bytes(ImageFormat::Jpeg, last);
-                self.pictures.insert(key, picture.into());
+            wanted.push(key);
+        }
+        for (_, old) in self.small.extract_if(|key, _| !wanted.contains(key)) {
+            if let Some(old) = old {
+                cx.drop_image(old, Some(window));
             }
         }
     }
@@ -497,7 +531,7 @@ impl Alibi {
         let p = palette(cx);
         let id = task.id;
         let key = self.seen(task).and_then(|e| e.blob.as_ref());
-        let picture = key.and_then(|key| self.pictures.get(key)).cloned();
+        let picture = key.and_then(|key| self.small.get(key)?.clone());
         let report = self.world.report(id);
         let said = report.and_then(|r| r.done.first().cloned());
         let said = said.or_else(|| self.world.claims(id).first().map(|c| c.text.clone()));
@@ -512,15 +546,20 @@ impl Alibi {
                     .id(("seen", id as u64))
                     .named("See the evidence", &p)
                     .flex_none()
-                    .w(px(190.))
-                    .h(px(120.))
+                    .w(px(SMALL.0))
+                    .h(px(SMALL.1))
                     .rounded(px(8.))
                     .overflow_hidden()
                     .border_1()
                     .border_color(p.line)
                     .cursor_pointer()
                     .hover(|s| s.border_color(p.muted))
-                    .child(img(picture).size_full().object_fit(ObjectFit::Cover))
+                    .child(
+                        img(picture)
+                            .size_full()
+                            .rounded(px(7.))
+                            .object_fit(ObjectFit::Cover),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| this.open_task(id, cx)))
             }))
             .child(
@@ -571,8 +610,8 @@ mod tests {
             agent_id: 1,
             at,
             kind,
-            tool: String::new(),
-            summary: String::new(),
+            tool: "".into(),
+            summary: "".into(),
             path: None,
             duration_ms,
         }

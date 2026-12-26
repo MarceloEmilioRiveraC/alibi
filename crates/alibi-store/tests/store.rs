@@ -177,7 +177,7 @@ fn a_stretch_of_time_shows_only_what_the_agent_changed_in_it() {
                 kind: EventKind::Edit,
                 tool: "Edit".into(),
                 path: Some(path.into()),
-                summary: String::new(),
+                summary: "".into(),
             }))
             .unwrap();
         let before = before.map(|i: usize| blobs[i].as_str());

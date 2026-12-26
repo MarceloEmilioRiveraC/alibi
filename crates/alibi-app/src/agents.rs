@@ -1,7 +1,5 @@
 //! Every agent, whoever launched it, and what the picked one is doing right now.
 
-use std::ops::Range;
-
 use alibi_core::*;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -54,6 +52,8 @@ impl Filter {
     }
 }
 
+/// How tall an agent is in the list.
+pub const ROW: f32 = 38.;
 /// Minutes shown in the small strip of each row.
 const RECENT: Millis = 12 * 60_000;
 
@@ -176,14 +176,26 @@ impl Alibi {
                             .child("No agent matches this filter.")
                             .into_any_element()
                     } else {
-                        uniform_list("agents", self.rows.len(), cx.processor(Self::agent_rows))
+                        let rows = cx.processor(|this, range, _, cx| this.parts.rows(range, cx));
+                        uniform_list("agents", self.rows.len(), rows)
                             .flex_1()
                             .track_scroll(&self.agents_scroll)
                             .into_any_element()
                     }),
             )
-            .children(self.agent.map(|id| self.agent_panel(id, wide, cx)))
+            .children(self.agent.map(|_| self.parts.about(wide)))
             .into_any_element()
+    }
+
+    /// What there is to know about the agent that is chosen, or the one whose terminal is open.
+    pub fn about_agent(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let wide = window.viewport_size().width > px(1080.);
+        let id = self.agent.or(self.terminal);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .children(id.map(|id| self.agent_panel(id, wide, cx)))
     }
 
     /// The terminal of a session, with the agents it launched beside it.
@@ -199,7 +211,6 @@ impl Alibi {
         let ended = self.session_of(id).is_none();
         let workers = self.world.children(Some(id)).count();
         let side = window.viewport_size().width > px(1080.);
-        let shown = self.agent.unwrap_or(id);
         div()
             .flex()
             .size_full()
@@ -254,7 +265,7 @@ impl Alibi {
                     )
                     .child(div().flex_1().min_h_0().child(terminal)),
             )
-            .when(side, |d| d.child(self.agent_panel(shown, true, cx)))
+            .when(side, |d| d.child(self.parts.about(true)))
     }
 
     /// Opens a closed session again, with everything it remembers.
@@ -337,110 +348,106 @@ impl Alibi {
             })
     }
 
-    fn agent_rows(
+    pub fn agent_row(
         &mut self,
-        range: Range<usize>,
+        i: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> AnyElement {
         let p = palette(cx);
         let now = self.now;
         let wide = window.viewport_size().width > px(980.);
-        range
-            .filter_map(|i| {
-                let (id, depth) = *self.rows.get(i)?;
-                let a = self.world.agents.get(&id)?;
-                let events = self.world.events(id);
-                let on = self.agent == Some(id);
-                let doing = self.doing_now(a);
-                let lead = depth == 0;
-                Some(
-                    div()
-                        .w_full()
-                        .px(px(8.))
-                        .child(
-                            div()
-                                .id(("agent", id as u64))
-                                .named(format!("{}, {}", a.name, state_word(a.state)), &p)
-                                .aria_selected(on)
-                                .flex()
-                                .items_center()
-                                .gap(px(12.))
-                                .h(px(38.))
-                                .pl(px(10. + 18. * depth as f32))
-                                .pr(px(10.))
-                                .rounded(px(7.))
-                                .cursor_pointer()
-                                .when(on, |d| d.bg(p.select))
-                                .when(!on, |d| d.hover(|s| s.bg(p.hover)))
-                                .child(match a.state {
-                                    AgentState::Working => pulse(
-                                        ("step", events.last().map_or(id, |e| e.id) as u64).into(),
-                                        p.muted,
-                                        p.info,
+        let row = || {
+            let (id, depth) = *self.rows.get(i)?;
+            let a = self.world.agents.get(&id)?;
+            let events = self.world.events(id);
+            let on = self.agent == Some(id);
+            let doing = self.doing_now(a);
+            let lead = depth == 0;
+            Some(
+                div()
+                    .w_full()
+                    .px(px(8.))
+                    .child(
+                        div()
+                            .id(("agent", id as u64))
+                            .named(format!("{}, {}", a.name, state_word(a.state)), &p)
+                            .aria_selected(on)
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .h(px(ROW))
+                            .pl(px(10. + 18. * depth as f32))
+                            .pr(px(10.))
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .when(on, |d| d.bg(p.select))
+                            .when(!on, |d| d.hover(|s| s.bg(p.hover)))
+                            .child(match a.state {
+                                AgentState::Working => {
+                                    pulse(self.is_fresh(id), p.muted, p.info).into_any_element()
+                                }
+                                state => state_mark(state, &p),
+                            })
+                            .child(
+                                div()
+                                    .w(px(208. - 18. * depth as f32))
+                                    .flex_none()
+                                    .truncate()
+                                    .font_weight(if lead {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .child(a.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(if a.state == AgentState::NeedsYou {
+                                        p.warn
+                                    } else {
+                                        p.muted
+                                    })
+                                    .child(doing),
+                            )
+                            .when(wide, |d| {
+                                d.child(
+                                    strip(
+                                        bars(events, now - RECENT, now, now),
+                                        now - RECENT,
+                                        now,
+                                        p,
                                     )
-                                    .into_any_element(),
-                                    state => state_mark(state, &p),
-                                })
-                                .child(
-                                    div()
-                                        .w(px(208. - 18. * depth as f32))
-                                        .flex_none()
-                                        .truncate()
-                                        .font_weight(if lead {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .child(a.name.clone()),
+                                    .w(px(120.))
+                                    .flex_none()
+                                    .h(px(16.)),
                                 )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(if a.state == AgentState::NeedsYou {
-                                            p.warn
-                                        } else {
-                                            p.muted
-                                        })
-                                        .child(doing),
-                                )
-                                .when(wide, |d| {
-                                    d.child(
-                                        strip(
-                                            bars(events, now - RECENT, now, now),
-                                            now - RECENT,
-                                            now,
-                                            p,
-                                        )
-                                        .w(px(120.))
-                                        .flex_none()
-                                        .h(px(16.)),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .gap(px(6.))
-                                        .w(px(104.))
-                                        .flex_none()
-                                        .text_size(px(12.))
-                                        .text_color(p.muted)
-                                        .when(a.is_local, |d| d.child(icon("chip", 13., p.muted)))
-                                        .child(div().truncate().child(model_name(&a.model))),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.agent = Some(id);
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element(),
-                )
-            })
-            .collect()
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(px(6.))
+                                    .w(px(104.))
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .text_color(p.muted)
+                                    .when(a.is_local, |d| d.child(icon("chip", 13., p.muted)))
+                                    .child(div().truncate().child(model_name(&a.model))),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.agent = Some(id);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            )
+        };
+        row().unwrap_or_else(|| Empty.into_any_element())
     }
 
     /// One agent seen directly, without asking the one that launched it.
@@ -491,8 +498,9 @@ impl Alibi {
             .flex()
             .flex_col()
             .flex_none()
-            .when(wide, |d| d.w(px(380.)).h_full().border_l_1())
-            .when(!wide, |d| d.w_full().h(relative(0.45)).border_t_1())
+            .size_full()
+            .when(wide, |d| d.border_l_1())
+            .when(!wide, |d| d.border_t_1())
             .bg(p.sheet)
             .border_color(p.line)
             .child(

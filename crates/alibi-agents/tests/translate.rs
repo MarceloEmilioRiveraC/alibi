@@ -90,7 +90,7 @@ fn a_real_session_with_a_failure_an_edit_and_a_subagent() {
         .find(|e| e.kind == EventKind::Error)
         .unwrap();
     assert_eq!(failed.duration_ms, 117);
-    assert_eq!(failed.summary, "ls no-such-file-alibi (exit code 2)");
+    assert_eq!(&*failed.summary, "ls no-such-file-alibi (exit code 2)");
     assert_eq!(world.agents[&1].state, AgentState::Closed);
 }
 

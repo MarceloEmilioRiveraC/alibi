@@ -355,7 +355,7 @@ impl Translator {
             kind => kind,
         };
         let mut event = event(agent_id, kind, tool, summary);
-        event.path = path;
+        event.path = path.map(Into::into);
         out.changes.push(Change::Event(event.clone()));
         if is_spawn(tool) {
             self.spawns.push(Spawn {
@@ -408,7 +408,7 @@ impl Translator {
             // Its start was missed.
             None => {
                 let mut event = event(agent_id, kind, tool, summary);
-                event.path = path;
+                event.path = path.map(Into::into);
                 event.at -= took;
                 (event, text(payload, "cwd").to_string())
             }
@@ -424,7 +424,7 @@ impl Translator {
                 Some(code) => format!("exit code {code}"),
                 None => short(error, 80),
             };
-            event.summary = format!("{} ({why})", event.summary);
+            event.summary = format!("{} ({why})", event.summary).into();
         }
         let event_id = event.id;
         out.changes.push(Change::Event(event));
@@ -603,7 +603,7 @@ impl Translator {
             if own {
                 let mut event = call.event.clone();
                 event.kind = EventKind::Error;
-                event.summary += " (not done)";
+                event.summary = format!("{} (not done)", event.summary).into();
                 out.changes.push(Change::Event(event));
             }
             !own
@@ -730,9 +730,9 @@ fn event(agent_id: Id, kind: EventKind, tool: &str, summary: String) -> Event {
         at: now(),
         duration_ms: 0,
         kind,
-        tool: tool.to_string(),
+        tool: tool.into(),
         path: None,
-        summary,
+        summary: summary.into(),
     }
 }
 

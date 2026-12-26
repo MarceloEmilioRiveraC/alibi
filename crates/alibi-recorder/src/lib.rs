@@ -3,6 +3,7 @@
 
 mod diff;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -134,6 +135,7 @@ pub struct Recorder {
     jobs: Sender<Job>,
     answers: Receiver<Answer>,
     watch: Watch,
+    asked: Cell<Instant>,
 }
 
 /// Fingerprints taken just before a check starts, by its call. The hook waits for them, so the
@@ -197,11 +199,17 @@ impl Recorder {
             jobs,
             answers,
             watch,
+            asked: Instant::now().into(),
         }
     }
 
     pub fn watch(&self) -> Watch {
         self.watch.clone()
+    }
+
+    /// When it got its last job, so its answers can be expected.
+    pub fn last_asked(&self) -> Instant {
+        self.asked.get()
     }
 
     pub fn answers(&self) -> &Receiver<Answer> {
@@ -275,6 +283,7 @@ impl Recorder {
     }
 
     fn send(&self, job: Job) {
+        self.asked.set(Instant::now());
         let _ = self.jobs.send(job);
     }
 }

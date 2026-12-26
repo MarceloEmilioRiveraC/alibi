@@ -33,7 +33,7 @@ impl Standing {
 }
 
 impl World {
-    pub fn standings(&self) -> HashMap<Id, Standing> {
+    pub(crate) fn work_out_standings(&self) -> HashMap<Id, Standing> {
         let mut results: HashMap<Id, Verdict> = HashMap::new();
         // The queue goes from the most urgent to the least, so the first one stays.
         for (task, verdict) in self.review_queue() {
@@ -67,8 +67,7 @@ impl World {
         Some(at)
     }
 
-    /// Every session with all the agents under it, at any depth.
-    pub fn families(&self) -> BTreeMap<Id, Vec<Id>> {
+    pub(crate) fn work_out_families(&self) -> BTreeMap<Id, Vec<Id>> {
         let mut families: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
         for id in self.agents.keys() {
             let Some(lead) = self.lead(*id) else { continue };

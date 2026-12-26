@@ -1,7 +1,9 @@
 //! Everything on screen comes from here. The simulator, the saved history and the live agents
 //! all speak through `Change`, so the window never knows which one it is showing.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +35,11 @@ pub enum Change {
     Claim(Claim),
     Evidence(Evidence),
     Event(Event),
+    /// Everything an agent did before Alibi was opened, oldest first.
+    Past {
+        agent_id: Id,
+        events: Vec<Event>,
+    },
     Server(Server),
     Usage {
         agent_id: Id,
@@ -67,10 +74,50 @@ pub struct World {
     evidence: HashMap<Id, Vec<Evidence>>,
     events: HashMap<Id, Vec<Event>>,
     trees: HashMap<String, String>,
+    known: Known,
+}
+
+/// What takes a look at everything to know. It is worked out when somebody asks, and stays until
+/// a change that can make it different.
+#[derive(Default)]
+struct Known {
+    queue: OnceCell<Vec<(Id, Verdict)>>,
+    results: OnceCell<HashMap<Id, Id>>,
+    standings: OnceCell<Rc<HashMap<Id, Standing>>>,
+    families: OnceCell<Rc<BTreeMap<Id, Vec<Id>>>>,
+    children: OnceCell<HashMap<Option<Id>, Vec<Id>>>,
+}
+
+impl Known {
+    fn forget_after(&mut self, change: &Change) {
+        match change {
+            Change::Agent(_) => *self = Self::default(),
+            Change::AgentState { .. } => self.standings = OnceCell::new(),
+            // Only an edit can turn an answer into something to review.
+            Change::Event(e) if e.kind != EventKind::Edit => {}
+            Change::Task(_)
+            | Change::Report(_)
+            | Change::Claim(_)
+            | Change::Evidence(_)
+            | Change::Tree { .. }
+            | Change::Event(_)
+            | Change::Past { .. } => {
+                self.queue = OnceCell::new();
+                self.results = OnceCell::new();
+                self.standings = OnceCell::new();
+            }
+            Change::Project(_)
+            | Change::Waiting { .. }
+            | Change::Plan { .. }
+            | Change::Server(_)
+            | Change::Usage { .. } => {}
+        }
+    }
 }
 
 impl World {
     pub fn apply(&mut self, change: Change) {
+        self.known.forget_after(&change);
         match change {
             Change::Project(p) => {
                 self.projects.insert(p.id, p);
@@ -116,9 +163,18 @@ impl World {
                 let first = events.partition_point(|known| known.at < e.at);
                 let after = events.partition_point(|known| known.at <= e.at);
                 match events[first..after].iter().position(|k| k.id == e.id) {
-                    Some(at) => events[first + at] = e,
+                    Some(at) => {
+                        let known = &mut events[first + at];
+                        if known.kind == EventKind::Edit {
+                            self.known.forget_after(&Change::Event(known.clone()));
+                        }
+                        *known = e;
+                    }
                     None => events.insert(after, e),
                 }
+            }
+            Change::Past { agent_id, events } => {
+                self.events.insert(agent_id, events);
             }
             Change::Server(s) => {
                 self.servers.insert(s.port, s);
@@ -159,18 +215,31 @@ impl World {
 
     /// The last thing an agent finished and nobody has accepted yet.
     pub fn result(&self, agent: Id) -> Option<&Task> {
-        let own = || {
-            let all = self.tasks.values().rev();
-            all.filter(move |t| t.agent_id == agent)
-        };
-        // While it works on something else, the last result is not where it stands.
-        own().next()?.finished_at?;
-        // A short exchange after the work does not hide it.
-        own().take_while(|t| t.reviewed_at.is_none()).find(|t| {
-            self.reports.get(&t.id).is_some_and(|r| !r.by_alibi)
-                || !self.claims(t.id).is_empty()
-                || self.edited(t)
-        })
+        let results = self.known.results.get_or_init(|| {
+            // Of each agent, whether its result is still to be found.
+            let mut open: HashMap<Id, bool> = HashMap::new();
+            let mut results = HashMap::new();
+            for task in self.tasks.values().rev() {
+                // While it works on something else, the last result is not where it stands.
+                let first = task.finished_at.is_some();
+                let open = open.entry(task.agent_id).or_insert(first);
+                *open &= task.reviewed_at.is_none();
+                // A short exchange after the work does not hide it.
+                if *open && self.is_work(task) {
+                    results.insert(task.agent_id, task.id);
+                    *open = false;
+                }
+            }
+            results
+        });
+        self.tasks.get(results.get(&agent)?)
+    }
+
+    /// Whether it made something the user can look at, and is not only an answer.
+    fn is_work(&self, task: &Task) -> bool {
+        self.reports.get(&task.id).is_some_and(|r| !r.by_alibi)
+            || !self.claims(task.id).is_empty()
+            || self.edited(task)
     }
 
     /// The decision an agent left for the user when it finished.
@@ -246,14 +315,18 @@ impl World {
     /// Finished work that made a claim or changed files, and that you have not reviewed. The most
     /// urgent first, then the oldest.
     pub fn review_queue(&self) -> Vec<(&Task, Verdict)> {
+        let queue = self.known.queue.get_or_init(|| self.sort_queue()).iter();
+        queue
+            .filter_map(|(id, verdict)| Some((self.tasks.get(id)?, *verdict)))
+            .collect()
+    }
+
+    fn sort_queue(&self) -> Vec<(Id, Verdict)> {
         let mut queue: Vec<_> = self
             .tasks
             .values()
             .filter(|t| t.finished_at.is_some() && t.reviewed_at.is_none())
-            .filter(|t| {
-                let told = self.reports.get(&t.id).is_some_and(|r| !r.by_alibi);
-                told || !self.claims(t.id).is_empty() || self.edited(t)
-            })
+            .filter(|t| self.is_work(t))
             .map(|t| (t, self.verdict(t)))
             .collect();
         queue.sort_by_key(|(t, v)| {
@@ -265,7 +338,22 @@ impl World {
             };
             (urgency, t.finished_at)
         });
-        queue
+        queue.into_iter().map(|(t, v)| (t.id, v)).collect()
+    }
+
+    pub fn standings(&self) -> Rc<HashMap<Id, Standing>> {
+        let known = &self.known.standings;
+        known
+            .get_or_init(|| self.work_out_standings().into())
+            .clone()
+    }
+
+    /// Every session with all the agents under it, at any depth.
+    pub fn families(&self) -> Rc<BTreeMap<Id, Vec<Id>>> {
+        let known = &self.known.families;
+        known
+            .get_or_init(|| self.work_out_families().into())
+            .clone()
     }
 
     /// Agents that wait for an answer, the longest wait first.
@@ -277,7 +365,15 @@ impl World {
     }
 
     pub fn children(&self, parent: Option<Id>) -> impl Iterator<Item = &Agent> {
-        self.agents.values().filter(move |a| a.parent_id == parent)
+        let children = self.known.children.get_or_init(|| {
+            let mut children: HashMap<Option<Id>, Vec<Id>> = HashMap::new();
+            for agent in self.agents.values() {
+                children.entry(agent.parent_id).or_default().push(agent.id);
+            }
+            children
+        });
+        let own = children.get(&parent).into_iter().flatten();
+        own.filter_map(|id| self.agents.get(id))
     }
 
     pub fn counts(&self) -> Counts {
@@ -445,9 +541,9 @@ mod tests {
             at,
             duration_ms,
             kind: EventKind::Run,
-            tool: String::new(),
+            tool: "".into(),
             path: None,
-            summary: String::new(),
+            summary: "".into(),
         };
         for e in [
             event(1, 10, 0),
@@ -479,7 +575,7 @@ mod tests {
             kind: EventKind::Edit,
             tool: "Edit".into(),
             path: None,
-            summary: String::new(),
+            summary: "".into(),
         }));
         let queue = world.review_queue();
         assert_eq!((queue.len(), queue[0].1), (1, Verdict::Unproven));
@@ -576,5 +672,96 @@ mod tests {
         assert_eq!(world.verdict(&world.tasks[&2]), Verdict::Unproven);
         proof(&mut world, 2, true, "");
         assert_eq!(world.verdict(&world.tasks[&2]), Verdict::Proven);
+    }
+
+    /// Whatever arrives and in whatever order, what is remembered is what a new look would say.
+    #[test]
+    fn what_is_remembered_is_never_old() {
+        let mut world = World::default();
+        let mut all = Vec::new();
+        let mut seed = 7_u64;
+        let mut below = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let states = AgentState::ALL;
+        for step in 0..1_500 {
+            let id = 1 + below(6) as Id;
+            let work = 100 + below(12) as Id;
+            let change = match below(9) {
+                0 => Change::Agent(Agent {
+                    parent_id: (id > 2).then_some(1 + id % 2),
+                    state: states[below(states.len() as u64) as usize],
+                    ..agent(id)
+                }),
+                1 => Change::AgentState {
+                    agent_id: id,
+                    state: states[below(states.len() as u64) as usize],
+                    at: step,
+                },
+                2 | 3 => Change::Task(Task {
+                    finished_at: (below(4) > 0).then_some(work + below(30) as Id),
+                    reviewed_at: (below(3) == 0).then_some(step),
+                    ..task(work, 1 + work % 6)
+                }),
+                4 => Change::Claim(Claim {
+                    id: work * 10,
+                    task_id: work,
+                    text: String::new(),
+                    source: ClaimSource::Agent,
+                }),
+                5 => Change::Tree {
+                    cwd: "C:/work".into(),
+                    hash: format!("{}", below(2)),
+                },
+                6 => Change::Evidence(Evidence {
+                    id: work * 100,
+                    claim_id: work * 10,
+                    kind: EvidenceKind::Command,
+                    level: Level::Observed,
+                    passed: below(2) == 0,
+                    tree_hash: format!("{}", below(2)),
+                    summary: String::new(),
+                    subject: "test".into(),
+                    blob: None,
+                    created_at: 1,
+                }),
+                7 => Change::Report(Report {
+                    task_id: work,
+                    by_alibi: below(2) == 0,
+                    ..Report::default()
+                }),
+                _ => Change::Event(Event {
+                    id: step + 10_000,
+                    agent_id: id,
+                    at: work + below(30) as Id,
+                    duration_ms: 1,
+                    kind: [EventKind::Edit, EventKind::Read][below(2) as usize],
+                    tool: "".into(),
+                    path: None,
+                    summary: "".into(),
+                }),
+            };
+            all.push(change.clone());
+            world.apply(change);
+            let mut new = World::default();
+            // Nobody asks it anything until the end, so it remembers nothing.
+            all.iter().cloned().for_each(|c| new.apply(c));
+            let queue = |w: &World| -> Vec<_> {
+                w.review_queue().iter().map(|(t, v)| (t.id, *v)).collect()
+            };
+            let family = |w: &World, id| w.children(id).map(|a| a.id).collect::<Vec<_>>();
+            assert_eq!(queue(&world), queue(&new), "{:?}", all.last());
+            assert_eq!(world.standings(), new.standings(), "{:?}", all.last());
+            assert_eq!(world.families(), new.families());
+            for id in 0..7 {
+                let id = (id > 0).then_some(id);
+                assert_eq!(family(&world, id), family(&new, id));
+                let result = |w: &World| w.result(id.unwrap_or(0)).map(|t| t.id);
+                assert_eq!(result(&world), result(&new), "{:?}", all.last());
+            }
+        }
     }
 }

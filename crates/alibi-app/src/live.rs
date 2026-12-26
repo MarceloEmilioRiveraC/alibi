@@ -263,6 +263,18 @@ impl Alibi {
     }
 
     /// Takes in everything that arrived since the last look. Returns whether there was any.
+    /// Whether something can arrive at any moment.
+    pub fn is_busy(&self) -> bool {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+        let asked = |r: &alibi_recorder::Recorder| r.last_asked().elapsed() < WAIT;
+        !self.live.is_empty()
+            || self.is_demo()
+            || !self.ready
+            || self.others.is_on()
+            || !self.rerunning.is_empty()
+            || self.recorder.as_ref().is_some_and(asked)
+    }
+
     pub fn listen(&mut self, window: &Window) -> bool {
         let mut heard = Vec::new();
         let mut asked = Vec::new();

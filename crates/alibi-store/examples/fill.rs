@@ -27,8 +27,8 @@ fn main() {
                 duration_ms: 2_500,
                 kind: [EventKind::Read, EventKind::Edit, EventKind::Run][i as usize % 3],
                 tool: "Read".into(),
-                path: Some(format!("src/part{}/file.rs", i % 50)),
-                summary: format!("Read src/part{}/file.rs", i % 50),
+                path: Some(format!("src/part{}/file.rs", i % 50).into()),
+                summary: format!("Read src/part{}/file.rs", i % 50).into(),
             }));
         }
     }

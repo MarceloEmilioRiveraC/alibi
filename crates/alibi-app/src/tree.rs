@@ -2,6 +2,7 @@
 //! draws, so each rule can be tested on its own.
 
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 use alibi_core::*;
 use serde::{Deserialize, Serialize};
@@ -35,11 +36,11 @@ const LAST: usize = 5;
 /// Agents under a session before the quiet ones become one row.
 const FEW: usize = 6;
 
-/// Every agent as it stands now, worked out once for each picture of the window.
+/// Every agent as it stands now.
 #[derive(Default)]
 pub struct Now {
-    pub standings: HashMap<Id, Standing>,
-    pub families: BTreeMap<Id, Vec<Id>>,
+    pub standings: Rc<HashMap<Id, Standing>>,
+    pub families: Rc<BTreeMap<Id, Vec<Id>>>,
 }
 
 impl Now {

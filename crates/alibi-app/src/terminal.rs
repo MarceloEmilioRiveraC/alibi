@@ -12,6 +12,7 @@ use alibi_agents::keys::{Mods, encode};
 use alibi_agents::{Session, Size as Cells};
 use gpui_kit::*;
 
+use crate::motion::together;
 use crate::theme::MONO;
 
 /// Programs paint for a dark terminal, so it stays dark in every theme.
@@ -311,33 +312,35 @@ fn paint(
             area.origin.y + line * row as f32,
         )
     };
-    for run in runs {
-        let origin = at(run.row, run.col);
-        if let Some(bg) = run.bg {
-            window.paint_quad(fill(
-                Bounds::new(origin, size(cell * run.cells as f32, line)),
-                rgb(bg),
-            ));
+    together(area, window, |window| {
+        for run in runs {
+            let origin = at(run.row, run.col);
+            if let Some(bg) = run.bg {
+                window.paint_quad(fill(
+                    Bounds::new(origin, size(cell * run.cells as f32, line)),
+                    rgb(bg),
+                ));
+            }
+            let mut face = font(MONO);
+            if run.bold {
+                face.weight = FontWeight::BOLD;
+            }
+            let style = TextRun {
+                len: run.text.len(),
+                font: face,
+                color: rgb(run.fg).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let width = (run.cells == run.text.chars().count()).then_some(cell);
+            let shaped =
+                window
+                    .text_system()
+                    .shape_line(run.text.clone().into(), text, &[style], width);
+            let _ = shaped.paint(origin, line, TextAlign::Left, None, window, cx);
         }
-        let mut face = font(MONO);
-        if run.bold {
-            face.weight = FontWeight::BOLD;
-        }
-        let style = TextRun {
-            len: run.text.len(),
-            font: face,
-            color: rgb(run.fg).into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let width = (run.cells == run.text.chars().count()).then_some(cell);
-        let shaped =
-            window
-                .text_system()
-                .shape_line(run.text.clone().into(), text, &[style], width);
-        let _ = shaped.paint(origin, line, TextAlign::Left, None, window, cx);
-    }
+    });
     if let Some((row, col)) = cursor {
         let color: Hsla = rgb(TEXT).into();
         let color = if solid { color } else { color.opacity(0.35) };

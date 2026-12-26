@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 pub type Id = i64;
@@ -208,9 +210,10 @@ pub struct Event {
     /// 0 while unknown.
     pub duration_ms: i64,
     pub kind: EventKind,
-    pub tool: String,
-    pub path: Option<String>,
-    pub summary: String,
+    // A history has hundreds of thousands of these, and they name the same few tools and files.
+    pub tool: Arc<str>,
+    pub path: Option<Arc<str>>,
+    pub summary: Box<str>,
 }
 
 /// A program of the project that listens on a port.

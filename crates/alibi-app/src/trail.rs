@@ -176,6 +176,7 @@ impl Alibi {
             .flex()
             .flex_none()
             .items_center()
+            .w_full()
             .gap(px(2.))
             .h(px(36.))
             .px(px(10.))

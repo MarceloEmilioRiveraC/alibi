@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use alibi_agents::door::{Call, Door, Knock, Reply};
 use alibi_core::{Task, *};
@@ -111,7 +112,7 @@ pub struct Others {
     /// What happened, numbered.
     news: VecDeque<(u64, String)>,
     counted: u64,
-    before: Option<HashMap<Id, Standing>>,
+    before: Option<Rc<HashMap<Id, Standing>>>,
     waiting: Vec<(Knock, u64, Millis)>,
     /// Who waits for pictures, and whose.
     showing: Vec<(Knock, Id, Millis)>,
