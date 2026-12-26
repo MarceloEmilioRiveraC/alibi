@@ -15,6 +15,7 @@ use gpui_kit::*;
 use crate::app::{Alibi, View};
 use crate::motion::arrive;
 use crate::remarks::spot_at;
+use crate::syntax::{Ink, inks, language};
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
@@ -42,6 +43,9 @@ pub struct Line {
     goes_on: bool,
     /// A file that was read, so its lines are away.
     folded: bool,
+    /// Whether it is code of a language that is known, and what its parts are.
+    coloured: bool,
+    inks: Vec<(Range<usize>, Ink)>,
 }
 
 impl Line {
@@ -53,6 +57,8 @@ impl Line {
             whole: None,
             goes_on: false,
             folded: false,
+            coloured: false,
+            inks: Vec::new(),
         }
     }
 
@@ -1002,9 +1008,22 @@ fn line(l: &Line, marked: bool, p: &Palette) -> Div {
         .when(l.folded, |d| d.text_color(p.muted))
         .map(|d| match l.text.split_at_checked(1) {
             // The sign stands apart from the code.
-            Some((sign, code)) if numbered => d
-                .child(div().w(px(16.)).flex_none().child(sign.to_string()))
-                .child(code.to_string()),
+            Some((sign, code)) if numbered => {
+                let inks = l.inks.iter().map(|(at, ink)| {
+                    let color = match ink {
+                        Ink::Word => p.info,
+                        Ink::Text => p.text.blend(p.warn.opacity(0.6)),
+                        Ink::Number => p.warn,
+                        Ink::Comment => p.muted,
+                    };
+                    (at.start - 1..at.end - 1, HighlightStyle::color(color))
+                });
+                let code = StyledText::new(code.to_string()).with_highlights(inks);
+                // With the parts told apart, the colour of the change is behind it.
+                let plain = l.coloured;
+                d.child(div().w(px(16.)).flex_none().child(sign.to_string()))
+                    .child(div().when(plain, |d| d.text_color(p.text)).child(code))
+            }
             _ => d.child(l.text.clone()),
         })
 }
@@ -1054,19 +1073,32 @@ fn wrap_code(line: Line, wide: usize) -> Vec<Line> {
     let deep = deep.min(wide / 3) + 5;
     let mut out: Vec<Line> = Vec::new();
     let mut rest = whole.to_string();
+    // Where this part starts in the whole line, after the room it gets to stand under it.
+    let (mut from, mut room) = (0, 0);
+    let inks = line.inks;
+    let part = |text: String, from: usize, room: usize| {
+        let (len, mut part) = (text.len() - room, Line::new(text, line.tone, None));
+        let own = inks.iter().filter_map(|(at, ink)| {
+            let start = at.start.max(from);
+            let end = at.end.min(from + len);
+            (start < end).then(|| (start - from + room..end - from + room, *ink))
+        });
+        part.inks = own.collect();
+        part.coloured = line.coloured;
+        part
+    };
     while let Some((end, _)) = rest.char_indices().nth(wide) {
         let near = rest[..end].rfind([' ', ',', '(', ';']);
         let near = near.filter(|at| *at > end / 2);
         let cut = near.map_or(end, |at| at + 1);
-        let next = format!("{:deep$}{}", "", rest[cut..].trim_start());
+        let left = rest[cut..].trim_start();
+        let start = from + rest.len() - left.len() - room;
+        let next = format!("{:deep$}{left}", "");
         rest.truncate(cut);
-        out.push(Line::new(
-            std::mem::replace(&mut rest, next),
-            line.tone,
-            None,
-        ));
+        out.push(part(std::mem::replace(&mut rest, next), from, room));
+        (from, room) = (start, deep);
     }
-    out.push(Line::new(rest, line.tone, None));
+    out.push(part(rest, from, room));
     for part in &mut out[1..] {
         part.goes_on = true;
     }
@@ -1079,10 +1111,13 @@ fn diff_lines(text: &str, wide: usize) -> Vec<Line> {
     let mut number = 1;
     // What is above the first hunk of a file is not code.
     let mut above = true;
+    let (mut code, mut inside) = (None, false);
     let mut out = Vec::new();
     for line in text.lines() {
         let (text, tone, at) = if let Some(file) = file_in(line) {
             above = true;
+            code = language(file);
+            inside = false;
             (file.to_string(), Tone::File, None)
         } else if above
             && ["--- ", "+++ ", "index ", "new file", "deleted file"]
@@ -1092,6 +1127,7 @@ fn diff_lines(text: &str, wide: usize) -> Vec<Line> {
             continue;
         } else if let Some(hunk) = line.strip_prefix("@@ ") {
             above = false;
+            inside = false;
             let start = hunk
                 .split('+')
                 .nth(1)
@@ -1112,7 +1148,17 @@ fn diff_lines(text: &str, wide: usize) -> Vec<Line> {
             };
             (line.replace('\t', "    "), tone, Some(number - 1))
         };
-        out.extend(wrap_code(Line::new(text, tone, at), wide));
+        let mut line = Line::new(text, tone, at);
+        if let Some(code) = code.filter(|_| line.is_code()) {
+            // The sign is not part of it.
+            let found = inks(line.code(), code, &mut inside);
+            let moved = found
+                .into_iter()
+                .map(|(at, ink)| (at.start + 1..at.end + 1, ink));
+            line.inks = moved.collect();
+            line.coloured = true;
+        }
+        out.extend(wrap_code(line, wide));
     }
     out
 }
@@ -1173,6 +1219,23 @@ mod tests {
         assert_eq!(squeeze("a.py ....      [ 66%]", 18), "a.py ....   [ 66%]");
         assert_eq!(squeeze("fits ======", 11), "fits ======");
         assert_eq!(squeeze("words that do not fit", 5), "words that do not fit");
+    }
+
+    #[test]
+    fn a_line_that_is_cut_keeps_its_colours() {
+        let code = "    const name = call(first, second, 'a text here', 'another text', 42);";
+        let text = format!("diff --git a/a.ts b/a.ts\n@@ -1,1 +1,1 @@\n+{code}\n");
+        let of = |wide| {
+            let lines = diff_lines(&text, wide);
+            assert!(wide > 80 || lines.len() > 3);
+            let parts = lines
+                .iter()
+                .flat_map(|l| l.inks.iter().map(|(at, _)| l.text[at.clone()].to_string()));
+            parts.collect::<String>()
+        };
+        assert_eq!(of(200), "const'a text here''another text'42");
+        // Only the room at a cut is not there.
+        assert_eq!(of(25).replace(' ', ""), of(200).replace(' ', ""));
     }
 
     #[test]

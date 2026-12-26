@@ -29,6 +29,7 @@ mod share;
 mod shelf;
 mod sidebar;
 mod strip;
+mod syntax;
 mod terminal;
 mod theme;
 mod timeline;
