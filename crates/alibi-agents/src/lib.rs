@@ -1,5 +1,6 @@
 //! Runs coding agents and listens to what they do. Windows only, no window code.
 
+pub mod door;
 pub mod keys;
 pub mod launch;
 mod mcp;

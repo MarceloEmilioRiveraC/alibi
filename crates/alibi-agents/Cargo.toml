@@ -8,13 +8,15 @@ publish.workspace = true
 [dependencies]
 alibi-core.workspace = true
 alibi-evidence.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+base64 = "0.22"
 alacritty_terminal = "=0.26.0"
 portable-pty = "=0.9.0"
 tiny_http = "0.12"
 uuid = { version = "1", features = ["v4"] }
-rmcp = { version = "3", features = ["server", "macros", "transport-streamable-http-server"] }
-tokio = { version = "1", features = ["rt", "net", "macros"] }
+rmcp = { version = "3", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
+tokio = { version = "1", features = ["rt", "net", "macros", "io-util", "time", "sync"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
@@ -26,8 +28,10 @@ windows = { version = "0.62", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
+    "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
 
