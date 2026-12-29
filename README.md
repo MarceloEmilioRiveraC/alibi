@@ -192,8 +192,9 @@ days, or whenever you choose.
 
 You can change them in Settings, *Shortcuts*.
 
-Inside a terminal the keys belong to the agent, so find and new session are `Ctrl Shift K` and
-`Ctrl Shift N` there.
+Inside a terminal the keys belong to the agent: `Shift Tab` changes the permission mode of Claude Code,
+as in any terminal. Find and new session are `Ctrl Shift K` and `Ctrl Shift N` there, and `F6` takes
+you out.
 
 ## Size and speed
 

@@ -712,6 +712,7 @@ impl Alibi {
                     .child(also("Down", "The claims of a task"))
                     .child(also("Tab", "The next control"))
                     .child(also("Esc", "Close what is open"))
+                    .child(also("F6", "Out of a terminal or a page"))
                     .child(also("Ctrl Shift K", "Find, from a terminal"))
                     .child(also("Ctrl Shift N", "New session, from a terminal")),
             )

@@ -68,7 +68,7 @@ public static class Win {
 }
 '@
 [void][Win]::SetProcessDPIAware()
-$keys = @{ enter = 13; esc = 27; up = 38; down = 40; left = 37; right = 39; tab = 9; back = 8; f1 = 112 }
+$keys = @{ enter = 13; esc = 27; up = 38; down = 40; left = 37; right = 39; tab = 9; back = 8; f1 = 112; f6 = 117 }
 $start = @{ FilePath = $Exe; WorkingDirectory = (Split-Path $PSScriptRoot); PassThru = $true }
 if ($Arguments) { $start.ArgumentList = $Arguments }
 $p = Start-Process @start
