@@ -13,7 +13,10 @@ const PAGE: &str = "<title>first</title><body style='margin:0'>\
     <button style='position:absolute;left:0;top:100px;width:200px;height:40px' \
       onclick=\"window.open('/second')\">open</button>\
     <button style='position:absolute;left:0;top:200px;width:200px;height:40px' \
-      onclick=\"document.title=confirm('Sure?')?'yes':'no'\">ask</button>";
+      onclick=\"document.title=confirm('Sure?')?'yes':'no'\">ask</button>\
+    <button style='position:absolute;left:0;top:300px;width:200px;height:40px' \
+      onclick=\"window.open('/second');setTimeout(()=>\
+        document.title=confirm('Under?')?'yes':'no',1500)\">both</button>";
 
 fn serve() -> u16 {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -125,6 +128,15 @@ fn a_page_is_seen_used_and_left() {
     titled(&browser, "second");
     click(&browser, 20., 20.);
     titled(&browser, "no");
+
+    // The page that asks is under the one it opened, and gets the answer.
+    click(&browser, 20., 320.);
+    titled(&browser, "second");
+    until(&browser, |s| matches!(s, Seen::Asks { .. }).then_some(()));
+    browser.order(Do::Reply(true));
+    std::thread::sleep(Duration::from_millis(500));
+    click(&browser, 20., 20.);
+    titled(&browser, "yes");
 
     browser.order(Do::Go(format!("{place}second")));
     titled(&browser, "second");

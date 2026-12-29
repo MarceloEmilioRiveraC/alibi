@@ -65,6 +65,13 @@ impl Now {
         crew.fold(self.standing(lead), Standing::min)
     }
 
+    /// Whether somebody of a session works or waits for a permission, also when another one of it
+    /// has something more urgent for the user.
+    pub fn is_at_it(&self, lead: Id) -> bool {
+        let mut all = self.crew(lead).iter().chain([&lead]);
+        all.any(|id| matches!(self.standing(*id), Standing::Working | Standing::Asks))
+    }
+
     /// What the mark of a session says, except in Timeline, where each speaks for itself. Here it
     /// speaks for everyone under it: who needs the user first, then what broke, and as long as
     /// somebody works the rest can wait.
@@ -443,5 +450,14 @@ mod tests {
         assert_eq!(Now::of(&world).speaks(40), Standing::Unproven);
         world.apply(worker(41, 40, "", AgentState::NeedsYou));
         assert_eq!(Now::of(&world).speaks(40), Standing::Asks);
+    }
+
+    #[test]
+    fn a_session_is_at_it_while_anybody_of_it_works() {
+        let mut world = world();
+        world.apply(worker(41, 40, "Failed", AgentState::Failed));
+        assert!(!Now::of(&world).is_at_it(40));
+        world.apply(worker(42, 40, "Works", AgentState::Working));
+        assert!(Now::of(&world).is_at_it(40));
     }
 }

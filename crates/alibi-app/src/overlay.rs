@@ -625,6 +625,7 @@ impl Alibi {
                 minute,
                 on: true,
                 since: now(),
+                slot: 0,
                 session: None,
                 problem: None,
             };
@@ -1628,7 +1629,9 @@ mod tests {
     fn a_folder_of_projects_offers_them() {
         let top = std::env::temp_dir().join(format!("alibi-projects-{}", std::process::id()));
         let make = |name: &str| std::fs::create_dir_all(top.join(name)).unwrap();
-        ["shop/.git", "notes", "site/.git"].map(make);
+        ["shop/.git", "notes", "site/.git"]
+            .into_iter()
+            .for_each(make);
         let mut found = projects_in(&top);
         found.sort();
         let expected = [top.join("shop"), top.join("site")];

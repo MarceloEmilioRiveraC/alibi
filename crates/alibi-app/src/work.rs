@@ -301,12 +301,11 @@ impl Alibi {
             let whole = ask.as_ref().and_then(|ask| self.asked_whole(ask, &p));
             // What is said yes to here has to be read here.
             let title = match &ask {
-                Some(ask) if whole.is_some() => {
-                    let alibi_agents::Wants::Tool { tool, .. } = &ask.wants else {
-                        return None;
-                    };
-                    format!("Allow {tool}?")
-                }
+                Some(ask) if whole.is_some() => match &ask.wants {
+                    alibi_agents::Wants::Tool { tool, .. } => format!("Allow {tool}?"),
+                    alibi_agents::Wants::Answers(all) => all[0].question.clone(),
+                    alibi_agents::Wants::Plan(_) => self.doing_now(a),
+                },
                 _ => self.doing_now(a),
             };
             let answers = quick.is_some();

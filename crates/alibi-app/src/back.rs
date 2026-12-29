@@ -34,9 +34,11 @@ impl Keeping {
         let keeping = Self::default();
         let (late, done) = (keeping.late.clone(), keeping.done.clone());
         let (root, who) = (PathBuf::from(root), who.to_string());
+        // Now, and not when the thread gets its turn: the message comes after this.
+        let at = now();
         std::thread::spawn(move || {
             // A folder without git has none, and the sheet says so.
-            let _ = keep(&root, &who, &|| !late.load(Ordering::SeqCst));
+            let _ = keep(&root, &who, at, &|| !late.load(Ordering::SeqCst));
             if let Ok(mut is) = done.0.lock() {
                 *is = true;
             }
@@ -86,6 +88,9 @@ pub struct Back {
 const NONE: &str = "Alibi has no copy from before this work. It keeps one at each message to \
                     Claude Code, in folders with git.";
 
+const MISSED: &str = "Alibi could not copy the files in time at the message that began this work, \
+                      so there is nothing to go back to.";
+
 /// The names in `moved` that this work wrote in. An agent calls them by their whole path.
 fn written(folder: &Path, moved: &[Moved], edited: &[String]) -> BTreeSet<String> {
     let plain = |path: &str| path.replace('\\', "/").to_lowercase();
@@ -105,11 +110,11 @@ fn written(folder: &Path, moved: &[Moved], edited: &[String]) -> BTreeSet<String
 /// The last copy from before this work.
 fn look(folder: &Path, who: &str, began: Millis) -> Result<Found, String> {
     let all = kept(folder, who);
-    let before = all.iter().rev().find(|c| c.at <= began).ok_or(NONE)?;
-    Ok(Found {
-        files: since(folder, &before.id)?,
-        checkpoint: before.id.clone(),
-    })
+    let before = all.into_iter().rev().find(|c| c.at <= began).ok_or(NONE)?;
+    // An older one would take back the work before this too.
+    let checkpoint = before.id.ok_or(MISSED)?;
+    let files = since(folder, &checkpoint)?;
+    Ok(Found { checkpoint, files })
 }
 
 impl Alibi {
@@ -236,8 +241,8 @@ impl Alibi {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        let (dir, names) = (folder.clone(), files.clone());
-        let done = cx.background_spawn(async move { go_back(&dir, &checkpoint, &names) });
+        let (dir, names, to) = (folder.clone(), files.clone(), checkpoint.clone());
+        let done = cx.background_spawn(async move { go_back(&dir, &to, &names) });
         cx.spawn(async move |this, cx| {
             let done = done.await;
             let _ = this.update(cx, |this, cx| {
@@ -258,11 +263,23 @@ impl Alibi {
                         // What was proven may not hold with other files.
                         this.look_at_all();
                     }
-                    (Err(why), Some(b)) => {
+                    (Err(stopped), Some(b)) if stopped.before.is_none() => {
                         b.busy = false;
-                        b.problem = Some(why);
+                        b.problem = Some(stopped.why);
                     }
-                    (Err(why), None) => this.problem = Some(format!("Not all went back: {why}")),
+                    (Err(stopped), open) => {
+                        if open.is_some() {
+                            this.overlay = None;
+                        }
+                        // Some went back, so there is something to undo. If this was the undo, it
+                        // can be tried again.
+                        if let Some(before) = stopped.before {
+                            let copy = if sheet.is_some() { before } else { checkpoint };
+                            this.did(Undo::WentBack(folder, copy, files));
+                            this.look_at_all();
+                        }
+                        this.problem = Some(format!("Not all went back: {}", stopped.why));
+                    }
                 }
                 cx.notify();
             });

@@ -72,6 +72,10 @@ pub struct Scheduled {
     pub on: bool,
     /// Its times until then are dealt with.
     pub since: Millis,
+    /// The last one of a day, in minutes of the local clock, so an hour that comes twice because
+    /// the clocks go back does not begin it twice.
+    #[serde(default)]
+    pub slot: i64,
     /// The last one it began.
     #[serde(default)]
     pub session: Option<Id>,
@@ -109,6 +113,9 @@ impl Scheduled {
     fn due(&self, now: Millis, zone: i64) -> Option<Millis> {
         let local = now.div_euclid(MINUTE) + zone;
         let last = self.times(local).into_iter().rfind(|t| *t <= local)?;
+        if self.often != Often::Hourly && last <= self.slot {
+            return None;
+        }
         let last = (last - zone) * MINUTE;
         (self.on && last > self.since).then_some(last)
     }
@@ -147,6 +154,7 @@ fn made_up(now: Millis) -> Vec<Scheduled> {
         minute,
         on,
         since: now,
+        slot: 0,
         session: None,
         problem: None,
     };
@@ -192,7 +200,8 @@ impl Alibi {
         let due: Vec<_> = self.settings.scheduled.iter().filter_map(due).collect();
         for (id, slot) in due {
             // Dealt with before it begins, so nothing begins twice.
-            self.alter(id, |s| s.since = at, cx);
+            let local = slot / MINUTE + zone;
+            self.alter(id, |s| (s.since, s.slot) = (at, local), cx);
             if at - slot <= STILL_GOOD * MINUTE {
                 self.begin_scheduled(id, window, cx);
             }
@@ -215,11 +224,12 @@ impl Alibi {
         let Some(s) = all.iter().find(|s| s.id == id).cloned() else {
             return;
         };
+        if self.beginning.contains(&id) {
+            return;
+        }
         if let Some(before) = s.session.filter(|before| self.is_open(*before)) {
-            if matches!(
-                self.now_all.family(before),
-                Standing::Working | Standing::Asks
-            ) {
+            // Anybody in it, also when somebody else in it has something more urgent for the user.
+            if self.now_all.is_at_it(before) {
                 let why = "The last one did not begin: the one before was still at it.";
                 return self.alter(id, |s| s.problem = Some(why.into()), cx);
             }
@@ -242,6 +252,7 @@ impl Alibi {
             let began = self.try_start(&start, cx);
             return self.scheduled_began(id, began, cx);
         }
+        self.beginning.insert(id);
         let worktrees = self.data.join("worktrees");
         let (from, name) = (s.folder, s.name);
         let copy =
@@ -249,6 +260,7 @@ impl Alibi {
         cx.spawn_in(window, async move |this, cx| {
             let copy = copy.await;
             let _ = this.update(cx, |this, cx| {
+                this.beginning.remove(&id);
                 let folder = copy.map(|c| c.folder);
                 let began =
                     folder.and_then(|folder| this.try_start(&Start { folder, ..start }, cx));
@@ -408,6 +420,21 @@ mod tests {
         assert_eq!(s.due(nine + 24 * HOUR, zone), Some(nine + 24 * HOUR));
         s.on = false;
         assert_eq!(s.due(nine + 24 * HOUR, zone), None);
+    }
+
+    #[test]
+    fn an_hour_that_comes_twice_begins_it_once() {
+        // The first of November of 2026 in New York: at two it is one again.
+        let first = 1_793_511_000_000;
+        let mut s = at(Often::Daily, 90, first - HOUR);
+        assert_eq!(s.due(first, -240), Some(first));
+        (s.since, s.slot) = (first, first / MINUTE - 240);
+        assert_eq!(s.due(first + HOUR, -300), None);
+        let next = first + 25 * HOUR;
+        assert_eq!(s.due(next, -300), Some(next));
+        // Every hour is every hour.
+        s.often = Often::Hourly;
+        assert_eq!(s.due(first + HOUR, -300), Some(first + HOUR));
     }
 
     #[test]

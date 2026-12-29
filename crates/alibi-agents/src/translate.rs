@@ -11,7 +11,7 @@ use alibi_evidence::{home, redact};
 use serde_json::Value;
 
 use crate::Declared;
-use crate::asks::Request;
+use crate::asks::{Request, visible};
 use crate::pulls::Pull;
 
 /// A shell command that finished.
@@ -149,7 +149,7 @@ impl Translator {
             "PostToolUse" => self.after_tool(child, payload, false, &mut out),
             "PostToolUseFailure" => self.after_tool(child, payload, true, &mut out),
             "PermissionRequest" => {
-                let question = question(payload);
+                let question = visible(&question(payload));
                 self.ask(child, question.clone(), &mut out);
                 if let Some(held) = payload["alibi_held"].as_u64() {
                     let agent_id = self.actor(child, "", &mut out).agent.id;

@@ -74,6 +74,27 @@ fn a_permission_waits_for_the_user_and_is_never_given_by_itself() {
 }
 
 #[test]
+fn a_permission_answered_in_the_terminal_goes_away() {
+    use std::io::Write as _;
+    let receiver = Receiver::start().unwrap();
+    let place = receiver.url().strip_prefix("http://").unwrap();
+    let (host, path) = place.split_once('/').unwrap();
+    let body = r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#;
+    let mut hook = std::net::TcpStream::connect(host).unwrap();
+    let head = format!("POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: ");
+    write!(hook, "{head}{}\r\n\r\n{body}", body.len()).unwrap();
+    let next = |wait| receiver.events().recv_timeout(Duration::from_millis(wait));
+    let held = next(5000).unwrap()["alibi_held"].clone();
+    // While it waits, it stays.
+    assert!(next(2500).is_err());
+    drop(hook);
+    let gone = next(5000).unwrap();
+    assert_eq!(gone["hook_event_name"], "AlibiLapsed");
+    assert_eq!(gone["alibi_held"], held);
+    assert!(!receiver.answer(held.as_u64().unwrap(), &serde_json::json!({})));
+}
+
+#[test]
 fn every_hook_is_in_the_settings_and_resume_keeps_the_id() {
     let plan = claude(ClaudeOptions {
         resume: Some("abc".into()),

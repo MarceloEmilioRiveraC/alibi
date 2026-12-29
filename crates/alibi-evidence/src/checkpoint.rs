@@ -4,7 +4,9 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,8 +21,8 @@ const BIG: u64 = 20 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkpoint {
-    /// Its commit.
-    pub id: String,
+    /// Its commit. `None` when it could not be made in time.
+    pub id: Option<String>,
     /// In milliseconds.
     pub at: i64,
 }
@@ -40,6 +42,75 @@ pub struct Moved {
     pub how: How,
 }
 
+/// Why going back stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stopped {
+    pub why: String,
+    /// How the files were until then, when some of them may have changed.
+    pub before: Option<String>,
+}
+
+impl From<String> for Stopped {
+    fn from(why: String) -> Self {
+        Self { why, before: None }
+    }
+}
+
+/// What a copy says about itself, besides its files. The names are from the top of the project.
+#[derive(Default)]
+struct Note {
+    /// Too big, too private, or in use by a program that lets nobody read it.
+    left: HashSet<String>,
+    /// What git ignored. A folder ends in `/`.
+    ignored: Vec<String>,
+    /// Whether most files are in git byte by byte as on the disk, and those that are not as most.
+    /// git may change the ends of lines, and going back has to give the same ones.
+    raw: bool,
+    odd: HashSet<String>,
+}
+
+impl Note {
+    fn of(dir: &Path, id: &str) -> Result<Self, String> {
+        let said = ask(dir, None, &["show", "-s", "--format=%b", id], "")?;
+        let mut note = Self::default();
+        for line in said.lines() {
+            match line.split_once(' ') {
+                Some(("left", path)) => _ = note.left.insert(path.into()),
+                Some(("ignored", path)) => note.ignored.push(path.into()),
+                Some(("odd", path)) => _ = note.odd.insert(path.into()),
+                Some(("most", how)) => note.raw = how == "raw",
+                _ => {}
+            }
+        }
+        Ok(note)
+    }
+
+    fn write(&self) -> String {
+        let mut text = "Files before an agent worked\n\n".to_string();
+        text += if self.raw {
+            "most raw\n"
+        } else {
+            "most converted\n"
+        };
+        let ignored = self.ignored.iter().map(|path| ("ignored", path));
+        let left = self.left.iter().map(|path| ("left", path));
+        let odd = self.odd.iter().map(|path| ("odd", path));
+        for (what, path) in left.chain(ignored).chain(odd) {
+            text += &format!("{what} {path}\n");
+        }
+        text
+    }
+
+    fn is_raw(&self, path: &str) -> bool {
+        self.raw != self.odd.contains(path)
+    }
+
+    fn ignores(&self, path: &str) -> bool {
+        let is = |i: &String| path == i || i.ends_with('/') && path.starts_with(i.as_str());
+        self.ignored.iter().any(is)
+    }
+}
+
 /// A list of its own for git, so the one of the user stays as it is.
 struct Index(PathBuf);
 
@@ -54,7 +125,7 @@ fn millis() -> i64 {
     since.map_or(0, |d| d.as_millis() as i64)
 }
 
-fn ask(dir: &Path, index: Option<&Index>, args: &[&str], given: &str) -> Result<String, String> {
+fn git_of_ours(dir: &Path, index: Option<&Index>) -> Command {
     let mut command = git(dir);
     // Nothing of this is a commit of the user, so their hooks have no say in it.
     command.args([
@@ -63,7 +134,6 @@ fn ask(dir: &Path, index: Option<&Index>, args: &[&str], given: &str) -> Result<
         "-c",
         "core.safecrlf=false",
     ]);
-    command.args(args);
     for who in ["AUTHOR", "COMMITTER"] {
         command.env(format!("GIT_{who}_NAME"), "Alibi");
         command.env(format!("GIT_{who}_EMAIL"), "alibi@localhost");
@@ -71,6 +141,12 @@ fn ask(dir: &Path, index: Option<&Index>, args: &[&str], given: &str) -> Result<
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", &index.0);
     }
+    command
+}
+
+fn ask(dir: &Path, index: Option<&Index>, args: &[&str], given: &str) -> Result<String, String> {
+    let mut command = git_of_ours(dir, index);
+    command.args(args);
     run(command, given)
 }
 
@@ -78,6 +154,12 @@ fn ask(dir: &Path, index: Option<&Index>, args: &[&str], given: &str) -> Result<
 fn plain(who: &str) -> String {
     let ok = |c: &char| c.is_ascii_alphanumeric() || *c == '-';
     who.chars().filter(ok).collect()
+}
+
+/// Where the folder is from the top of the project. Empty, or it ends in `/`.
+fn prefix(dir: &Path) -> Result<String, String> {
+    let said = ask(dir, None, &["rev-parse", "--show-prefix"], "")?;
+    Ok(said.trim_end_matches(['\r', '\n']).into())
 }
 
 /// Writes down how the files are now, in a commit that nobody points to.
@@ -97,25 +179,33 @@ fn write(dir: &Path) -> Result<String, String> {
     if own.exists() {
         fs::copy(&own, &index.0).map_err(|e| format!("could not read the index of git: {e}"))?;
     }
-    let changed = [
-        "ls-files",
-        "-z",
-        "-m",
-        "-o",
-        "--exclude-standard",
-        "--",
-        ".",
-    ];
-    let mut left: Vec<String> = Vec::new();
-    for path in ask(dir, Some(&index), &changed, "")?.split('\0') {
-        let big = || dir.join(path).metadata().is_ok_and(|m| m.len() > BIG);
-        if !path.is_empty() && (is_private(Path::new(path)) || big()) {
-            left.push(path.into());
-        }
-    }
+    let prefix = prefix(dir)?;
+    let changed = || -> Result<Vec<String>, String> {
+        let list = [
+            "ls-files",
+            "-z",
+            "-m",
+            "-o",
+            "--exclude-standard",
+            "--",
+            ".",
+        ];
+        let all = ask(dir, Some(&index), &list, "")?;
+        Ok(all
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(String::from)
+            .collect())
+    };
+    let mut note = Note::default();
     let mut which = ".\0".to_string();
-    for path in &left {
-        which += &format!(":(exclude,literal){path}\0");
+    for path in changed()? {
+        let big = || dir.join(&path).metadata().is_ok_and(|m| m.len() > BIG);
+        // A folder that git does not enter is another project.
+        if path.ends_with('/') || is_private(Path::new(&path)) || big() {
+            which += &format!(":(exclude,literal){}\0", path.trim_end_matches('/'));
+            note.left.insert(format!("{prefix}{path}"));
+        }
     }
     let add = [
         "add",
@@ -124,12 +214,50 @@ fn write(dir: &Path) -> Result<String, String> {
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
     ];
-    ask(dir, Some(&index), &add, &which)?;
+    if let Err(why) = ask(dir, Some(&index), &add, &which) {
+        // One file that another program holds does not cost the copy of the others.
+        let missed = changed()?.into_iter().map(|path| format!("{prefix}{path}"));
+        let missed: Vec<String> = missed.filter(|path| !note.left.contains(path)).collect();
+        if missed.is_empty() {
+            return Err(why);
+        }
+        note.left.extend(missed);
+    }
+    let ignored = [
+        "ls-files",
+        "-z",
+        "-o",
+        "-i",
+        "--exclude-standard",
+        "--directory",
+        "--",
+        ".",
+    ];
+    let ignored = ask(dir, Some(&index), &ignored, "")?;
+    let ignored = ignored.split('\0').filter(|p| !p.is_empty());
+    note.ignored = ignored.map(|path| format!("{prefix}{path}")).collect();
+    let sizes = [
+        "ls-files",
+        "-z",
+        "--format=%(objectsize) %(path)",
+        "--",
+        ".",
+    ];
+    let sizes = ask(dir, Some(&index), &sizes, "").unwrap_or_default();
+    let (mut raw, mut converted) = (HashSet::new(), HashSet::new());
+    for (size, path) in sizes
+        .split('\0')
+        .filter_map(|one| one.trim_start().split_once(' '))
+    {
+        let here = dir.join(path).symlink_metadata().map(|m| m.len()).ok();
+        let same = here.is_some() && here == size.parse().ok();
+        let list = if same { &mut raw } else { &mut converted };
+        list.insert(format!("{prefix}{path}"));
+    }
+    note.raw = raw.len() > converted.len();
+    note.odd = if note.raw { converted } else { raw };
     let tree = ask(dir, Some(&index), &["write-tree"], "")?;
-    let note = format!("Files before an agent worked\n\n{}", left.join("\0"));
-    // git keeps no zeros in a message.
-    let note = note.replace('\0', "\n");
-    let commit = ask(dir, None, &["commit-tree", tree.trim()], &note)?;
+    let commit = ask(dir, None, &["commit-tree", tree.trim()], &note.write())?;
     Ok(commit.trim().into())
 }
 
@@ -138,13 +266,26 @@ fn hold(dir: &Path, who: &str, at: i64, commit: &str) -> Result<(), String> {
     ask(dir, None, &["update-ref", &place, commit], "").map(|_| ())
 }
 
-/// Keeps how the files of `dir` are, for the session `who`. `None` if it is not wanted any more
-/// when they were read, because somebody writes in them already.
-pub fn keep(dir: &Path, who: &str, wanted: &dyn Fn() -> bool) -> Result<Option<String>, String> {
-    let (who, at) = (plain(who), millis());
+/// Keeps how the files of `dir` are, for the session `who`, as they were at the moment `at`.
+/// `None` if it is not wanted any more when they were read, because somebody writes in them
+/// already. That there should be one is written down first, so nobody takes an older one for it.
+pub fn keep(
+    dir: &Path,
+    who: &str,
+    at: i64,
+    wanted: &dyn Fn() -> bool,
+) -> Result<Option<String>, String> {
+    let who = plain(who);
     if who.is_empty() || who == BACK {
         return Err("nobody to keep it for".into());
     }
+    let nothing = ask(
+        dir,
+        None,
+        &["hash-object", "-w", "-t", "tree", "--stdin"],
+        "",
+    )?;
+    hold(dir, &who, at, nothing.trim())?;
     let commit = write(dir)?;
     if !wanted() {
         return Ok(None);
@@ -156,12 +297,14 @@ pub fn keep(dir: &Path, who: &str, wanted: &dyn Fn() -> bool) -> Result<Option<S
 /// The ones of a session, the oldest first.
 pub fn kept(dir: &Path, who: &str) -> Vec<Checkpoint> {
     let place = format!("{PLACE}{}/", plain(who));
-    let format = "--format=%(objectname) %(refname)";
+    let format = "--format=%(objecttype) %(objectname) %(refname)";
     let all = ask(dir, None, &["for-each-ref", format, &place], "").unwrap_or_default();
     let read = |line: &str| {
-        let (id, name) = line.split_once(' ')?;
+        let mut parts = line.splitn(3, ' ');
+        let (kind, id, name) = (parts.next()?, parts.next()?, parts.next()?);
         let at = name.rsplit('/').next()?.parse().ok()?;
-        Some(Checkpoint { id: id.into(), at })
+        let id = (kind == "commit").then(|| id.to_string());
+        Some(Checkpoint { id, at })
     };
     let mut all: Vec<Checkpoint> = all.lines().filter_map(read).collect();
     all.sort_by_key(|c| c.at);
@@ -189,12 +332,6 @@ pub fn forget(dir: &Path, before: i64) {
     }
 }
 
-/// What was too big or too private to keep.
-fn left_out(dir: &Path, id: &str) -> Result<HashSet<String>, String> {
-    let note = ask(dir, None, &["show", "-s", "--format=%b", id], "")?;
-    Ok(note.lines().map(String::from).collect())
-}
-
 fn between(dir: &Path, from: &str, to: &str) -> Result<Vec<Moved>, String> {
     let args = [
         "diff",
@@ -210,23 +347,26 @@ fn between(dir: &Path, from: &str, to: &str) -> Result<Vec<Moved>, String> {
         ".",
     ];
     let said = ask(dir, None, &args, "")?;
-    let mut left = left_out(dir, from)?;
-    left.extend(left_out(dir, to)?);
+    let (prefix, notes) = (prefix(dir)?, [Note::of(dir, from)?, Note::of(dir, to)?]);
     let mut parts = said.split('\0');
     let mut moved = Vec::new();
     while let (Some(how), Some(path)) = (parts.next(), parts.next()) {
         // Another repository inside this one is not ours to change.
-        if how.contains("160000") || left.contains(path) || is_private(Path::new(path)) {
+        if how.contains("160000") || is_private(Path::new(path)) {
             continue;
         }
-        moved.push(Moved {
-            path: path.into(),
-            how: match how.chars().last() {
-                Some('A') => How::New,
-                Some('D') => How::Gone,
-                _ => How::Changed,
-            },
-        });
+        let how = match how.chars().last() {
+            Some('A') => How::New,
+            Some('D') => How::Gone,
+            _ => How::Changed,
+        };
+        // It was there and git ignored it, or it is there and git ignores it now.
+        let whole = format!("{prefix}{path}");
+        let unseen = |n: &Note| n.left.contains(&whole) || how != How::Changed && n.ignores(&whole);
+        if !notes.iter().any(unseen) {
+            let path = path.into();
+            moved.push(Moved { path, how });
+        }
     }
     Ok(moved)
 }
@@ -237,56 +377,102 @@ pub fn since(dir: &Path, checkpoint: &str) -> Result<Vec<Moved>, String> {
     between(dir, checkpoint, &now)
 }
 
-/// Whether deleting this name deletes a file of the folder, and not one that a link leads to.
-fn is_inside(dir: &Path, path: &Path) -> bool {
-    let place = path.parent().and_then(|p| p.canonicalize().ok());
-    let (Some(place), Ok(root)) = (place, dir.canonicalize()) else {
-        return false;
+/// Why this file cannot go back without touching something that nobody chose. `new` are the ones
+/// that will be deleted before, of `all` that were not there.
+fn in_the_way(
+    dir: &Path,
+    moved: &Moved,
+    new: &HashSet<PathBuf>,
+    all: &HashSet<PathBuf>,
+) -> io::Result<Option<String>> {
+    let path = dir.join(&moved.path);
+    let look = |path: &Path| match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        // What is above it is a file.
+        Err(e) if e.kind() == io::ErrorKind::NotADirectory => Ok(None),
+        found => found.map(Some),
     };
-    let kind = path.symlink_metadata().map(|m| m.file_type());
-    place.starts_with(root) && kind.is_ok_and(|k| !k.is_dir())
+    let above = path.ancestors().skip(1).take_while(|a| *a != dir);
+    for place in above {
+        // A link leads out of the folder, and a file would be lost.
+        if let Some(found) = look(place)?
+            && !found.is_dir()
+            && !new.contains(place)
+        {
+            return Ok(Some(format!(
+                "{} is not a folder any more",
+                place.display()
+            )));
+        }
+    }
+    let Some(found) = look(&path)? else {
+        return Ok(None);
+    };
+    // With links followed too: going back would take the whole folder with it.
+    if found.is_dir() || path.is_dir() {
+        return Ok(Some(format!("{} is a folder now", path.display())));
+    }
+    // `Foo.txt` is there because `foo.txt` is, which is kept.
+    let same = |new: &PathBuf| {
+        new.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
+    };
+    if moved.how == How::Gone && !all.iter().any(same) {
+        return Ok(Some(format!("{} is there again", path.display())));
+    }
+    Ok(None)
 }
 
 /// Leaves those files as they were. How they are now is kept first, and that is what comes back:
 /// to go back to it takes this back too.
-pub fn go_back(dir: &Path, checkpoint: &str, files: &[String]) -> Result<String, String> {
+pub fn go_back(dir: &Path, checkpoint: &str, files: &[String]) -> Result<String, Stopped> {
     let now = write(dir)?;
     hold(dir, BACK, millis(), &now)?;
     let wanted: HashSet<&str> = files.iter().map(String::as_str).collect();
     let mut moved = between(dir, checkpoint, &now)?;
+    let all = moved.iter().filter(|m| m.how == How::New);
+    let all: HashSet<PathBuf> = all.map(|m| dir.join(&m.path)).collect();
     moved.retain(|m| wanted.contains(m.path.as_str()));
     let new = moved.iter().filter(|m| m.how == How::New);
-    let new: Vec<PathBuf> = new.map(|m| dir.join(&m.path)).collect();
+    let new: HashSet<PathBuf> = new.map(|m| dir.join(&m.path)).collect();
     // All of it can be done, before any of it is.
-    if let Some(path) = new.iter().find(|path| !is_inside(dir, path)) {
-        return Err(format!(
-            "{} is not a file of this folder, so nothing was changed.",
-            path.display()
-        ));
+    for m in &moved {
+        let why = in_the_way(dir, m, &new, &all).map_err(|e| format!("{}: {e}", m.path))?;
+        if let Some(why) = why {
+            return Err(format!("{why}, so nothing was changed.").into());
+        }
     }
-    let old: String = moved
-        .iter()
-        .filter(|m| m.how != How::New)
-        .map(|m| format!(":(literal){}\0", m.path))
-        .collect();
-    if !old.is_empty() {
-        let source = format!("--source={checkpoint}");
-        let restore = [
+    let stopped = |why: String| Stopped {
+        why,
+        before: Some(now.clone()),
+    };
+    // First the new ones: `foo.txt` may be what `Foo.txt` was.
+    for path in &new {
+        fs::remove_file(path)
+            .map_err(|e| stopped(format!("{} could not be deleted ({e}).", path.display())))?;
+    }
+    let (note, prefix) = (Note::of(dir, checkpoint)?, prefix(dir)?);
+    let nothing = ask(dir, None, &["hash-object", "-t", "tree", "--stdin"], "")?;
+    let source = format!("--source={checkpoint}");
+    for raw in [true, false] {
+        let old = moved.iter().filter(|m| m.how != How::New);
+        let old = old.filter(|m| note.is_raw(&format!("{prefix}{}", m.path)) == raw);
+        let old: String = old.map(|m| format!(":(literal){}\0", m.path)).collect();
+        if old.is_empty() {
+            continue;
+        }
+        let mut restore = git_of_ours(dir, None);
+        if raw {
+            restore.args(["-c", "core.autocrlf=false", "-c", "core.attributesFile="]);
+            restore.env("GIT_ATTR_SOURCE", nothing.trim());
+        }
+        restore.args([
             "restore",
             "--worktree",
             &source,
             "--pathspec-from-file=-",
             "--pathspec-file-nul",
-        ];
-        ask(dir, None, &restore, &old)?;
-    }
-    for path in new {
-        fs::remove_file(&path).map_err(|e| {
-            format!(
-                "{} could not be deleted ({e}). The others are as they were.",
-                path.display()
-            )
-        })?;
+        ]);
+        run(restore, &old).map_err(stopped)?;
     }
     Ok(now)
 }

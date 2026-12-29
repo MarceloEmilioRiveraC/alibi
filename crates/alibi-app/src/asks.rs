@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use alibi_agents::{Reply, Request, Wants};
+use alibi_agents::{Choice, Reply, Request, Wants};
 use alibi_core::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -23,6 +23,12 @@ pub type Picked = Vec<BTreeSet<usize>>;
 
 fn fits(what: &str) -> bool {
     what.chars().count() <= FITS && what.lines().count() <= 3
+}
+
+/// Whether a question can be read whole in its row, with what each answer means.
+fn is_short(one: &Choice) -> bool {
+    let option = |(label, means): &(String, String)| label.len() <= 60 && fits(means);
+    fits(&one.question) && one.options.len() <= 4 && one.options.iter().all(option)
 }
 
 /// The demo has no agents behind it, but it should look like the real thing.
@@ -61,11 +67,18 @@ impl Alibi {
         asks.find(|r| r.agent_id == agent).cloned()
     }
 
-    /// Something came in a moment ago and may have moved what is under the pointer.
-    fn just_moved(&self) -> bool {
+    /// Before they are drawn: one that came or went moves the others under the pointer.
+    pub fn note_asks(&mut self) {
         let asks = self.live.values().flat_map(|l| l.translator.asks());
-        let newest = asks.map(|a| a.since).max().unwrap_or_default();
-        now() - newest.max(self.replied_at) < TOO_SOON
+        let mut drawn: Vec<u64> = asks.map(|a| a.held).collect();
+        drawn.sort_unstable();
+        if drawn != self.asks_drawn.0 {
+            self.asks_drawn = (drawn, now());
+        }
+    }
+
+    fn just_moved(&self) -> bool {
+        now() - self.asks_drawn.1.max(self.replied_at) < TOO_SOON
     }
 
     /// Tells the agent what the user pressed. Nothing else calls this: no other program can.
@@ -80,7 +93,7 @@ impl Alibi {
         let gives = matches!(reply, Reply::Allow | Reply::Answers(_));
         if gives && self.just_moved() {
             self.problem =
-                Some("Something new came in just then. Look at it and press again.".into());
+                Some("The requests changed just then. Look at it and press again.".into());
             return;
         }
         self.problem = None;
@@ -152,7 +165,7 @@ impl Alibi {
                 row.child(self.reply_button(ask, Reply::Allow, "Allow once", "proven", main, cx))
                     .child(self.reply_button(ask, Reply::Deny, "Deny", "close", false, cx)),
             ),
-            Wants::Answers(all) if all.len() == 1 && !all[0].many => {
+            Wants::Answers(all) if all.len() == 1 && !all[0].many && is_short(&all[0]) => {
                 let options = all[0].options.iter().map(|(label, _)| {
                     let reply = Reply::Answers(vec![vec![label.clone()]]);
                     self.reply_button(ask, reply, label, "right", false, cx)
@@ -165,8 +178,17 @@ impl Alibi {
 
     /// The whole of what it would do, under the name of the tool.
     pub fn asked_whole(&self, ask: &Request, p: &Palette) -> Option<Div> {
-        let Wants::Tool { what, .. } = &ask.wants else {
-            return None;
+        let what = match &ask.wants {
+            Wants::Tool { what, .. } => what,
+            Wants::Answers(all) if all.len() == 1 && !all[0].many && is_short(&all[0]) => {
+                let means = all[0].options.iter().filter(|(_, means)| !means.is_empty());
+                let means = means.map(|(label, means)| {
+                    let small = div().text_size(px(12.)).text_color(p.muted);
+                    small.child(format!("{label}: {means}"))
+                });
+                return Some(div().mt(px(2.)).children(means));
+            }
+            _ => return None,
         };
         fits(what).then(|| {
             div()

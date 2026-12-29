@@ -172,10 +172,20 @@ impl Request {
 /// another one because of them.
 pub fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    let mut last = ' ';
     for c in text.replace("\r\n", "\n").chars() {
+        // The one that gives an emoji its colours hides nothing.
+        let colours = c == '\u{fe0f}' && last >= '\u{2190}';
+        last = c;
         let hides = matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}');
+            | '\u{e0000}'..='\u{e007f}'
+            // Letters without a picture, and what changes the one before.
+            | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+            | '\u{2800}' | '\u{3164}' | '\u{ffa0}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
+            // Spaces that are not the space.
+            | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}')
+            && !colours;
         if hides || c.is_control() && !matches!(c, '\n' | '\t') {
             out.push_str(&format!("<U+{:04X}>", c as u32));
         } else {
@@ -214,6 +224,19 @@ mod tests {
         assert_eq!(r.said(&Reply::Terminal), Some(json!({})));
         // An answer to a question is not a yes to a command.
         assert_eq!(r.said(&Reply::Answers(vec![vec!["Yes".into()]])), None);
+    }
+
+    #[test]
+    fn what_looks_like_nothing_is_shown() {
+        for c in
+            "\u{3164}\u{115f}\u{ffa0}\u{2800}\u{34f}\u{fe0f}\u{e0101}\u{180b}\u{a0}\u{2003}".chars()
+        {
+            assert!(visible(&format!("rm{c} x")).starts_with("rm<U+"), "{c:?}");
+        }
+        assert_eq!(
+            visible("\u{26a0}\u{fe0f} ma\u{f1}ana"),
+            "\u{26a0}\u{fe0f} ma\u{f1}ana"
+        );
     }
 
     #[test]

@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::servers::hung_up;
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -21,6 +22,9 @@ pub type Gate = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
 
 /// How long a permission waits for the user before the terminal asks.
 pub(crate) const HOLD: Duration = Duration::from_secs(12 * 3600);
+
+/// How often to look whether the hook still waits.
+const LOOK: Duration = Duration::from_secs(1);
 
 /// The hooks that wait for the user, by a number that no other session uses.
 type Holds = Arc<Mutex<HashMap<u64, Sender<String>>>>;
@@ -60,7 +64,7 @@ impl Receiver {
             for request in accept.incoming_requests() {
                 let (sender, path, gate) = (sender.clone(), path.clone(), gate.clone());
                 let holds = waiting.clone();
-                std::thread::spawn(move || handle(request, &path, &sender, &gate, &holds));
+                std::thread::spawn(move || handle(request, &path, port, &sender, &gate, &holds));
             }
         });
         Ok(Self {
@@ -97,7 +101,14 @@ impl Drop for Receiver {
     }
 }
 
-fn handle(mut request: Request, path: &str, sender: &Sender<Value>, gate: &Gate, holds: &Holds) {
+fn handle(
+    mut request: Request,
+    path: &str,
+    port: u16,
+    sender: &Sender<Value>,
+    gate: &Gate,
+    holds: &Holds,
+) {
     let refuse = |request: Request, code: u16| {
         let _ = request.respond(Response::empty(code));
     };
@@ -157,7 +168,22 @@ fn handle(mut request: Request, path: &str, sender: &Sender<Value>, gate: &Gate,
         }
         value["alibi_held"] = json!(held);
         let _ = sender.send(value);
-        let said = decided.recv_timeout(HOLD).unwrap_or_else(|_| {
+        let peer = request.remote_addr().map(|a| a.port());
+        let until = Instant::now() + HOLD;
+        let said = loop {
+            match decided.recv_timeout(LOOK) {
+                Ok(said) => break Some(said),
+                Err(RecvTimeoutError::Disconnected) => break None,
+                // Answered in the terminal, so nobody listens here any more.
+                Err(RecvTimeoutError::Timeout) => {
+                    let gone = peer.is_some_and(|peer| hung_up(port, peer));
+                    if gone || Instant::now() > until {
+                        break None;
+                    }
+                }
+            }
+        };
+        let said = said.unwrap_or_else(|| {
             if let Ok(mut holds) = holds.lock() {
                 holds.remove(&held);
             }

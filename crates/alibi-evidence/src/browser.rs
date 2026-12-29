@@ -152,7 +152,7 @@ pub fn address(written: &str) -> Option<String> {
     let host = lower.split(['/', '?', '#']).next().unwrap_or_default();
     let (name, port) = host.rsplit_once(':').unwrap_or((host, ""));
     // `javascript:...` and `file:...` have no port after the colon.
-    if name.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || written.contains("://") {
+    if name.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let here = name == "localhost" || name.ends_with(".localhost") || name == "127.0.0.1";
@@ -176,6 +176,8 @@ struct Tabs {
     _tree: Tree,
     tell: mpsc::Sender<Seen>,
     next: u64,
+    /// The pages that wait for an answer, the last one on show.
+    asking: Vec<String>,
     /// The last one is on show. A page that opens another one waits under it.
     tabs: Vec<Tab>,
     size: (u32, u32),
@@ -218,6 +220,7 @@ impl Tabs {
             scale,
             shown: true,
             copying: None,
+            asking: Vec::new(),
             going: None,
             placing: (0, Instant::now()),
         };
@@ -395,7 +398,11 @@ impl Tabs {
                 self.ask("Input.dispatchKeyEvent", up)?;
             }
             Do::Reply(yes) => {
-                self.ask("Page.handleJavaScriptDialog", json!({ "accept": yes }))?;
+                // The page that asked may be under another one.
+                if let Some(who) = self.asking.pop() {
+                    let yes = json!({ "accept": yes });
+                    self.send(Some(&who), "Page.handleJavaScriptDialog", yes)?;
+                }
             }
         }
         Ok(())
@@ -469,6 +476,7 @@ impl Tabs {
                 }
             }
             Some("Page.javascriptDialogOpening") => {
+                self.asking.push(text(from));
                 let _ = self.tell.send(Seen::Asks {
                     text: text(&params["message"]).chars().take(300).collect(),
                     choice: params["type"] != "alert",
@@ -527,6 +535,10 @@ mod tests {
         same("localhost:5173/cart", "http://localhost:5173/cart");
         same(" example.com ", "https://example.com");
         same("https://example.com/a?b", "https://example.com/a?b");
+        same(
+            "example.com/?to=http://a.b",
+            "https://example.com/?to=http://a.b",
+        );
         for no in [
             "",
             "two words",

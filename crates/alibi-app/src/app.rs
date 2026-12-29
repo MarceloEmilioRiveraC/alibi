@@ -207,6 +207,10 @@ pub struct Alibi {
     pub picked: HashMap<u64, crate::asks::Picked>,
     /// When the last request was answered.
     pub replied_at: Millis,
+    /// The requests that are drawn, and since when they are these.
+    pub asks_drawn: (Vec<u64>, Millis),
+    /// Those of the schedule that wait for their copy of the project.
+    pub beginning: std::collections::BTreeSet<Id>,
     pub pulls: crate::pulls::Pulls,
     pub outside: crate::elsewhere::Outside,
     pub web: Option<Entity<crate::web::Web>>,
@@ -400,6 +404,8 @@ impl Alibi {
             outside: Default::default(),
             web: None,
             replied_at: 0,
+            asks_drawn: Default::default(),
+            beginning: Default::default(),
             unsent: HashMap::new(),
             remarks: words.remarks.iter().cloned().collect(),
             words,
@@ -880,6 +886,7 @@ impl Render for Alibi {
         let p = palette(cx);
         self.follow();
         self.now_all = Now::of(&self.world);
+        self.note_asks();
         cover(self.is_covered());
         let shown = (
             self.view,
