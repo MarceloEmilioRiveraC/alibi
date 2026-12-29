@@ -15,11 +15,19 @@ pub fn changes(patch: &str) -> Vec<(&'static str, Value)> {
             ("*** Delete File:", "Edit"),
             ("*** Move to:", "Edit"),
         ];
+        // The mark that some editors leave at the beginning of a file is nothing for OpenCode.
+        let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+        let bare = line.trim_matches(blank);
         let begun = begins
             .iter()
-            .find_map(|(start, tool)| Some((*tool, line.trim_start().strip_prefix(start)?)));
+            .find_map(|(start, tool)| Some((*tool, bare.strip_prefix(start)?)));
         if let Some((tool, path)) = begun {
-            all.push((tool, path.trim().into(), String::new(), String::new()));
+            all.push((
+                tool,
+                path.trim_matches(blank).into(),
+                String::new(),
+                String::new(),
+            ));
             continue;
         }
         let Some((_, _, old, new)) = all.last_mut() else {
@@ -55,7 +63,15 @@ pub fn hidden(said: &Value) -> Vec<Value> {
     if said["tool_name"] != "Bash" || !command.contains("*** Begin Patch") {
         return Vec::new();
     }
-    let all = split(said.clone(), command).into_iter();
+    let mut said = said.clone();
+    if let Some((goes, _)) = command.trim_start().split_once("&&")
+        && let Some(to) = goes.strip_prefix("cd ")
+    {
+        let to = to.trim().trim_matches(['"', '\'']);
+        let folder = PathBuf::from(said["cwd"].as_str().unwrap_or_default());
+        said["cwd"] = json!(folder.join(to).display().to_string());
+    }
+    let all = split(said, command).into_iter();
     all.filter(|one| one["tool_name"] != "Bash").collect()
 }
 
@@ -91,6 +107,8 @@ mod tests {
         let files = changes(patch).into_iter();
         let files: Vec<_> = files.map(|(_, input)| input["file_path"].clone()).collect();
         assert_eq!(files, [".env", "c.txt", "d"]);
+        let marked = changes("\u{feff}*** Update File: \u{feff}a\n-1\n+2");
+        assert_eq!(marked[0].1["file_path"], "a");
         let added = changes("*** Add File: a\n+*** Add File: b\n");
         assert_eq!(added.len(), 1);
     }

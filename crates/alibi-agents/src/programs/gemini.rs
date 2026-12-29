@@ -11,8 +11,7 @@ use serde_json::{Value, json};
 
 use super::follow::{File, percent, tells};
 use super::{
-    Hear, Own, Piece, Plan, Program, Told, Wish, only_checked, plain, rename, text, wants,
-    with_exit,
+    Hear, Piece, Plan, Program, Told, Wish, only_checked, plain, rename, text, wants, with_exit,
 };
 
 /// Of its own, so what runs inside another program does not speak to that session.
@@ -219,7 +218,9 @@ struct Ears {
     wish: String,
     session: Option<(PathBuf, File)>,
     usage: Usage,
-    own: Own,
+    /// The session was heard, and those that began beside it.
+    begun: bool,
+    others: Vec<String>,
 }
 
 impl Ears {
@@ -229,9 +230,7 @@ impl Ears {
         let common = EVENTS.iter().find(|(own, ..)| *own == event);
         if let Some((_, common, _)) = common {
             said["hook_event_name"] = json!(common);
-            // The user may have stopped it, and only its file says so.
-            self.read(&mut out);
-            if self.own.is_other(&said) {
+            if self.is_other(&said) {
                 common_tool(&mut said);
                 out.extend(only_checked(said));
                 return out;
@@ -268,6 +267,24 @@ impl Ears {
         }
         out.push(said);
         out
+    }
+
+    /// An agent can run Gemini again inside, and only a program that opens says that it starts up.
+    /// What the user goes back to in the same window says nothing.
+    fn is_other(&mut self, said: &Value) -> bool {
+        let id = text(said, "session_id");
+        if self.others.iter().any(|other| other == id) {
+            return true;
+        }
+        let opens = matches!(text(said, "source"), "startup" | "resume");
+        if said["hook_event_name"] == "SessionStart" && opens {
+            if self.begun {
+                self.others.push(id.into());
+                return true;
+            }
+            self.begun = true;
+        }
+        false
     }
 
     fn tool(&mut self, mut said: Value, mut out: Vec<Value>) -> Vec<Value> {
@@ -320,7 +337,6 @@ impl Ears {
         let stopped = |l: &Value| l["type"] == "info" && l["content"] == "Request cancelled.";
         if !old && lines.iter().any(stopped) {
             self.open.clear();
-            self.own.works = false;
             let left = std::mem::take(&mut self.children);
             out.extend(
                 left.into_iter()
@@ -446,7 +462,12 @@ mod tests {
             json!({ "hook_event_name": event, "session_id": session, "tool_name": "write_file",
                     "tool_input": { "file_path": "a" } })
         };
+        let mut opens = said("SessionStart", "own");
+        opens["source"] = json!("startup");
+        assert_eq!(ears(opens.clone()).len(), 1);
         assert_eq!(ears(said("BeforeAgent", "own")).len(), 1);
+        opens["session_id"] = json!("inside");
+        assert!(ears(opens).is_empty());
         assert!(ears(said("BeforeAgent", "inside")).is_empty());
         let inside = ears(said("BeforeTool", "inside"));
         assert_eq!(
@@ -455,7 +476,8 @@ mod tests {
         );
         assert!(ears(said("AfterAgent", "inside")).is_empty());
         assert_eq!(ears(said("AfterAgent", "own")).len(), 1);
-        // With nothing at work, a new number is the user who began again.
+        // The user can go to another one at any moment, and nobody says it.
+        assert_eq!(ears(said("BeforeAgent", "own")).len(), 1);
         assert_eq!(ears(said("BeforeAgent", "later")).len(), 1);
     }
 

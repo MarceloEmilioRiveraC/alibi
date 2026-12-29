@@ -11,7 +11,9 @@ const all = (globalThis.alibi ??= {
   begun: false, // whether the main session is there
   model: "",
   owner: null, // the only one that listens to what happens everywhere
+  busy: false, // whether the main session works
   children: new Map(), // the id of a subagent and its kind
+  sides: new Map(), // other sessions beside the main one, and whether they are only a question
   working: new Set(), // the subagents that have not ended
   costs: new Map(),
   calls: new Map(), // when each began, and with what
@@ -52,12 +54,18 @@ const listen = async (ctx) => {
     post("", { ...common(event, session), ...more }, wait);
 
   const meet = async (info) => {
-    if (info.parentID) {
+    if (all.sides.has(info.parentID)) {
+      all.sides.set(info.id, true);
+    } else if (info.parentID) {
       if (all.children.has(info.id)) return;
       all.children.set(info.id, info.agent ?? "");
       all.working.add(info.id);
       await say("SubagentStart", info.id, {});
+    } else if (all.main !== info.id && (all.busy || all.sides.get(info.id))) {
+      // Something asked in between, or a session that the agent made. The work is still the other.
+      if (!all.sides.has(info.id)) all.sides.set(info.id, false);
     } else if (all.main !== info.id || !all.begun) {
+      all.sides.delete(info.id);
       const other = all.main !== info.id;
       all.main = info.id;
       all.begun = true;
@@ -66,6 +74,7 @@ const listen = async (ctx) => {
   };
   const known = async (session) => {
     if ((session === all.main && all.begun) || all.children.has(session)) return;
+    if (all.sides.has(session) && (all.busy || all.sides.get(session))) return;
     const found = await ctx.session.get({ sessionID: session }).catch(() => null);
     await meet(found ?? { id: session });
   };
@@ -116,7 +125,9 @@ const listen = async (ctx) => {
   };
   const ended = async (session, event, more) => {
     await known(session);
+    if (all.sides.has(session)) return;
     const child = all.children.has(session);
+    if (session === all.main) all.busy = false;
     if (child) all.working.delete(session);
     const name = child ? "SubagentStop" : event;
     const tasks = [...all.working].map((id) => ({ id, type: "subagent", status: "running" }));
@@ -132,6 +143,8 @@ const listen = async (ctx) => {
   // The user can answer in Alibi or in the terminal, whichever comes first.
   const hold = async (session, id, tool, input, reply) => {
     await known(session);
+    // It is asked in its own terminal, where the user opened it.
+    if (all.sides.has(session)) return;
     const gone = new AbortController();
     all.held.set(id, gone);
     const body = { ...common("PermissionRequest", session), tool_name: tool, tool_input: input };
@@ -190,6 +203,9 @@ const listen = async (ctx) => {
 
   const hear = {
     "session.created": (s) => meet({ ...s, id: s.sessionID }),
+    "session.forked": async ({ sessionID }, about) => {
+      if (about?.sideThread) all.sides.set(sessionID, true);
+    },
     "session.step.started": async ({ sessionID, model }) => {
       all.models.set(sessionID, model);
       if (sessionID === all.main) all.model = `${model.providerID}/${model.id}`;
@@ -209,6 +225,7 @@ const listen = async (ctx) => {
     "session.text.ended": async (s) => void all.words.set(s.sessionID, s.text),
     "session.execution.started": async ({ sessionID }) => {
       if (all.children.has(sessionID)) all.working.add(sessionID);
+      if (sessionID === all.main) all.busy = true;
       all.words.delete(sessionID);
     },
     "session.execution.succeeded": ({ sessionID }) => ended(sessionID, "Stop", {}),
@@ -231,7 +248,7 @@ const listen = async (ctx) => {
     for await (const event of ctx.event.subscribe({ signal: stop.signal })) {
       all.owner ??= me;
       if (all.owner !== me) continue;
-      const what = hear[event.type]?.(event.data)?.catch?.(() => {});
+      const what = hear[event.type]?.(event.data, event.metadata)?.catch?.(() => {});
       // Waiting for the user must not hold everything else.
       if (!/^(permission|form)\./.test(event.type)) await what;
     }
@@ -255,6 +272,8 @@ const listen = async (ctx) => {
 
   await ctx.session.hook("prompt", async ({ sessionID, prompt }) => {
     await known(sessionID);
+    if (all.sides.has(sessionID)) return;
+    if (sessionID === all.main) all.busy = true;
     // What Alibi sends back goes on with the same work, and a subagent is told by its lead.
     if (all.sent.delete(prompt.text) || all.children.has(sessionID)) return;
     await say("UserPromptSubmit", sessionID, { prompt: prompt.text });
@@ -263,7 +282,11 @@ const listen = async (ctx) => {
     await known(event.sessionID);
     const id = call(event);
     all.calls.set(id, { began: Date.now(), tool: event.tool, input: event.input });
-    const body = { tool_name: event.tool, tool_input: event.input, tool_use_id: id };
+    // The blocks are for all of them.
+    const aside = all.sides.has(event.sessionID) || undefined;
+    const body = {
+      tool_name: event.tool, tool_input: event.input, tool_use_id: id, alibi_aside: aside,
+    };
     if (event.input?.workdir) body.cwd = event.input.workdir;
     const answer = await say("PreToolUse", event.sessionID, body, 8000);
     const own = answer?.hookSpecificOutput;
@@ -275,7 +298,7 @@ const listen = async (ctx) => {
     const id = call(event);
     const began = all.calls.get(id)?.began ?? Date.now();
     all.calls.delete(id);
-    if (all.refused.delete(id)) return;
+    if (all.refused.delete(id) || all.sides.has(event.sessionID)) return;
     const body = {
       tool_name: event.tool, tool_input: event.input, tool_use_id: id,
       duration_ms: Date.now() - began,

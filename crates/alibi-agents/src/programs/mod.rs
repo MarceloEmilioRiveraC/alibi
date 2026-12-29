@@ -438,6 +438,8 @@ struct Own {
     id: String,
     /// Only while it works can it start another. Else a new number is the user who began again.
     works: bool,
+    /// Those that were the one before. The user can go back to them.
+    before: Vec<String>,
 }
 
 impl Own {
@@ -445,10 +447,12 @@ impl Own {
     fn is_other(&mut self, said: &Value) -> bool {
         let id = text(said, "session_id");
         if !id.is_empty() && id != self.id {
-            if self.works {
+            let asked = text(said, "hook_event_name") == "UserPromptSubmit";
+            let back = asked && self.before.iter().any(|old| old == id);
+            if self.works && !back {
                 return true;
             }
-            self.id = id.into();
+            self.before.push(std::mem::replace(&mut self.id, id.into()));
         }
         match text(said, "hook_event_name") {
             "UserPromptSubmit" | "PreToolUse" => self.works = true,

@@ -165,21 +165,25 @@ impl Desk {
         let Some(to) = to.filter(|to| matches!(to.as_str(), "" | "/line" | "/told")) else {
             return refuse(request, 404);
         };
-        if request.body_length().is_some_and(|n| n as u64 > MAX_BODY) {
-            return refuse(request, 413);
-        }
         let mut body = Vec::new();
         let read = request
             .as_reader()
             .take(MAX_BODY + 1)
             .read_to_end(&mut body);
-        if read.is_err() || body.len() as u64 > MAX_BODY {
+        if read.is_err() {
             return refuse(request, 413);
         }
         if to == "/told" {
             return self.give_a_letter(request);
         }
-        let mut said: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let Some(mut said) = read_json(&body) else {
+            // What cannot be read cannot be checked, so it does not run.
+            let has = |name: &[u8]| body.windows(name.len()).any(|part| part == name);
+            let runs = has(b"PreToolUse") || has(b"BeforeTool");
+            let why = "Alibi could not read this step, so it was not run. Try it in smaller parts";
+            let answer = runs.then(|| self.program.refuse("PreToolUse", why));
+            return reply(request, answer.map_or("{}".into(), |answer| plain(&answer)));
+        };
         if to == "/line" {
             // Not a hook, and it could carry the name of one.
             said = json!({ "hook_event_name": "AlibiLine", "said": said });
@@ -286,6 +290,41 @@ impl Desk {
         }
         reply(request, plain(&json!({ "text": text })));
     }
+}
+
+/// What a program sent. One written in JavaScript can cut a letter in two and send half of it.
+fn read_json(body: &[u8]) -> Option<Value> {
+    if body.len() as u64 > MAX_BODY {
+        return None;
+    }
+    if let Ok(said) = serde_json::from_slice(body) {
+        return Some(said);
+    }
+    let text = String::from_utf8_lossy(body);
+    let code = |at: &str| u32::from_str_radix(at.strip_prefix("\\u")?.get(..4)?, 16).ok();
+    let (mut whole, mut rest) = (String::with_capacity(text.len()), &*text);
+    while let Some(at) = rest.find('\\') {
+        whole.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let first = code(rest);
+        let half = first.is_some_and(|c| (0xd800..0xe000).contains(&c));
+        let second = rest.get(6..).and_then(code);
+        let pair = first.is_some_and(|c| c < 0xdc00)
+            && second.is_some_and(|c| (0xdc00..0xe000).contains(&c));
+        let long = match (first, half, pair) {
+            (_, true, true) => 12,
+            (Some(_), ..) => 6,
+            _ => 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+        };
+        whole.push_str(if half && !pair {
+            "\\ufffd"
+        } else {
+            &rest[..long]
+        });
+        rest = &rest[long..];
+    }
+    whole.push_str(rest);
+    serde_json::from_str(&whole).ok()
 }
 
 fn reply(request: Request, said: String) {

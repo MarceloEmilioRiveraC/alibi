@@ -9,7 +9,8 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 
 use super::{
-    Choices, HOOK, Hear, Plan, Program, Told, Wish, behind, patch, rename, text, with_exit,
+    Choices, HOOK, Hear, Plan, Program, Told, Wish, behind, only_checked, patch, rename, text,
+    with_exit,
 };
 
 pub struct OpenCode;
@@ -98,6 +99,10 @@ fn config(
 ) -> Value {
     if !all.is_object() {
         all = json!({});
+    }
+    if kind == Kind::Two {
+        // It forgets a folder after an hour, and then nobody would take what Alibi sends.
+        all["experimental"]["location_idle_timeout"] = json!(false);
     }
     let mut add = |list: &str, one: String| {
         let mut there = all[list].as_array().cloned().unwrap_or_default();
@@ -268,7 +273,7 @@ fn hear(mut said: Value) -> Vec<Value> {
         "list" => rename(&mut said, "Read", &[]),
         "write" => rename(&mut said, "Write", &[file, path]),
         // It can say where to leave the picture.
-        "generate_image" if said["tool_input"]["path"].is_string() => {
+        "generate_image" | "generate_video" if said["tool_input"]["path"].is_string() => {
             rename(&mut said, "Write", &[path]);
         }
         "edit" => {
@@ -293,6 +298,17 @@ fn hear(mut said: Value) -> Vec<Value> {
             if let Some(child) = child.find(|c| c.is_string()).cloned() {
                 said["tool_response"] = json!({ "agentId": child });
             }
+        }
+        // It runs later and says nothing then, so its command is looked at now.
+        "automation_create" | "automation_update"
+            if said["hook_event_name"] == "PreToolUse"
+                && said["tool_input"]["action"]["command"].is_string() =>
+        {
+            let mut later = said.clone();
+            let command = later["tool_input"]["action"]["command"].take();
+            later["tool_name"] = json!("Bash");
+            later["tool_input"] = json!({ "command": command });
+            return only_checked(later).into_iter().chain([said]).collect();
         }
         "apply_patch" | "patch" if said["hook_event_name"] != "PermissionRequest" => {
             let patch = text(&said["tool_input"], "patchText").to_string();

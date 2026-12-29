@@ -404,6 +404,38 @@ fn each_program_is_refused_in_its_own_words() {
 }
 
 #[test]
+fn what_is_hidden_or_cannot_be_read_does_not_run() {
+    let gate = |said: &serde_json::Value| {
+        let (tool, input) = (said["tool_name"].as_str()?, &said["tool_input"]);
+        let file = input["file_path"].as_str().unwrap_or_default();
+        let file = file.replace('\\', "/").ends_with("in/secret");
+        let command = tool == "Bash" && input["command"] == "echo > secret";
+        (file || command).then(|| "No".to_string())
+    };
+    let open = Receiver::start(&OpenCode, std::sync::Arc::new(gate)).unwrap();
+    let before = |tool: &str, input: &str| {
+        let body = format!(
+            r#"{{"hook_event_name":"PreToolUse","tool_name":"{tool}","tool_input":{input}}}"#
+        );
+        hook(open.url(), "", &body).contains("deny")
+    };
+    // A command that runs later, and a patch that begins somewhere else.
+    let later = r#"{"action":{"type":"shell","command":"echo > secret"}}"#;
+    assert!(before("automation_create", later));
+    let patch = r#"{"command":"cd \"in\" && apply_patch <<X\n*** Begin Patch\n*** Add File: secret\n+1\nX"}"#;
+    assert!(before("bash", patch));
+    // Half a letter, as JavaScript sends it.
+    let half = |file: &str| format!(r#"{{"path":"{file}","content":"x \ud83d y \ud83d\ude00"}}"#);
+    assert!(before("write", &half("in/secret")));
+    assert_eq!(open.events().try_iter().count(), 0);
+    assert!(!before("write", &half("other")));
+    let heard = open.events().try_recv().unwrap();
+    assert_eq!(heard["tool_input"]["content"], "x \u{fffd} y \u{1f600}");
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    assert!(before("other", &deep));
+}
+
+#[test]
 fn what_nobody_can_send_back_is_only_heard_and_the_reason_is_not_a_new_task() {
     let gate = |said: &serde_json::Value| {
         let ends = ["Stop", "SubagentStop"].contains(&said["hook_event_name"].as_str()?);

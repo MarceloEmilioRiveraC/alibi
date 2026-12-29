@@ -275,7 +275,7 @@ fn hear(mut said: Value, children: &mut Vec<(String, String)>) -> Option<Value> 
         _ => {}
     }
     match text(&said, "tool_name").to_string().as_str() {
-        "run_terminal_command" | "run_terminal_cmd" => {
+        "run_terminal_command" | "run_terminal_cmd" | "bash" => {
             rename(&mut said, "Bash", &[]);
             if event == "PostToolUse" {
                 let answer = said["tool_response"].take();
@@ -327,7 +327,6 @@ fn hear(mut said: Value, children: &mut Vec<(String, String)>) -> Option<Value> 
             ];
             rename(&mut said, "Write", &names);
         }
-        "bash" => rename(&mut said, "Bash", &[]),
         "read_file" => rename(&mut said, "Read", &[("target_file", "file_path")]),
         "grep" => rename(&mut said, "Grep", &[]),
         "list_dir" => rename(&mut said, "Glob", &[("target_directory", "path")]),
@@ -356,6 +355,22 @@ mod tests {
     }
 
     #[test]
+    fn the_user_takes_the_session_back_from_one_that_an_agent_left() {
+        let mut ears = Grok.listen();
+        let mut hear = |event: &str, session: &str| {
+            let said = json!({ "hook_event_name": event, "session_id": session });
+            ears(said).len()
+        };
+        assert_eq!(hear("UserPromptSubmit", "own"), 1);
+        assert_eq!(hear("UserPromptSubmit", "inside"), 0);
+        assert_eq!(hear("Stop", "own"), 1);
+        // It goes on by itself, and is closed in the middle.
+        hear("UserPromptSubmit", "inside");
+        assert_eq!(hear("UserPromptSubmit", "own"), 1);
+        assert_eq!(hear("Stop", "own"), 1);
+    }
+
+    #[test]
     fn its_other_tools_are_checked_too() {
         let before = |tool: &str, input: Value| {
             hear_all(
@@ -374,6 +389,13 @@ mod tests {
         assert_eq!(said[0]["tool_input"]["file_path"], "a");
         let patch = json!({ "patch": "*** Add File: a\n+1\n*** Delete File: b" });
         assert_eq!(before("apply_patch", patch).len(), 2);
+        let failed = json!({ "hook_event_name": "PostToolUse", "session_id": "s", "tool_name": "bash",
+                             "tool_input": { "command": "x" },
+                             "tool_response": { "exit_code": 101, "output_for_prompt": "no" } });
+        assert_eq!(
+            hear_all(&[failed])[0]["hook_event_name"],
+            "PostToolUseFailure"
+        );
         assert_eq!(before("hashline_edit", json!("no")).len(), 1);
     }
 
