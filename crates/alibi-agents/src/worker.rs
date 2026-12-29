@@ -18,7 +18,7 @@ use crate::process::Job;
 
 const NO_WINDOW: u32 = 0x0800_0000;
 
-fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
+pub(crate) fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     command.creation_flags(NO_WINDOW);
     command

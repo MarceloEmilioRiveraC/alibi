@@ -177,6 +177,7 @@ impl Alibi {
                         )
                         .children(self.who_waits(&waiting, cx))
                         .child(self.woven(&open, narrow, cx))
+                        .children(self.elsewhere(cx))
                         .when(!earlier.is_empty(), |d| {
                             d.child(div().h(px(18.)))
                                 .child(small_title("Earlier", &p))
@@ -293,8 +294,25 @@ impl Alibi {
             let boss = a.parent_id.and_then(|b| self.world.agents.get(&b));
             let decides = self.world.decision(id);
             let best = decides.and_then(|q| q.options.get(q.pick));
+            let ask = self.ask_of(id).filter(|_| decides.is_none());
+            let quick = ask
+                .as_ref()
+                .and_then(|ask| self.quick_reply(ask, i == 0, cx));
+            let whole = ask.as_ref().and_then(|ask| self.asked_whole(ask, &p));
+            // What is said yes to here has to be read here.
+            let title = match &ask {
+                Some(ask) if whole.is_some() => {
+                    let alibi_agents::Wants::Tool { tool, .. } = &ask.wants else {
+                        return None;
+                    };
+                    format!("Allow {tool}?")
+                }
+                _ => self.doing_now(a),
+            };
+            let answers = quick.is_some();
             let row = div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(12.))
                 .px(px(14.))
@@ -304,13 +322,14 @@ impl Alibi {
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(if answers { 260. } else { 0. }))
                         .child(
                             div()
-                                .truncate()
+                                .when(!answers, |d| d.truncate())
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(self.doing_now(a)),
+                                .child(title),
                         )
+                        .children(whole)
                         .child(
                             div()
                                 .truncate()
@@ -329,21 +348,27 @@ impl Alibi {
                                 }),
                         ),
                 )
-                .child(
-                    button(
-                        ("answer", id as u64),
-                        "back",
-                        if decides.is_some() {
-                            "Decide"
-                        } else {
-                            "Answer"
-                        },
-                        "",
-                        i == 0,
-                        &p,
+                .children(quick)
+                .when(!answers, |d| {
+                    let label = match &ask {
+                        _ if decides.is_some() => "Decide",
+                        Some(_) => "Read it and answer",
+                        None => "Answer",
+                    };
+                    d.child(
+                        button(("answer", id as u64), "back", label, "", i == 0, &p).on_click(
+                            cx.listener(move |this, _, window, cx| this.answer(id, window, cx)),
+                        ),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| this.answer(id, window, cx))),
-                );
+                })
+                .when(answers, |d| {
+                    d.child(
+                        icon_button(("more", id as u64), "right", "Everything about it", &p)
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.answer(id, window, cx)),
+                            ),
+                    )
+                });
             Some(row)
         });
         let mut rows: Vec<Div> = rows.collect();
@@ -445,7 +470,10 @@ impl Alibi {
                                                 .join(", "),
                                         ),
                                     )
-                                    .children(self.spent(id, &p)),
+                                    .children(self.spent(id, &p))
+                                    .children(self.pull_chip(id, "pull-work", cx).map(|c| {
+                                        div().flex().ml(px(-7.)).mt(px(6.)).child(c)
+                                    })),
                                 )
                                 .child(if self.is_worker(id) {
                                     button("write", "back", "Write to it", "", false, &p).on_click(
@@ -467,7 +495,8 @@ impl Alibi {
                                         }))
                                 }),
                         )
-                        .when_some(self.world.question(id), |d, asked| {
+                        .when_some(self.ask_of(id), |d, ask| d.child(self.ask_box(&ask, cx)))
+                        .when_some(self.world.question(id).filter(|_| self.ask_of(id).is_none()), |d, asked| {
                             d.child(
                                 div()
                                     .flex()

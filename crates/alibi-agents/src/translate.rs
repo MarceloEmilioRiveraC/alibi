@@ -11,6 +11,8 @@ use alibi_evidence::{home, redact};
 use serde_json::Value;
 
 use crate::Declared;
+use crate::asks::Request;
+use crate::pulls::Pull;
 
 /// A shell command that finished.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +43,8 @@ pub struct Translation {
     pub changes: Vec<Change>,
     pub observed: Vec<Observed>,
     pub edited: Vec<Edited>,
+    /// Held hooks whose question was settled somewhere else.
+    pub settled: Vec<u64>,
 }
 
 struct Actor {
@@ -79,6 +83,9 @@ pub struct Translator {
     waiting: bool,
     /// The last task the agent left a report of.
     reported: Option<Id>,
+    /// What waits for the user, the oldest first.
+    asks: Vec<Request>,
+    pull: Option<Pull>,
 }
 
 impl Translator {
@@ -96,6 +103,8 @@ impl Translator {
             spawns: Vec::new(),
             waiting: false,
             reported: None,
+            asks: Vec::new(),
+            pull: None,
         }
     }
 
@@ -121,6 +130,7 @@ impl Translator {
         match text(payload, "hook_event_name") {
             "AlibiUsage" => {
                 let usage = crate::line::usage(&payload["said"]);
+                self.pull = crate::pulls::read(&payload["said"]);
                 // It is said after every message, and mostly it is the same.
                 if usage != self.usage {
                     self.usage = usage;
@@ -140,7 +150,19 @@ impl Translator {
             "PostToolUseFailure" => self.after_tool(child, payload, true, &mut out),
             "PermissionRequest" => {
                 let question = question(payload);
-                self.ask(child, question, &mut out);
+                self.ask(child, question.clone(), &mut out);
+                if let Some(held) = payload["alibi_held"].as_u64() {
+                    let agent_id = self.actor(child, "", &mut out).agent.id;
+                    let tool = text(payload, "tool_name");
+                    let input = payload["tool_input"].clone();
+                    self.asks
+                        .push(Request::new(held, agent_id, question, tool, input));
+                }
+            }
+            // Nobody answered in Alibi, so now the terminal asks the same.
+            "AlibiLapsed" => {
+                let held = payload["alibi_held"].as_u64();
+                self.asks.retain(|a| Some(a.held) != held);
             }
             "Notification" => {
                 let kind = text(payload, "notification_type");
@@ -193,7 +215,76 @@ impl Translator {
             "SessionEnd" => self.session_end(payload, &mut out),
             _ => {}
         }
+        self.still_asks(&mut out);
         out
+    }
+
+    /// The open pull request of its branch.
+    pub fn pull(&self) -> Option<&Pull> {
+        self.pull.as_ref()
+    }
+
+    /// What waits for the user, the oldest first.
+    pub fn asks(&self) -> &[Request] {
+        &self.asks
+    }
+
+    /// The user answered in Alibi, or left it for the terminal.
+    pub fn replied(&mut self, held: u64, in_terminal: bool) -> Translation {
+        let mut out = Translation::default();
+        let Some(at) = self.asks.iter().position(|a| a.held == held) else {
+            return out;
+        };
+        let agent_id = self.asks.remove(at).agent_id;
+        if in_terminal {
+            return out;
+        }
+        match self.asks.iter().find(|a| a.agent_id == agent_id) {
+            Some(next) => out.changes.push(Change::Waiting {
+                agent_id,
+                question: Some(next.short.clone()),
+            }),
+            None => {
+                if let Some(actor) = self.actor_of(agent_id) {
+                    set_state(&mut actor.agent, AgentState::Working, &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    fn actor_of(&mut self, id: Id) -> Option<&mut Actor> {
+        let mut all = std::iter::once(&mut self.main).chain(self.children.values_mut());
+        all.find(|a| a.agent.id == id)
+    }
+
+    /// Other calls of the same agent can come back while one of them waits.
+    fn still_asks(&mut self, out: &mut Translation) {
+        let asks = std::mem::take(&mut self.asks);
+        for ask in &asks {
+            let Some(actor) = self.actor_of(ask.agent_id) else {
+                continue;
+            };
+            if actor.agent.state != AgentState::NeedsYou {
+                set_state(&mut actor.agent, AgentState::NeedsYou, out);
+                out.changes.push(Change::Waiting {
+                    agent_id: ask.agent_id,
+                    question: Some(ask.short.clone()),
+                });
+            }
+        }
+        self.asks = asks;
+    }
+
+    /// These were answered in the terminal, or nobody needs the answer any more.
+    fn settle(&mut self, which: impl Fn(&Request) -> bool, out: &mut Translation) {
+        self.asks.retain(|a| {
+            let gone = which(a);
+            if gone {
+                out.settled.push(a.held);
+            }
+            !gone
+        });
     }
 
     /// What the agent told Alibi through MCP. It belongs to the current task of the session and
@@ -409,6 +500,12 @@ impl Translator {
         }
         let agent_id = actor.agent.id;
         let task_id = ensure_task(actor, out);
+        let same = self.asks.iter();
+        let same = same.filter(|a| a.agent_id == agent_id && a.is(tool, input));
+        if let Some(held) = same.map(|a| a.held).next() {
+            self.settle(|a| a.held == held, out);
+        }
+        let actor = self.actor(child, "", out);
         if is_plan(tool) {
             if !failed && plan(&mut actor.steps, tool, input, response) {
                 let steps = actor.steps.clone();
@@ -614,6 +711,7 @@ impl Translator {
 
     /// Calls that never came back were refused or interrupted.
     fn drop_calls(&mut self, agent: Id, out: &mut Translation) {
+        self.settle(|a| a.agent_id == agent, out);
         self.calls.retain(|_, call| {
             let own = call.event.agent_id == agent;
             if own {
@@ -677,6 +775,7 @@ impl Translator {
             }
         }
         set_state(&mut self.main.agent, AgentState::Closed, out);
+        self.settle(|_| true, out);
     }
 }
 

@@ -99,6 +99,8 @@ pub struct Settings {
     pub effort: String,
     /// New sessions get a copy of the project of their own.
     pub own_copy: bool,
+    /// New sessions can be followed and answered from the phone.
+    pub phone: bool,
     /// What every agent is told before anything else, in the user's words.
     pub instructions: String,
     /// The program that opens files. Empty for the first one found.
@@ -146,6 +148,7 @@ impl Default for Settings {
             model: String::new(),
             effort: String::new(),
             own_copy: false,
+            phone: false,
             instructions: String::new(),
             editor: String::new(),
             opens: View::Work,

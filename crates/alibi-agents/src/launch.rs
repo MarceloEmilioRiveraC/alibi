@@ -9,6 +9,9 @@ pub struct ClaudeOptions {
     /// The session to continue. `None` starts a new one.
     pub resume: Option<String>,
     pub model: Option<String>,
+    /// The name it has on the phone of the user, who can go on with it from there. It goes
+    /// through the servers of Anthropic, so `None` keeps the session on this computer.
+    pub phone: Option<String>,
     /// How long it thinks. Empty is what Claude Code does by itself.
     pub effort: String,
     /// What the user wants every agent to know.
@@ -60,6 +63,14 @@ pub fn claude(options: ClaudeOptions) -> LaunchPlan {
     if let Some(model) = options.model {
         arg("--model", model);
     }
+    if let Some(name) = options.phone {
+        // A name that begins like an option would be taken for one.
+        let name = name.trim().trim_start_matches('-').trim();
+        arg(
+            "--remote-control",
+            if name.is_empty() { "Alibi" } else { name }.into(),
+        );
+    }
     if !options.effort.is_empty() {
         arg("--effort", options.effort);
     }
@@ -101,7 +112,7 @@ pub fn claude(options: ClaudeOptions) -> LaunchPlan {
 
 /// npm's `claude.cmd` goes through `cmd.exe`, which mangles quotes and `&` in arguments, so the
 /// executable behind it is preferred.
-fn program() -> String {
+pub(crate) fn program() -> String {
     crate::find("claude")
         .and_then(|found| {
             let exe = found
@@ -129,7 +140,6 @@ fn settings(url: &str) -> Value {
         "UserPromptSubmit",
         "PostToolUse",
         "PostToolUseFailure",
-        "PermissionRequest",
         "Notification",
         "SubagentStart",
         "StopFailure",
@@ -142,6 +152,10 @@ fn settings(url: &str) -> Value {
     for event in ["PreToolUse", "Stop", "SubagentStop"] {
         hooks.insert(event.into(), slow.clone());
     }
+    // Held until the user answers in Alibi. If Alibi goes away, the terminal asks.
+    let hold = crate::receiver::HOLD.as_secs() + 10;
+    let held = json!([{ "hooks": [{ "type": "http", "url": url, "timeout": hold }] }]);
+    hooks.insert("PermissionRequest".into(), held);
     // Without it the newer models keep no list of steps, and their plan could not be followed.
     json!({ "hooks": hooks, "env": { "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1" } })
 }

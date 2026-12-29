@@ -328,6 +328,7 @@ impl Alibi {
             // The same one it had, not whatever is the default today.
             model: Some(a.model).filter(|m| !m.is_empty()),
             prompt,
+            phone: self.settings.phone,
             effort: String::new(),
             again: Some(id),
         };
@@ -636,7 +637,8 @@ impl Alibi {
                                         ),
                                 )
                             })
-                            .when_some(self.world.question(id), |d, q| {
+                            .when_some(self.ask_of(id), |d, ask| d.child(self.ask_box(&ask, cx)))
+                            .when_some(self.world.question(id).filter(|_| self.ask_of(id).is_none()), |d, q| {
                                 d.child(
                                     div()
                                         .mt(px(16.))
@@ -684,6 +686,7 @@ impl Alibi {
                             })
                             .children(inside.map(|t| div().mt(px(12.)).text_color(p.muted).child(t)))
                             .children(self.spent(id, &p))
+                            .children(self.pull_chip(id, "pull-about", cx).map(|c| div().flex().ml(px(-7.)).mt(px(8.)).child(c)))
                             .when_some(
                                 task.filter(|t| {
                                     self.world.review_queue().iter().any(|(q, _)| q.id == *t)

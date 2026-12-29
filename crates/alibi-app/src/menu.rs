@@ -421,6 +421,16 @@ impl Alibi {
                             this.open_rename(id, window, cx);
                         },
                     )))
+                    .when(self.can_go_to_phone(id), |d| {
+                        d.child(
+                            item("m-phone", "phone", "Follow it on your phone").on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.close_menu(window, cx);
+                                    this.to_phone(id, window, cx);
+                                }),
+                            ),
+                        )
+                    })
                     .child(match kept {
                         Some(why) => div()
                             .flex()

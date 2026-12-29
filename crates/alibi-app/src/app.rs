@@ -200,6 +200,12 @@ pub struct Alibi {
     /// The line of the open change that the keyboard is on.
     pub line: Option<usize>,
     pub page_scroll: UniformListScrollHandle,
+    /// What the user picked of the questions that are not sent yet, by request.
+    pub picked: HashMap<u64, crate::asks::Picked>,
+    /// When the last request was answered.
+    pub replied_at: Millis,
+    pub pulls: crate::pulls::Pulls,
+    pub outside: crate::elsewhere::Outside,
     /// The button that answers what an agent asks.
     pub to_answer: FocusHandle,
     /// Answers that go in a moment, so there is time to change them, and since when.
@@ -267,7 +273,7 @@ impl Alibi {
                 let every = |n: u32| turn / n != (turn - turns) / n;
                 let alive = this.update_in(cx, |this, window, cx| {
                     quick = this.is_busy();
-                    let news = this.listen() | this.answer_door(cx);
+                    let news = this.listen() | this.answer_door(cx) | this.hear_elsewhere();
                     heard |= news;
                     this.hear_tray(window, cx);
                     unseen |= news;
@@ -279,11 +285,15 @@ impl Alibi {
                     if let Some(start) = this.opening.take_if(|_| this.ready) {
                         this.start_session(start, window, cx);
                     }
+                    if every(400) || turn == turns {
+                        this.look_elsewhere(window);
+                    }
                     if every(1200) {
                         this.look_at_all();
                     }
                     if every(60) {
                         this.look_for_servers();
+                        this.look_at_pulls();
                         this.look_at_open_task();
                     }
                     if !every(5) {
@@ -377,6 +387,10 @@ impl Alibi {
             line: None,
             page_scroll: UniformListScrollHandle::new(),
             to_answer: cx.focus_handle(),
+            picked: HashMap::new(),
+            pulls: Default::default(),
+            outside: Default::default(),
+            replied_at: 0,
             unsent: HashMap::new(),
             remarks: words.remarks.iter().cloned().collect(),
             words,
@@ -416,6 +430,7 @@ impl Alibi {
                 name: String::new(),
                 model: options.model.clone(),
                 prompt: options.prompt.clone(),
+                phone: false,
                 effort: String::new(),
                 again: None,
             };

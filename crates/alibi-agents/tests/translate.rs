@@ -370,3 +370,50 @@ fn a_message_from_another_program_is_titled_by_what_it_asks() {
     let titles: Vec<&str> = world.tasks.values().map(|t| t.title.as_str()).collect();
     assert_eq!(titles, ["run it"]);
 }
+
+#[test]
+fn what_waits_for_the_user_is_kept_until_somebody_answers() {
+    let wants = |held: u64, command: &str| {
+        json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+                "tool_input": { "command": command }, "alibi_held": held })
+    };
+    let ran = |command: &str, call: &str| {
+        json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": call,
+                "tool_input": { "command": command }, "tool_response": {} })
+    };
+    let mut translator = Translator::new(agent());
+    let mut world = World::default();
+    world.apply(Change::Agent(agent()));
+    let mut hear = |t: Translation| {
+        t.changes.into_iter().for_each(|c| world.apply(c));
+        let asks = world.question(1).map(String::from);
+        (world.agents[&1].state, asks, t.settled)
+    };
+    let waits = |what: &str| {
+        (
+            AgentState::NeedsYou,
+            Some(format!("Allow Bash: {what}?")),
+            vec![],
+        )
+    };
+    let works = |settled: &[u64]| (AgentState::Working, None, settled.to_vec());
+
+    assert_eq!(hear(translator.translate(&wants(1, "one"))), waits("one"));
+    assert_eq!(hear(translator.translate(&wants(2, "two"))), waits("one"));
+    // Another call that needed nothing comes back meanwhile.
+    assert_eq!(hear(translator.translate(&ran("other", "x"))), waits("one"));
+    assert_eq!(hear(translator.replied(1, false)), waits("two"));
+    // The second one is answered in the terminal, so Alibi lets it go.
+    assert_eq!(hear(translator.translate(&ran("two", "y"))), works(&[2]));
+
+    // Left for the terminal, it still needs the user, and there is nothing to press here.
+    hear(translator.translate(&wants(3, "three")));
+    assert_eq!(hear(translator.replied(3, true)), waits("three"));
+    assert!(translator.asks().is_empty());
+    assert_eq!(hear(translator.translate(&ran("three", "z"))), works(&[]));
+
+    hear(translator.translate(&wants(4, "four")));
+    let stop = json!({ "hook_event_name": "Stop" });
+    assert_eq!(hear(translator.translate(&stop)).2, [4]);
+    assert!(translator.asks().is_empty());
+}

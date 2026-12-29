@@ -815,6 +815,8 @@ impl Alibi {
                         model,
                         // Written once it is ready, never as an argument.
                         prompt: None,
+                        // Only the user takes a session out of this computer.
+                        phone: false,
                         effort: String::new(),
                         again: None,
                     },

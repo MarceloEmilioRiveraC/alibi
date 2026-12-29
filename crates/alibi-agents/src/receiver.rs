@@ -1,13 +1,17 @@
 //! The local address Claude Code's hooks report to. It answers at once, except when an agent
-//! says it finished and the user asked Alibi to require proof.
+//! says it finished and the user asked Alibi to require proof, and when an agent needs a permission:
+//! that one is held until the user answers.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
-use tiny_http::{Method, Request, Response, Server};
+use tiny_http::{Header, Method, Request, Response, Server};
 
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 
@@ -15,7 +19,16 @@ const MAX_BODY: u64 = 8 * 1024 * 1024;
 /// It must answer within four seconds.
 pub type Gate = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
 
+/// How long a permission waits for the user before the terminal asks.
+pub(crate) const HOLD: Duration = Duration::from_secs(12 * 3600);
+
+/// The hooks that wait for the user, by a number that no other session uses.
+type Holds = Arc<Mutex<HashMap<u64, Sender<String>>>>;
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
 pub struct Receiver {
+    holds: Holds,
     server: Arc<Server>,
     url: String,
     events: mpsc::Receiver<Value>,
@@ -41,13 +54,17 @@ impl Receiver {
         // Unbounded on purpose: a slow reader must not slow the agent down.
         let (sender, events) = mpsc::channel();
         let accept = server.clone();
+        let holds = Holds::default();
+        let waiting = holds.clone();
         std::thread::spawn(move || {
             for request in accept.incoming_requests() {
                 let (sender, path, gate) = (sender.clone(), path.clone(), gate.clone());
-                std::thread::spawn(move || handle(request, &path, &sender, &gate));
+                let holds = waiting.clone();
+                std::thread::spawn(move || handle(request, &path, &sender, &gate, &holds));
             }
         });
         Ok(Self {
+            holds,
             server,
             url,
             events,
@@ -56,6 +73,12 @@ impl Receiver {
 
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// Lets a held hook go with these words. Returns whether it was still waiting.
+    pub fn answer(&self, held: u64, said: &Value) -> bool {
+        let hook = self.holds.lock().ok().and_then(|mut h| h.remove(&held));
+        hook.is_some_and(|hook| hook.send(said.to_string()).is_ok())
     }
 
     /// The JSON bodies, in the order they arrived.
@@ -67,10 +90,14 @@ impl Receiver {
 impl Drop for Receiver {
     fn drop(&mut self) {
         self.server.unblock();
+        // Whoever still waits is asked in the terminal.
+        if let Ok(mut holds) = self.holds.lock() {
+            holds.clear();
+        }
     }
 }
 
-fn handle(mut request: Request, path: &str, sender: &Sender<Value>, gate: &Gate) {
+fn handle(mut request: Request, path: &str, sender: &Sender<Value>, gate: &Gate, holds: &Holds) {
     let refuse = |request: Request, code: u16| {
         let _ = request.respond(Response::empty(code));
     };
@@ -122,11 +149,39 @@ fn handle(mut request: Request, path: &str, sender: &Sender<Value>, gate: &Gate)
             });
         }
     }
+    if value["hook_event_name"] == "PermissionRequest" {
+        let held = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (decide, decided) = mpsc::channel();
+        if let Ok(mut holds) = holds.lock() {
+            holds.insert(held, decide);
+        }
+        value["alibi_held"] = json!(held);
+        let _ = sender.send(value);
+        let said = decided.recv_timeout(HOLD).unwrap_or_else(|_| {
+            if let Ok(mut holds) = holds.lock() {
+                holds.remove(&held);
+            }
+            let lapsed = json!({ "hook_event_name": "AlibiLapsed", "alibi_held": held });
+            let _ = sender.send(lapsed);
+            "{}".into()
+        });
+        return reply(request, said);
+    }
     // Queued before the agent goes on, so the next event cannot overtake this one.
     if value.is_object() {
         let _ = sender.send(value);
     }
-    let _ = request.respond(Response::from_string(answer));
+    reply(request, answer);
+}
+
+fn reply(request: Request, said: String) {
+    // Claude Code reads the words of a hook as plain text without it.
+    let json = Header::from_bytes("Content-Type", "application/json").ok();
+    let mut response = Response::from_string(said);
+    if let Some(json) = json {
+        response.add_header(json);
+    }
+    let _ = request.respond(response);
 }
 
 /// Guards against a web page that points its own domain name at 127.0.0.1.

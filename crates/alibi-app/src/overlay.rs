@@ -2,7 +2,7 @@
 //! to an agent. Also the first screen, when there is nothing yet.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use alibi_core::*;
 use gpui_kit::component::input::{
@@ -39,6 +39,9 @@ pub enum Overlay {
         /// Its place in `LEADERS`.
         leader: usize,
         own_copy: bool,
+        phone: bool,
+        /// The projects in the folder, when it is not one itself.
+        inside: Vec<PathBuf>,
         /// They pressed Start and there was nothing to start with.
         empty: bool,
         /// What to do, for those without a terminal to say it in.
@@ -137,6 +140,30 @@ struct Item {
     label: String,
     detail: String,
     run: Run,
+}
+
+/// Whether git follows this folder.
+fn in_git(folder: &Path) -> bool {
+    folder.ancestors().any(|f| f.join(".git").exists())
+}
+
+/// The projects right inside a folder that is not one itself.
+fn projects_in(folder: &Path) -> Vec<PathBuf> {
+    const MOST: usize = 8;
+    if in_git(folder) {
+        return Vec::new();
+    }
+    let inside = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let inside = inside.map(|f| f.path()).filter(|f| f.join(".git").exists());
+    let mut inside: Vec<PathBuf> = inside.collect();
+    let changed = |f: &PathBuf| {
+        let at = f.join(".git/index").metadata().and_then(|m| m.modified());
+        std::cmp::Reverse(at.ok())
+    };
+    // The ones used last first.
+    inside.sort_by_cached_key(changed);
+    inside.truncate(MOST);
+    inside
 }
 
 impl Alibi {
@@ -458,7 +485,7 @@ impl Alibi {
         let folder = self.settings.recent.first().cloned();
         self.overlay = Some(Overlay::New {
             name,
-            folder,
+            folder: folder.clone(),
             model: usual(
                 &MODELS.map(|(_, id)| id.unwrap_or("")),
                 &self.settings.model,
@@ -466,6 +493,8 @@ impl Alibi {
             effort: usual(&EFFORTS.map(|(_, id)| id), &self.settings.effort),
             leader: self.settings.leader.min(LEADERS.len() - 1),
             own_copy: self.settings.own_copy,
+            phone: self.settings.phone,
+            inside: folder.as_deref().map(projects_in).unwrap_or_default(),
             empty: false,
             task: cx.new(|cx| {
                 TextareaState::new(window, cx)
@@ -494,8 +523,9 @@ impl Alibi {
                 if !matches!(this.overlay, Some(Overlay::New { .. })) {
                     this.new_session(window, cx);
                 }
-                if let Some(Overlay::New { folder, .. }) = &mut this.overlay {
+                if let Some(Overlay::New { folder, inside, .. }) = &mut this.overlay {
                     *folder = paths.into_iter().next();
+                    *inside = folder.as_deref().map(projects_in).unwrap_or_default();
                 }
                 cx.notify();
             });
@@ -511,6 +541,7 @@ impl Alibi {
             effort,
             leader,
             own_copy,
+            phone,
             empty,
             task,
             ..
@@ -521,7 +552,9 @@ impl Alibi {
         let Some(folder) = folder.clone() else {
             return self.choose_folder(window, cx);
         };
-        let (effort, own_copy) = (EFFORTS[*effort].1.to_string(), *own_copy);
+        // Without git there is nothing to copy from, and the sheet says so.
+        let own_copy = *own_copy && in_git(&folder);
+        let (effort, phone) = (EFFORTS[*effort].1.to_string(), *phone);
         if *leader > 0 {
             let words = task.clone();
             let task = task.read(cx).value().trim().to_string();
@@ -543,6 +576,7 @@ impl Alibi {
             name: name.read(cx).value().to_string(),
             model: MODELS[*model].1.map(Into::into),
             prompt: None,
+            phone,
             effort,
             again: None,
         };
@@ -893,13 +927,15 @@ impl Alibi {
                 effort,
                 leader,
                 own_copy,
+                phone,
+                inside,
                 empty,
                 task,
                 ..
             } => {
-                let how = (*model, *effort, *own_copy);
+                let how = (*model, *effort, *own_copy, *phone);
                 let who = (*leader, task, *empty);
-                let new = self.draw_new(name, folder.as_ref(), how, who, cx);
+                let new = self.draw_new(name, (folder.as_ref(), inside), how, who, cx);
                 (540., new.into_any_element())
             }
             Overlay::Settings(prefs) => (900., self.draw_settings(prefs, cx).into_any_element()),
@@ -1102,8 +1138,8 @@ impl Alibi {
     fn draw_new(
         &self,
         name: &Entity<InputState>,
-        folder: Option<&PathBuf>,
-        (model, effort, own_copy): (usize, usize, bool),
+        (folder, inside): (Option<&PathBuf>, &[PathBuf]),
+        (model, effort, own_copy, phone): (usize, usize, bool, bool),
         (leader, task, empty): (usize, &Entity<TextareaState>, bool),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1116,6 +1152,17 @@ impl Alibi {
                 .text_color(p.muted)
                 .child(text.to_string())
         };
+        let option = |control: AnyElement, name: &'static str, about: &'static str| {
+            let about = div().text_size(px(12.)).text_color(p.muted).child(about);
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .mt(px(18.))
+                .child(control)
+                .child(div().flex_1().min_w_0().child(name).child(about))
+        };
+        let git = folder.is_none_or(|f| in_git(f));
         let ready = folder.is_some();
         let form = div()
             .id("new-form")
@@ -1192,8 +1239,9 @@ impl Alibi {
                                     .child(f.display().to_string()),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(Overlay::New { folder, .. }) = &mut this.overlay {
+                                if let Some(Overlay::New { folder, inside, .. }) = &mut this.overlay {
                                     *folder = Some(f.clone());
+                                    *inside = projects_in(&f);
                                 }
                                 cx.notify();
                             }))
@@ -1216,6 +1264,33 @@ impl Alibi {
                     .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
                 ),
             )
+            .when(!inside.is_empty(), |d| {
+                d.child(
+                    div()
+                        .mt(px(10.))
+                        .text_size(px(12.))
+                        .text_color(p.muted)
+                        .child("It works here, and git sees nothing of it. One of the projects inside?"),
+                )
+                .child(
+                    div().flex().flex_wrap().gap(px(6.)).mt(px(7.)).children(
+                        inside.iter().enumerate().map(|(i, f)| {
+                            let f = f.clone();
+                            Self::chip(("inside", i), &folder_name(&f), false, &p).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(Overlay::New { folder, inside, .. }) =
+                                        &mut this.overlay
+                                    {
+                                        *folder = Some(f.clone());
+                                        inside.clear();
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                        }),
+                    ),
+                )
+            })
             .child(label("Name"))
             .child(Input::new(name))
             .when(leader > 0, |d| {
@@ -1260,34 +1335,39 @@ impl Alibi {
                     },
                 ))
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .mt(px(18.))
-                    .child(
-                        switch("own-copy", "Its own copy of the project", own_copy, &p).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(Overlay::New { own_copy, .. }) = &mut this.overlay {
-                                    *own_copy ^= true;
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child("Its own copy of the project")
-                            .child(
-                                div().text_size(px(12.)).text_color(p.muted).child(
-                                    "On its own branch, so it never mixes with other sessions",
-                                ),
-                            ),
-                    ),
-            );
+            .child(option(
+                if git {
+                    let own = switch("own-copy", "Its own copy of the project", own_copy, &p);
+                    let own = own.on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(Overlay::New { own_copy, .. }) = &mut this.overlay {
+                            *own_copy ^= true;
+                        }
+                        cx.notify();
+                    }));
+                    own.into_any_element()
+                } else {
+                    icon("ring", 16., p.muted).into_any_element()
+                },
+                "Its own copy of the project",
+                match git {
+                    true => "On its own branch, so it never mixes with other sessions",
+                    false => "Not here: git does not follow this folder, so there is nothing to copy",
+                },
+            ))
+            .when(leader == 0, |d| {
+                let phone = switch("phone", "On your phone too", phone, &p);
+                let phone = phone.on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(Overlay::New { phone, .. }) = &mut this.overlay {
+                        *phone ^= true;
+                    }
+                    cx.notify();
+                }));
+                d.child(option(
+                    phone.into_any_element(),
+                    "On your phone too",
+                    "Follow and answer it in the Claude app. It goes through Anthropic\u{2019}s servers",
+                ))
+            });
         // Always in sight, however short the window is.
         div().flex().flex_col().min_h_0().child(form).child(
             div()
@@ -1404,12 +1484,13 @@ impl Alibi {
                 .child(div().font_family(DISPLAY).font_weight(FontWeight::SEMIBOLD).text_size(px(30.)).line_height(relative(1.15)).child("Your agents say it works.").child(div().child("See the proof.")))
                 .child(point("terminal", "Work as you always do", "Open Claude Code here. It is the same program, with your account and settings."))
                 .child(point("proven", "Every claim gets checked", "Tests, builds and changes are recorded as they happen. If the code changes later, the proof expires."))
-                .child(point("server", "Nothing leaves this computer", "No account, no cloud. You can delete the history whenever you want."))
+                .child(point("server", "Your history stays on this computer", "No account and no cloud of ours. You can delete it whenever you want."))
                 .child(div().flex().mt(px(8.)).child(
                     button("first", "plus", "Open a project", &hint("new"), true, &p).h(px(40.)).on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
                 ).child(
                     button("how", "question", "How it works", "", false, &p).h(px(40.)).on_click(cx.listener(|this, _, _, cx| this.open_how(cx))),
-                ).gap(px(8.))),
+                ).gap(px(8.)))
+                .children(self.elsewhere(cx)),
         )
     }
 }

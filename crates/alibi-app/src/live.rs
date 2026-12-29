@@ -24,11 +24,11 @@ use crate::terminal::Terminal;
 pub struct Live {
     pub session: Rc<Session>,
     pub terminal: Entity<Terminal>,
-    root: String,
-    receiver: Receiver,
+    pub root: String,
+    pub receiver: Receiver,
     /// Lets the agent say what it claims. Missing if it could not start: nothing else needs it.
     claims: Option<McpServer>,
-    translator: Translator,
+    pub translator: Translator,
     closed: bool,
     /// It said it is running, so whatever it asked before starting is answered.
     pub ready: bool,
@@ -104,6 +104,8 @@ pub struct Start {
     pub name: String,
     pub model: Option<String>,
     pub prompt: Option<String>,
+    /// Also on the phone of the user.
+    pub phone: bool,
     /// Empty for what Claude Code does by itself.
     pub effort: String,
     /// Continue this closed session instead of starting one.
@@ -178,6 +180,11 @@ impl Alibi {
         let plan = claude(ClaudeOptions {
             resume,
             model: start.model.clone(),
+            phone: start.phone.then(|| match (&old, start.name.trim()) {
+                (Some(old), _) => old.name.clone(),
+                (None, "") => folder_name(&start.folder),
+                (None, name) => name.into(),
+            }),
             effort: start.effort.clone(),
             instructions: self.settings.instructions.clone(),
             hook_url: receiver.url().into(),
@@ -314,7 +321,11 @@ impl Alibi {
         for (id, live) in &mut self.live {
             while let Ok(payload) = live.receiver.events().try_recv() {
                 live.ready |= payload["hook_event_name"] == "SessionStart";
-                heard.push((live.root.clone(), live.translator.translate(&payload)));
+                let news = live.translator.translate(&payload);
+                for held in &news.settled {
+                    live.receiver.answer(*held, &serde_json::json!({}));
+                }
+                heard.push((live.root.clone(), news));
             }
             let mute = !live.ready && !live.held && !live.closed;
             if mute && crate::others::shows_a_choice(&live.session.screen()) {
@@ -781,6 +792,18 @@ impl Alibi {
             None => self.focus.clone(),
         };
         focus.focus(window, cx);
+    }
+
+    /// Whether this open session can be followed from the phone.
+    pub fn can_go_to_phone(&self, id: Id) -> bool {
+        self.live.get(&id).is_some_and(|l| l.ready && !l.closed)
+    }
+
+    /// Claude Code shows the address and its code for the camera, or lets go of the phone, in its
+    /// terminal. The first time it asks whether to turn this on, which only the user answers.
+    pub fn to_phone(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_session_of(id, window, cx);
+        self.tell(id, "/remote-control".into(), cx);
     }
 
     /// Types a message to the agent, as the user would.

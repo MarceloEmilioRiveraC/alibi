@@ -383,6 +383,7 @@ impl Alibi {
                     .when(!narrow, |d| d.child(doing)),
             )
             .children(word.map(|word| div().flex_none().text_color(color).child(word)))
+            .children(self.pull_chip(id, "pull", cx).filter(|_| !narrow))
             .child(tally_marks(&tally, &p))
             .children(self.context_ring(id, true, &p))
             .child(

@@ -399,6 +399,12 @@ impl Alibi {
                 self.on_off("Its own copy", s.own_copy, |s| s.own_copy ^= true, cx),
                 &p,
             ))
+            .child(Self::choice(
+                "On your phone too",
+                "Follow and answer Claude Code sessions in the Claude app. They go through Anthropic's servers",
+                self.on_off("On your phone too", s.phone, |s| s.phone ^= true, cx),
+                &p,
+            ))
             .child(
                 div()
                     .flex()

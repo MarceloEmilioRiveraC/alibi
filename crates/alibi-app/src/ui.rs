@@ -252,6 +252,28 @@ pub fn button(
         })
 }
 
+/// A button of only a picture, with a name for who cannot see it.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    picture: &str,
+    name: &str,
+    p: &Palette,
+) -> Stateful<Div> {
+    let hover = p.hover;
+    div()
+        .id(id)
+        .named(name.to_string(), p)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(30.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(icon(picture, 14., p.muted))
+}
+
 /// A button that keeps quiet until it is needed: for what is done now and then.
 pub fn quiet_button(
     id: &'static str,
