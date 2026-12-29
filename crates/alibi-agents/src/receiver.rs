@@ -128,7 +128,7 @@ fn handle(mut request: Request, path: &str, sender: &Sender<Value>, gate: &Gate,
     let mut answer = "{}".to_string();
     if matches!(
         value["hook_event_name"].as_str(),
-        Some("PreToolUse" | "Stop" | "SubagentStop")
+        Some("UserPromptSubmit" | "PreToolUse" | "Stop" | "SubagentStop")
     ) && let Some(reason) = gate(&value)
     {
         if value["hook_event_name"] == "PreToolUse" {

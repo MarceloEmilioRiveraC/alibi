@@ -777,6 +777,7 @@ impl Alibi {
                                 if let Some(recorder) = &this.recorder {
                                     recorder.wipe();
                                 }
+                                this.forget_copies();
                                 this.close_overlay(window, cx);
                             }
                         }

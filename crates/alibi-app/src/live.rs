@@ -17,6 +17,7 @@ use gpui_kit::*;
 
 use crate::agents::Filter;
 use crate::app::{Alibi, View};
+use crate::back::{Keeping, only_reads};
 use crate::menu::Undo;
 use crate::overlay::Draft;
 use crate::terminal::Terminal;
@@ -56,11 +57,27 @@ const SCREENS: [&str; 16] = [
     "ejs", "erb", "cshtml", "razor",
 ];
 
-fn gate(missing: &Arc<Mutex<Missing>>, watch: Option<Watch>, root: &str) -> alibi_agents::Gate {
+fn gate(
+    missing: &Arc<Mutex<Missing>>,
+    watch: Option<Watch>,
+    root: &str,
+    keep_days: u32,
+) -> alibi_agents::Gate {
     let (missing, root) = (missing.clone(), root.to_string());
+    let keeping: Mutex<Option<Arc<Keeping>>> = Mutex::default();
     Arc::new(move |hook| {
         let said = |key: &str| hook[key].as_str().unwrap_or_default();
+        if said("hook_event_name") == "UserPromptSubmit" {
+            let oldest = now() - Millis::from(keep_days) * 86_400_000;
+            let copy = Keeping::start(&root, said("session_id"), oldest);
+            *keeping.lock().ok()? = Some(Arc::new(copy));
+            return None;
+        }
         if said("hook_event_name") == "PreToolUse" {
+            if !only_reads(said("tool_name")) {
+                let copy = keeping.lock().ok()?.clone();
+                copy.inspect(|copy| copy.wait());
+            }
             let command = hook["tool_input"]["command"].as_str().unwrap_or_default();
             // Only a subagent can have a folder of its own.
             let place = match said("agent_id") {
@@ -166,6 +183,7 @@ impl Alibi {
             &self.missing,
             self.recorder.as_ref().map(|r| r.watch()),
             &root,
+            self.settings.keep_days,
         ))?;
         let private = self.data.join("sessions");
         std::fs::create_dir_all(&private)

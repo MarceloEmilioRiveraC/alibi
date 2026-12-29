@@ -422,3 +422,49 @@ mod tests {
         assert!(nameless.is_empty(), "without a name: {nameless:#?}");
     }
 }
+
+/// A file that is chosen or not, and what becomes of it.
+pub fn picked_row(
+    id: impl Into<ElementId>,
+    file: &str,
+    word: &str,
+    on: bool,
+    p: &Palette,
+) -> Stateful<Div> {
+    let mark = match on {
+        true => icon("proven", 14., p.text),
+        false => icon("ring", 14., p.muted),
+    };
+    div()
+        .id(id)
+        .named(format!("{file}, {word}"), p)
+        .role(Role::CheckBox)
+        .aria_toggled(on.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(10.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(p.hover))
+        .child(mark)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(MONO)
+                .text_size(px(12.5))
+                .when(!on, |d| d.text_color(p.muted))
+                .child(file.to_string()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(p.muted)
+                .child(word.to_string()),
+        )
+}

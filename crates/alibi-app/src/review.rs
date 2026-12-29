@@ -248,6 +248,16 @@ impl Alibi {
                                                             },
                                                         )),
                                                     )
+                                                    .child(
+                                                        quiet_button(
+                                                            "go-back", "back", "Go back", &p,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.open_back(id, cx)
+                                                            },
+                                                        )),
+                                                    )
                                                 })
                                                 .child(
                                                     quiet_button(

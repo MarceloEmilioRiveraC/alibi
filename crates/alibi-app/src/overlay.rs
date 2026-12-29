@@ -50,6 +50,7 @@ pub enum Overlay {
     },
     Settings(Prefs),
     Commit(Commit),
+    Back(crate::back::Back),
     How,
     /// The window closes while agents work.
     Leaving,
@@ -132,6 +133,7 @@ enum Deed {
     CheckAgain,
     CopyProof,
     Commit,
+    GoBack,
     OpenCode,
 }
 
@@ -284,6 +286,7 @@ impl Alibi {
                 ),
                 ("copy", "Copy the proof of", String::new(), Deed::CopyProof),
                 ("commit", "Commit", String::new(), Deed::Commit),
+                ("back", "Go back on", String::new(), Deed::GoBack),
                 ("open", "Open the code of", String::new(), Deed::OpenCode),
             ];
             for (icon, label, key, deed) in deeds {
@@ -442,6 +445,7 @@ impl Alibi {
                         self.open_commit(id, window, cx);
                     }
                 }
+                Deed::GoBack => self.task.into_iter().for_each(|id| self.open_back(id, cx)),
                 Deed::OpenCode => {
                     let by = self.task.and_then(|id| self.world.tasks.get(&id));
                     if let Some(by) = by.map(|t| t.agent_id) {
@@ -940,6 +944,7 @@ impl Alibi {
             }
             Overlay::Settings(prefs) => (900., self.draw_settings(prefs, cx).into_any_element()),
             Overlay::Commit(commit) => (560., self.draw_commit(commit, cx).into_any_element()),
+            Overlay::Back(back) => (560., self.draw_back(back, cx).into_any_element()),
             Overlay::How => (640., self.draw_how(cx).into_any_element()),
             Overlay::Leaving => (460., self.draw_leaving(cx).into_any_element()),
             Overlay::Rename { name, .. } => (420., self.draw_rename(name, cx).into_any_element()),

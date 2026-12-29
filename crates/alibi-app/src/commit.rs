@@ -13,7 +13,7 @@ use gpui_kit::*;
 use crate::app::Alibi;
 use crate::menu::Undo;
 use crate::overlay::{Draft, Overlay};
-use crate::theme::{MONO, palette, px};
+use crate::theme::{palette, px};
 use crate::ui::*;
 
 pub struct Commit {
@@ -385,33 +385,7 @@ impl Alibi {
                                 .children(files.into_iter().enumerate().map(|(i, file)| {
                                     let on = !c.left_out.contains(&file);
                                     let state = if on { "in the commit" } else { "left out" };
-                                    let row = div()
-                                        .id(("file", i))
-                                        .named(format!("{file}, {state}"), &p)
-                                        .role(Role::CheckBox)
-                                        .aria_toggled(on.into())
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .gap(px(10.))
-                                        .px(px(8.))
-                                        .py(px(4.))
-                                        .rounded(px(6.))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(p.hover))
-                                        .child(match on {
-                                            true => icon("proven", 14., p.text),
-                                            false => icon("ring", 14., p.muted),
-                                        })
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .font_family(MONO)
-                                                .text_size(px(12.5))
-                                                .when(!on, |d| d.text_color(p.muted))
-                                                .child(file.clone()),
-                                        )
+                                    let row = picked_row(("file", i), &file, state, on, &p)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(Overlay::Commit(c)) = &mut this.overlay
                                                 && !c.left_out.remove(&file)
