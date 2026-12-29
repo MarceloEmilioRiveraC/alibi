@@ -20,6 +20,7 @@ use crate::menu::Undo;
 use crate::motion::drop_in;
 use crate::prefs::{Page, Prefs};
 use crate::remarks::Spot;
+use crate::schedule::{DAYS, Often, Scheduled, TIMES, read_time};
 use crate::settings::Closing;
 use crate::theme::px;
 use crate::theme::*;
@@ -46,6 +47,10 @@ pub enum Overlay {
         empty: bool,
         /// What to do, for those without a terminal to say it in.
         task: Entity<TextareaState>,
+        /// Its place in `TIMES`, the day of the week and the time, for one that begins by itself.
+        when: usize,
+        day: usize,
+        hour: Entity<InputState>,
         _heard: Subscription,
     },
     Settings(Prefs),
@@ -506,6 +511,9 @@ impl Alibi {
                     .placeholder("What has to be true when it is done?")
                     .default_value(asked)
             }),
+            when: 0,
+            day: 0,
+            hour: cx.new(|cx| InputState::new(window, cx).default_value("09:00")),
             _heard: heard,
         });
         cx.notify();
@@ -548,6 +556,9 @@ impl Alibi {
             phone,
             empty,
             task,
+            when,
+            day,
+            hour,
             ..
         }) = &mut self.overlay
         else {
@@ -574,6 +585,43 @@ impl Alibi {
             let sheet = self.on_its_way();
             self.start_lead(sheet, folder, name, task, local, effort, own_copy);
             return self.close_overlay(window, cx);
+        }
+        if let Some(often) = Often::chosen(*when, *day) {
+            let said = task.read(cx).value().trim().to_string();
+            let Some(minute) = read_time(&hour.read(cx).value()) else {
+                hour.update(cx, |h, cx| h.focus(window, cx));
+                return cx.notify();
+            };
+            if said.is_empty() {
+                *empty = true;
+                task.update(cx, |t, cx| t.focus(window, cx));
+                return cx.notify();
+            }
+            let name = match name.read(cx).value().trim() {
+                "" => short(said.lines().next().unwrap_or_default(), 40),
+                name => name.to_string(),
+            };
+            let scheduled = Scheduled {
+                id: new_id(),
+                name,
+                folder: folder.clone(),
+                task: said,
+                model: MODELS[*model].1.unwrap_or_default().into(),
+                effort,
+                own_copy,
+                phone,
+                often,
+                minute,
+                on: true,
+                since: now(),
+                session: None,
+                problem: None,
+            };
+            self.overlay = None;
+            self.keep_words(cx);
+            self.settings.used(&folder);
+            self.change(|s| s.scheduled.push(scheduled), cx);
+            return self.open_settings(Page::Scheduled, window, cx);
         }
         let start = Start {
             folder,
@@ -935,11 +983,15 @@ impl Alibi {
                 inside,
                 empty,
                 task,
+                when,
+                day,
+                hour,
                 ..
             } => {
                 let how = (*model, *effort, *own_copy, *phone);
                 let who = (*leader, task, *empty);
-                let new = self.draw_new(name, (folder.as_ref(), inside), how, who, cx);
+                let when = (*when, *day, hour);
+                let new = self.draw_new(name, (folder.as_ref(), inside), how, who, when, cx);
                 (540., new.into_any_element())
             }
             Overlay::Settings(prefs) => (900., self.draw_settings(prefs, cx).into_any_element()),
@@ -1146,9 +1198,13 @@ impl Alibi {
         (folder, inside): (Option<&PathBuf>, &[PathBuf]),
         (model, effort, own_copy, phone): (usize, usize, bool, bool),
         (leader, task, empty): (usize, &Entity<TextareaState>, bool),
+        (when, day, hour): (usize, usize, &Entity<InputState>),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = palette(cx);
+        // Only Claude Code begins by itself for now.
+        let when = if leader == 0 { when } else { 0 };
+        let wrong = when > 0 && read_time(&hour.read(cx).value()).is_none();
         let label = |text: &str| {
             div()
                 .mt(px(18.))
@@ -1298,7 +1354,40 @@ impl Alibi {
             })
             .child(label("Name"))
             .child(Input::new(name))
-            .when(leader > 0, |d| {
+            .when(leader == 0, |d| {
+                d.child(label("When"))
+                    .child(self.chips_of("when", &TIMES, when, cx, |new, i| {
+                        if let Overlay::New { when, .. } = new {
+                            *when = i;
+                        }
+                    }))
+                    .when(when == 4, |d| {
+                        let days = self.chips_of("day", &DAYS, day, cx, |new, i| {
+                            if let Overlay::New { day, .. } = new {
+                                *day = i;
+                            }
+                        });
+                        d.child(days.mt(px(7.)))
+                    })
+                    .when(when > 0, |d| {
+                        let about = match (wrong, when) {
+                            (true, _) => "Write it like 09:00",
+                            (_, 1) => "Only the minutes count",
+                            _ => "In the time of this computer, while Alibi is open",
+                        };
+                        let color = if wrong { p.warn } else { p.muted };
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .mt(px(9.))
+                                .child(div().w(px(90.)).child(Input::new(hour)))
+                                .child(div().text_size(px(12.)).text_color(color).child(about)),
+                        )
+                    })
+            })
+            .when(leader > 0 || when > 0, |d| {
                 d.child(label("What should it do?"))
                     .child(Textarea::new(task))
                     .when(empty, |d| {
@@ -1400,10 +1489,13 @@ impl Alibi {
                     ),
                 )
                 .child(
-                    button("start", "terminal", "Start session", "Enter", ready, &p)
-                        .when(!ready, |b| b.opacity(0.5))
-                        // Without a folder it asks for one.
-                        .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
+                    match when {
+                        0 => button("start", "terminal", "Start session", "Enter", ready, &p),
+                        _ => button("start", "again", "Schedule it", "Enter", ready, &p),
+                    }
+                    .when(!ready, |b| b.opacity(0.5))
+                    // Without a folder it asks for one.
+                    .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
                 ),
         )
     }

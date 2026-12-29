@@ -18,6 +18,7 @@ use crate::ui::*;
 pub enum Page {
     Looks,
     Agents,
+    Scheduled,
     Notices,
     Window,
     Keys,
@@ -26,9 +27,10 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Looks,
         Self::Agents,
+        Self::Scheduled,
         Self::Notices,
         Self::Window,
         Self::Keys,
@@ -45,6 +47,7 @@ impl Page {
             Page::Agents => {
                 "default model effort instructions prompt worktree copy branch proof report workers"
             }
+            Page::Scheduled => "schedule scheduled task tasks cron timer routine every day week",
             Page::Notices => "notification notifications alert alerts sound mute bell",
             Page::Window => "tray startup autostart boot close quit sidebar terminal font editor",
             Page::Keys => "keyboard hotkey hotkeys keys bindings",
@@ -57,6 +60,7 @@ impl Page {
         match self {
             Self::Looks => "Looks",
             Self::Agents => "Sessions",
+            Self::Scheduled => "Scheduled",
             Self::Notices => "Notices",
             Self::Window => "Window",
             Self::Keys => "Shortcuts",
@@ -69,6 +73,7 @@ impl Page {
         match self {
             Self::Looks => "image",
             Self::Agents => "terminal",
+            Self::Scheduled => "again",
             Self::Notices => "bell",
             Self::Window => "window",
             Self::Keys => "keys",
@@ -82,6 +87,7 @@ impl Page {
         Some(match name {
             "settings" | "yours" => Self::Looks,
             "agents" => Self::Agents,
+            "scheduled" => Self::Scheduled,
             "notices" => Self::Notices,
             "window" => Self::Window,
             "keys" => Self::Keys,
@@ -195,6 +201,7 @@ impl Alibi {
         let page = match prefs.page {
             Page::Looks => self.draw_yours(cx).into_any_element(),
             Page::Agents => self.draw_defaults(prefs, cx).into_any_element(),
+            Page::Scheduled => self.draw_scheduled(cx).into_any_element(),
             Page::Notices => self.draw_notices(cx).into_any_element(),
             Page::Window => self.draw_window(prefs, cx).into_any_element(),
             Page::Keys => self.draw_keys(prefs, cx).into_any_element(),

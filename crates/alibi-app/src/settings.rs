@@ -103,6 +103,7 @@ pub struct Settings {
     pub phone: bool,
     /// What every agent is told before anything else, in the user's words.
     pub instructions: String,
+    pub scheduled: Vec<crate::schedule::Scheduled>,
     /// The program that opens files. Empty for the first one found.
     pub editor: String,
     /// The page Alibi opens with.
@@ -150,6 +151,7 @@ impl Default for Settings {
             own_copy: false,
             phone: false,
             instructions: String::new(),
+            scheduled: Vec::new(),
             editor: String::new(),
             opens: View::Work,
             keys: Keys::new(),

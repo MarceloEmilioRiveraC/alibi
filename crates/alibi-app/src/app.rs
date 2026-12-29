@@ -288,6 +288,9 @@ impl Alibi {
                     if every(400) || turn == turns {
                         this.look_elsewhere(window);
                     }
+                    if every(200) {
+                        this.keep_time(window, cx);
+                    }
                     if every(1200) {
                         this.look_at_all();
                     }
@@ -1071,7 +1074,7 @@ fn is_small(window: &Window) -> bool {
     window.viewport_size().width < px(1000.)
 }
 
-fn zone_minutes() -> i64 {
+pub fn zone_minutes() -> i64 {
     use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
     let mut zone = TIME_ZONE_INFORMATION::default();
     // SAFETY: the call only fills the struct it is given.

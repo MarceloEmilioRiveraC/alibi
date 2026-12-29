@@ -332,10 +332,10 @@ pub fn section(title: &str, total: usize, p: &Palette) -> Div {
         .children((total > 0).then(|| total.to_string()))
 }
 
-pub fn switch(id: &'static str, name: &'static str, on: bool, p: &Palette) -> Stateful<Div> {
+pub fn switch(id: impl Into<ElementId>, name: &str, on: bool, p: &Palette) -> Stateful<Div> {
     div()
         .id(id)
-        .named(name, p)
+        .named(name.to_string(), p)
         .role(Role::Switch)
         .aria_toggled(on.into())
         .flex()
