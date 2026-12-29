@@ -170,14 +170,17 @@ fn handle(
         let _ = sender.send(value);
         let peer = request.remote_addr().map(|a| a.port());
         let until = Instant::now() + HOLD;
+        let mut silent = 0;
         let said = loop {
             match decided.recv_timeout(LOOK) {
                 Ok(said) => break Some(said),
                 Err(RecvTimeoutError::Disconnected) => break None,
                 // Answered in the terminal, so nobody listens here any more.
                 Err(RecvTimeoutError::Timeout) => {
+                    // Twice, because one list of Windows can miss a row.
                     let gone = peer.is_some_and(|peer| hung_up(port, peer));
-                    if gone || Instant::now() > until {
+                    silent = if gone { silent + 1 } else { 0 };
+                    if silent > 1 || Instant::now() > until {
                         break None;
                     }
                 }

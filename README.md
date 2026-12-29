@@ -159,7 +159,7 @@ page. They get the same tools from Alibi, plus one to write down their plan.
   history. Your branch, your commits and what you prepared are not touched. `git log --all` shows
   them, and only `git push --mirror` would send them. Files that look like secrets, files over 20 MB
   and what git ignores are not copied, so they do not go back. In a folder without git there is no
-  copy.
+  copy. If git changes line endings, a file that mixes both kinds comes back with one.
 - **The phone** uses the remote control of Claude Code. It needs a claude.ai plan, it is off until you
   turn it on, and what that session says goes through the servers of Anthropic.
 - **The browser** is the Edge or Chrome you have, hidden. It downloads nothing, and *Forget everything*

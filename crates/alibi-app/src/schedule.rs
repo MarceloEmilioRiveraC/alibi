@@ -13,6 +13,7 @@ use crate::live::{Start, folder_name};
 use crate::menu::Undo;
 use crate::overlay::Overlay;
 use crate::theme::{palette, px};
+use crate::tree::Now;
 use crate::ui::*;
 
 const MINUTE: i64 = 60_000;
@@ -228,8 +229,9 @@ impl Alibi {
             return;
         }
         if let Some(before) = s.session.filter(|before| self.is_open(*before)) {
+            // As it is now: what the window drew is old while it is hidden beside the clock.
             // Anybody in it, also when somebody else in it has something more urgent for the user.
-            if self.now_all.is_at_it(before) {
+            if Now::of(&self.world).is_at_it(before) {
                 let why = "The last one did not begin: the one before was still at it.";
                 return self.alter(id, |s| s.problem = Some(why.into()), cx);
             }

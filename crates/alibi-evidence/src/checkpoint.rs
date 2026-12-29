@@ -105,10 +105,50 @@ impl Note {
         self.raw != self.odd.contains(path)
     }
 
-    fn ignores(&self, path: &str) -> bool {
-        let is = |i: &String| path == i || i.ends_with('/') && path.starts_with(i.as_str());
-        self.ignored.iter().any(is)
+    fn leaves(&self, path: &str) -> bool {
+        self.left.contains(path) || self.left.iter().any(|l| is_under(path, l))
     }
+
+    fn ignores(&self, path: &str) -> bool {
+        self.ignored.iter().any(|i| path == i || is_under(path, i))
+    }
+}
+
+/// Whether it is in this folder, which ends in `/`.
+fn is_under(path: &str, folder: &str) -> bool {
+    folder.ends_with('/') && path.starts_with(folder)
+}
+
+/// What git ignores. A folder counts as one only when git ignores the folder itself: in one that
+/// just has nothing else, a new file is still a new file.
+fn ignored(dir: &Path, index: &Index) -> Result<Vec<String>, String> {
+    let list = |more: &[&str]| {
+        let mut args = vec!["ls-files", "-z", "-o", "-i", "--exclude-standard"];
+        args.extend(more);
+        ask(dir, Some(index), &args, "")
+    };
+    let names = |all: String| -> Vec<String> {
+        let all = all.split('\0').filter(|p| !p.is_empty());
+        all.map(String::from).collect()
+    };
+    let (folders, mut found): (Vec<String>, _) = names(list(&["--directory", "--", "."])?)
+        .into_iter()
+        .partition(|path| path.ends_with('/'));
+    let given = folders.join("\0");
+    // It ends with 1 when there is none, and then all of them are looked into.
+    let whole = match folders.is_empty() {
+        true => String::new(),
+        false => ask(dir, None, &["check-ignore", "-z", "--stdin"], &given).unwrap_or_default(),
+    };
+    let whole: HashSet<&str> = whole.split('\0').collect();
+    for folder in folders {
+        if whole.contains(folder.as_str()) {
+            found.push(folder);
+        } else {
+            found.extend(names(list(&["--", &format!(":(literal){folder}")])?));
+        }
+    }
+    Ok(found)
 }
 
 /// A list of its own for git, so the one of the user stays as it is.
@@ -223,18 +263,7 @@ fn write(dir: &Path) -> Result<String, String> {
         }
         note.left.extend(missed);
     }
-    let ignored = [
-        "ls-files",
-        "-z",
-        "-o",
-        "-i",
-        "--exclude-standard",
-        "--directory",
-        "--",
-        ".",
-    ];
-    let ignored = ask(dir, Some(&index), &ignored, "")?;
-    let ignored = ignored.split('\0').filter(|p| !p.is_empty());
+    let ignored = ignored(dir, &index)?.into_iter();
     note.ignored = ignored.map(|path| format!("{prefix}{path}")).collect();
     let sizes = [
         "ls-files",
@@ -362,7 +391,10 @@ fn between(dir: &Path, from: &str, to: &str) -> Result<Vec<Moved>, String> {
         };
         // It was there and git ignored it, or it is there and git ignores it now.
         let whole = format!("{prefix}{path}");
-        let unseen = |n: &Note| n.left.contains(&whole) || how != How::Changed && n.ignores(&whole);
+        // One that is not on the disk any more is gone, whatever git ignores now.
+        let here = how == How::New || dir.join(path).symlink_metadata().is_ok();
+        let unseen =
+            |n: &Note| n.leaves(&whole) || how != How::Changed && here && n.ignores(&whole);
         if !notes.iter().any(unseen) {
             let path = path.into();
             moved.push(Moved { path, how });
@@ -378,13 +410,8 @@ pub fn since(dir: &Path, checkpoint: &str) -> Result<Vec<Moved>, String> {
 }
 
 /// Why this file cannot go back without touching something that nobody chose. `new` are the ones
-/// that will be deleted before, of `all` that were not there.
-fn in_the_way(
-    dir: &Path,
-    moved: &Moved,
-    new: &HashSet<PathBuf>,
-    all: &HashSet<PathBuf>,
-) -> io::Result<Option<String>> {
+/// that will be deleted before.
+fn in_the_way(dir: &Path, moved: &Moved, new: &HashSet<PathBuf>) -> io::Result<Option<String>> {
     let path = dir.join(&moved.path);
     let look = |path: &Path| match path.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -416,7 +443,7 @@ fn in_the_way(
     let same = |new: &PathBuf| {
         new.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
     };
-    if moved.how == How::Gone && !all.iter().any(same) {
+    if moved.how == How::Gone && !new.iter().any(same) {
         return Ok(Some(format!("{} is there again", path.display())));
     }
     Ok(None)
@@ -427,16 +454,33 @@ fn in_the_way(
 pub fn go_back(dir: &Path, checkpoint: &str, files: &[String]) -> Result<String, Stopped> {
     let now = write(dir)?;
     hold(dir, BACK, millis(), &now)?;
-    let wanted: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let (note, prefix) = (Note::of(dir, checkpoint)?, prefix(dir)?);
+    let nothing = ask(dir, None, &["hash-object", "-t", "tree", "--stdin"], "")?;
+    // Those that could not be read now cannot be brought back later.
+    let unread = Note::of(dir, &now)?;
+    let unread = |f: &&String| !is_private(Path::new(f)) && unread.leaves(&format!("{prefix}{f}"));
+    if let Some(path) = files.iter().find(unread) {
+        let why = format!("{path} is in use or too big to keep, so nothing was changed.");
+        return Err(why.into());
+    }
+    // A name that only changed its capitals is one file, whichever of the two was chosen.
+    let wanted: HashSet<String> = files.iter().map(|f| f.to_lowercase()).collect();
     let mut moved = between(dir, checkpoint, &now)?;
-    let all = moved.iter().filter(|m| m.how == How::New);
-    let all: HashSet<PathBuf> = all.map(|m| dir.join(&m.path)).collect();
-    moved.retain(|m| wanted.contains(m.path.as_str()));
+    let twice = |m: &Moved| {
+        let same = |o: &&Moved| o.path.to_lowercase() == m.path.to_lowercase();
+        moved.iter().filter(same).count() > 1
+    };
+    let twice: Vec<bool> = moved.iter().map(twice).collect();
+    let mut twice = twice.into_iter();
+    moved.retain(|m| {
+        let twice = twice.next() == Some(true);
+        files.contains(&m.path) || twice && wanted.contains(&m.path.to_lowercase())
+    });
     let new = moved.iter().filter(|m| m.how == How::New);
     let new: HashSet<PathBuf> = new.map(|m| dir.join(&m.path)).collect();
     // All of it can be done, before any of it is.
     for m in &moved {
-        let why = in_the_way(dir, m, &new, &all).map_err(|e| format!("{}: {e}", m.path))?;
+        let why = in_the_way(dir, m, &new).map_err(|e| format!("{}: {e}", m.path))?;
         if let Some(why) = why {
             return Err(format!("{why}, so nothing was changed.").into());
         }
@@ -450,8 +494,6 @@ pub fn go_back(dir: &Path, checkpoint: &str, files: &[String]) -> Result<String,
         fs::remove_file(path)
             .map_err(|e| stopped(format!("{} could not be deleted ({e}).", path.display())))?;
     }
-    let (note, prefix) = (Note::of(dir, checkpoint)?, prefix(dir)?);
-    let nothing = ask(dir, None, &["hash-object", "-t", "tree", "--stdin"], "")?;
     let source = format!("--source={checkpoint}");
     for raw in [true, false] {
         let old = moved.iter().filter(|m| m.how != How::New);

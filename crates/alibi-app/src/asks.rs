@@ -71,6 +71,9 @@ impl Alibi {
     pub fn note_asks(&mut self) {
         let asks = self.live.values().flat_map(|l| l.translator.asks());
         let mut drawn: Vec<u64> = asks.map(|a| a.held).collect();
+        // The rows without buttons for a permission move the others too.
+        let rows = self.world.needs_you();
+        drawn.extend(rows.iter().map(|a| a.id as u64 | 1 << 63));
         drawn.sort_unstable();
         if drawn != self.asks_drawn.0 {
             self.asks_drawn = (drawn, now());

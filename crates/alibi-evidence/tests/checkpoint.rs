@@ -250,11 +250,13 @@ fn a_name_that_changed_its_capitals_comes_back() {
     let id = keep(dir, "s", now(), &|| true).unwrap().unwrap();
     fs::rename(dir.join("Foo.txt"), dir.join("foo.txt")).unwrap();
     write(dir, "foo.txt", "by the agent");
-    let files: Vec<String> = (since(dir, &id).unwrap().into_iter())
-        .map(|m| m.path)
-        .collect();
-    go_back(dir, &id, &files).unwrap();
-    assert_eq!(read(dir, "Foo.txt").unwrap(), "mine");
+    // Either name is the file.
+    for name in ["Foo.txt", "foo.txt"] {
+        let undo = go_back(dir, &id, &[name.into()]).unwrap();
+        assert_eq!(read(dir, "Foo.txt").unwrap(), "mine");
+        go_back(dir, &undo, &[name.into()]).unwrap();
+        assert_eq!(read(dir, "foo.txt").unwrap(), "by the agent");
+    }
 }
 
 #[test]
@@ -301,6 +303,33 @@ fn what_git_ignored_is_not_a_new_file() {
 }
 
 #[test]
+fn an_ignored_file_does_not_hide_its_folder() {
+    let temp = project();
+    let dir = temp.path();
+    write(dir, ".gitignore", "*.log\nlocal/\n");
+    write(dir, "local/deep/x", "ignored");
+    write(dir, "api/keep.log", "ignored");
+    write(dir, "src/keep.log", "ignored");
+    write(dir, "src/a.txt", "mine");
+    git(dir, &["init", "-q", "inner"]);
+    write(dir, "inner/f.txt", "of another project");
+    let id = keep(dir, "s", now(), &|| true).unwrap().unwrap();
+    write(dir, "api/main.ts", "by the agent");
+    fs::remove_file(dir.join("src/a.txt")).unwrap();
+    fs::remove_dir_all(dir.join("inner/.git")).unwrap();
+    let moved = since(dir, &id).unwrap();
+    let moved: Vec<_> = moved.iter().map(|m| (m.path.as_str(), m.how)).collect();
+    assert_eq!(moved, [("api/main.ts", How::New), ("src/a.txt", How::Gone)]);
+    let files = ["api/main.ts".to_string(), "src/a.txt".to_string()];
+    let undo = go_back(dir, &id, &files).unwrap();
+    assert_eq!(read(dir, "api/main.ts"), None);
+    assert_eq!(read(dir, "src/a.txt").unwrap(), "mine");
+    go_back(dir, &undo, &files).unwrap();
+    assert_eq!(read(dir, "api/main.ts").unwrap(), "by the agent");
+    assert_eq!(read(dir, "src/a.txt"), None);
+}
+
+#[test]
 #[cfg(windows)]
 fn a_file_in_use_costs_neither_the_copy_nor_the_way_back() {
     use std::os::windows::fs::OpenOptionsExt as _;
@@ -323,6 +352,10 @@ fn a_file_in_use_costs_neither_the_copy_nor_the_way_back() {
 
     write(dir, "app/a.txt", "by the agent");
     write(dir, "other.txt", "by the agent");
+    // What cannot be kept now is not said to have gone back.
+    let held = lock("other.txt", 0);
+    refused(dir, &id, "other.txt");
+    drop(held);
     // Others can read it, but nobody can change it.
     let held = lock("other.txt", 1);
     let files = ["app/a.txt".to_string(), "other.txt".to_string()];
