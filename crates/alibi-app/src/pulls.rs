@@ -70,10 +70,10 @@ impl Alibi {
 
     /// The demo shows one of each kind.
     fn made_up_pull(&self, session: Id) -> Option<(Pull, Option<Checks>)> {
-        let at = self.world.children(None).position(|a| a.id == session)?;
-        let (number, review, passed, failed) = match at {
-            0 => (214, Review::Pending, 6, vec!["e2e".to_string()]),
-            2 => (209, Review::Approved, 7, Vec::new()),
+        let name = &self.world.agents.get(&session)?.name;
+        let (number, review, passed, failed) = match name.as_str() {
+            "Checkout rewrite" => (214, Review::Pending, 6, vec!["e2e".to_string()]),
+            "Login hardening" => (209, Review::Approved, 7, Vec::new()),
             _ => return None,
         };
         let pull = Pull {
