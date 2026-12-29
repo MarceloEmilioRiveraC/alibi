@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS};
 use windows::Win32::Foundation::{CloseHandle, UNICODE_STRING};
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+    GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
+    MIB_TCPTABLE_OWNER_PID, TCP_TABLE_CLASS, TCP_TABLE_OWNER_PID_CONNECTIONS,
     TCP_TABLE_OWNER_PID_LISTENER,
 };
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
@@ -113,7 +114,7 @@ fn listeners() -> Vec<(u16, u32)> {
     let port = |raw: u32| u16::from_be(raw as u16);
     let mut out = Vec::new();
     unsafe {
-        if let Some(buffer) = table(u32::from(AF_INET.0)) {
+        if let Some(buffer) = table(u32::from(AF_INET.0), TCP_TABLE_OWNER_PID_LISTENER) {
             let table = buffer.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
             let first = (&raw const (*table).table).cast();
             let rows = std::slice::from_raw_parts(first, (*table).dwNumEntries as usize);
@@ -123,7 +124,7 @@ fn listeners() -> Vec<(u16, u32)> {
                 },
             ));
         }
-        if let Some(buffer) = table(u32::from(AF_INET6.0)) {
+        if let Some(buffer) = table(u32::from(AF_INET6.0), TCP_TABLE_OWNER_PID_LISTENER) {
             let table = buffer.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>();
             let first = (&raw const (*table).table).cast();
             let rows = std::slice::from_raw_parts(first, (*table).dwNumEntries as usize);
@@ -137,23 +138,32 @@ fn listeners() -> Vec<(u16, u32)> {
     out
 }
 
+/// Whether the program at the port `peer` of this computer hung up on our `port`, though we did
+/// not. If Windows does not tell, it did not.
+pub(crate) fn hung_up(port: u16, peer: u16) -> bool {
+    let Some(buffer) = table(u32::from(AF_INET.0), TCP_TABLE_OWNER_PID_CONNECTIONS) else {
+        return false;
+    };
+    let read = |raw: u32| u16::from_be(raw as u16);
+    let rows = unsafe {
+        let table = buffer.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
+        let first = (&raw const (*table).table).cast::<MIB_TCPROW_OWNER_PID>();
+        std::slice::from_raw_parts(first, (*table).dwNumEntries as usize)
+    };
+    let mut ours = rows
+        .iter()
+        .filter(|r| (read(r.dwLocalPort), read(r.dwRemotePort)) == (port, peer));
+    !ours.any(|r| r.dwState == MIB_TCP_STATE_ESTAB.0 as u32)
+}
+
 /// The raw table; `u32` elements keep it aligned.
-fn table(family: u32) -> Option<Vec<u32>> {
+fn table(family: u32, which: TCP_TABLE_CLASS) -> Option<Vec<u32>> {
     let mut size = 0u32;
     let mut buffer: Vec<u32> = Vec::new();
     // The table can grow between the size query and the read, so try a few times.
     for _ in 0..4 {
         let pointer = (!buffer.is_empty()).then(|| buffer.as_mut_ptr().cast());
-        let result = unsafe {
-            GetExtendedTcpTable(
-                pointer,
-                &mut size,
-                false,
-                family,
-                TCP_TABLE_OWNER_PID_LISTENER,
-                0,
-            )
-        };
+        let result = unsafe { GetExtendedTcpTable(pointer, &mut size, false, family, which, 0) };
         if result == 0 && !buffer.is_empty() {
             return Some(buffer);
         }

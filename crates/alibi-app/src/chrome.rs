@@ -1,6 +1,7 @@
 //! The bars around the content: title, views, window buttons, servers and usage.
 
-use alibi_core::Millis;
+use alibi_core::{Id, Millis};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -13,7 +14,10 @@ use crate::theme::*;
 use crate::ui::*;
 
 /// From here a limit is worth a colour, and when it comes back.
-const NEAR: f32 = 80.;
+pub const NEAR: f32 = 80.;
+
+/// Milliseconds from which a server is slow to answer.
+const SLOW: u32 = 500;
 
 /// How full something is, as a small bar.
 pub fn meter(percent: f32, wide: f32, color: Hsla, p: &Palette) -> Div {
@@ -27,9 +31,78 @@ pub fn meter(percent: f32, wide: f32, color: Hsla, p: &Palette) -> Div {
         .child(div().h_full().w(relative(part)).rounded_full().bg(color))
 }
 
+/// The same as a ring, for where a bar does not fit.
+fn ring(percent: f32, side: f32, color: Hsla, p: &Palette) -> Canvas<()> {
+    // A whole turn ends where it begins, and an arc like that is not drawn.
+    let part = (percent / 100.).clamp(0., 0.999);
+    let (track, wide) = (p.muted.opacity(0.28), px(2.));
+    let drawn = canvas(
+        |_, _, _| (),
+        move |area, _, window, _| {
+            let radius = area.size.width / 2.;
+            window.paint_quad(quad(
+                area,
+                radius,
+                transparent_black(),
+                wide,
+                track,
+                BorderStyle::Solid,
+            ));
+            if part <= 0. {
+                return;
+            }
+            let (middle, reach) = (area.center(), radius - wide / 2.);
+            let turn = part * std::f32::consts::TAU;
+            let end = point(middle.x + reach * turn.sin(), middle.y - reach * turn.cos());
+            let mut arc = PathBuilder::stroke(wide);
+            arc.move_to(point(middle.x, middle.y - reach));
+            arc.arc_to(point(reach, reach), px(0.), part > 0.5, true, end);
+            if let Ok(arc) = arc.build() {
+                window.paint_path(arc, color);
+            }
+        },
+    );
+    drawn.size(px(side)).flex_none()
+}
+
 impl Alibi {
+    /// How full the memory of a session that is open is, if its program says.
+    pub fn context(&self, id: Id) -> Option<f32> {
+        let used = self.world.usage(id).context_percent?;
+        // Some models report more than there is, for a moment.
+        self.is_open(id).then_some(used.min(100.))
+    }
+
+    /// The same as a small ring, with the number beside it or when the pointer is on it. It
+    /// takes a colour only when it is about to matter.
+    pub fn context_ring(&self, id: Id, number: bool, p: &Palette) -> Option<Stateful<Div>> {
+        let used = self.context(id)?;
+        let near = used >= NEAR;
+        let color = if near { p.warn } else { p.muted };
+        let mut text = format!("Context {used:.0} % used");
+        if near {
+            text = format!("{text}. {}", crate::agents::NEARLY_FULL);
+        }
+        let text = SharedString::from(text);
+        Some(
+            div()
+                .id(("context", id as u64))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(12.))
+                .text_color(color)
+                .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+                .child(ring(used, 12., color, p))
+                .when(number || near, |d| d.child(format!("{used:.0} %"))),
+        )
+    }
+
     pub fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let mut views = View::ALL.to_vec();
+        views.extend(self.web.is_some().then_some(View::Browser));
         let side = self.side_width(window) > 0.;
         let waiting = self.waiting_for_you().len();
         let project = match self.world.projects.len() {
@@ -136,20 +209,20 @@ impl Alibi {
             .child(self.places.glide(
                 "views",
                 div().flex().h_full(),
-                View::ALL.iter().position(|v| *v == self.view),
+                views.iter().position(|v| *v == self.view),
                 |line, at| {
                     line.w(at.size.width)
                         .h(at.size.height)
                         .border_b_2()
                         .border_color(p.text)
                 },
-                View::ALL.map(|view| {
+                views.clone().into_iter().map(|view| {
                     let on = self.view == view;
                     let total = match view {
                         View::Work => 0,
                         View::Review => self.world.review_queue().len(),
                         View::Agents => self.family_order(Filter::All).len(),
-                        View::Timeline => 0,
+                        View::Timeline | View::Browser => 0,
                     };
                     div()
                         .id(view.label())
@@ -178,6 +251,21 @@ impl Alibi {
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(p.muted)
                                     .child(total.to_string()),
+                            )
+                        })
+                        .when(view == View::Browser, |t| {
+                            t.child(
+                                div()
+                                    .id("close-page")
+                                    .named("Close the browser", &p)
+                                    .p(px(3.))
+                                    .rounded(px(5.))
+                                    .hover(|s| s.bg(p.hover))
+                                    .child(icon("close", 11., p.muted))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.stop_browsing(cx);
+                                    })),
                             )
                         })
                         .on_click(cx.listener(move |this, _, _, cx| this.open_tab(view, cx)))
@@ -244,28 +332,8 @@ impl Alibi {
             .child(control("close", WindowControlArea::Close, "close", "Close"))
     }
 
-    /// How much of the limits of the account is used, by the last session that said it. One that
-    /// started again since then is not known.
-    pub fn limits(&self) -> Vec<(&'static str, f32, Option<Millis>)> {
-        let said = self.world.agents.keys().map(|id| self.world.usage(*id));
-        let last = said
-            .filter(|u| u.five_hour_percent.is_some() || u.seven_day_percent.is_some())
-            .max_by_key(|u| u.at);
-        let Some(u) = last else { return Vec::new() };
-        let all = [
-            ("5 hour limit", u.five_hour_percent, u.five_hour_resets),
-            ("Weekly limit", u.seven_day_percent, u.seven_day_resets),
-        ];
-        let known = all
-            .into_iter()
-            .filter_map(|(name, used, resets)| Some((name, used?, resets)));
-        known
-            .filter(|(.., resets)| resets.is_none_or(|at| at > self.now))
-            .collect()
-    }
-
     /// "at 14:05", or with the day when it is not today.
-    fn clock(&self, at: Millis) -> String {
+    pub fn clock(&self, at: Millis) -> String {
         let local = |at: Millis| at + self.zone_min * 60_000;
         let (day, minutes) = (
             local(at).div_euclid(86_400_000) - local(self.now).div_euclid(86_400_000),
@@ -282,8 +350,8 @@ impl Alibi {
     /// Nothing at all while there is nothing to tell.
     pub fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let p = palette(cx);
-        let limits = self.limits();
         let tight = window.viewport_size().width < px(1000.);
+        let limits = self.draw_limits(tight, &p);
         let visiting = self.others.visiting(self.now);
         if self.world.servers.is_empty() && limits.is_empty() && visiting.is_none() {
             return None;
@@ -320,7 +388,9 @@ impl Alibi {
                     .children(servers.into_iter().take(6).map(|s| {
                         let color = if s.healthy { p.muted } else { p.bad };
                         let detail = match (s.healthy, s.latency_ms, s.stopped_at) {
-                            (true, Some(ms), _) => format!(":{}, {ms} ms", s.port),
+                            // How fast it answers is news only when it is slow.
+                            (true, Some(ms), _) if ms >= SLOW => format!(":{}, {ms} ms", s.port),
+                            (true, ..) => format!(":{}", s.port),
                             (_, _, Some(at)) => format!("stopped {}", ago(at, self.now)),
                             _ => format!(":{}, no answer", s.port),
                         };
@@ -335,9 +405,9 @@ impl Alibi {
                             .hover(|s| s.text_color(p.text))
                             .on_click(cx.listener({
                                 let place = format!("http://localhost:{}", s.port);
-                                move |this, _, _, cx| {
+                                move |this, _, window, cx| {
                                     if !this.is_demo() {
-                                        cx.open_url(&place);
+                                        this.browse(Some(&place), window, cx);
                                     }
                                 }
                             }))
@@ -363,20 +433,7 @@ impl Alibi {
                         this.open_settings(Page::Others, window, cx)
                     }))
             }))
-            .children(limits.into_iter().map(|(name, used, resets)| {
-                let near = used >= NEAR;
-                let resets = resets.map(|at| format!("back {}", self.clock(at)));
-                let color = if near { p.warn } else { p.muted };
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(name)
-                    .child(meter(used, 46., color, &p))
-                    .child(div().text_color(color).child(format!("{used:.0} %")))
-                    .children(resets.filter(|_| near))
-            }));
+            .children(limits);
         Some(bar)
     }
 }

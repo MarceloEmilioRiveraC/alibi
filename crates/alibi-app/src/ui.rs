@@ -252,7 +252,66 @@ pub fn button(
         })
 }
 
+/// A button of only a picture, with a name for who cannot see it.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    picture: &str,
+    name: &str,
+    p: &Palette,
+) -> Stateful<Div> {
+    let hover = p.hover;
+    div()
+        .id(id)
+        .named(name.to_string(), p)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(30.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(icon(picture, 14., p.muted))
+}
+
 /// A button that keeps quiet until it is needed: for what is done now and then.
+/// How wide the strip is that folds a panel.
+pub const RAIL: f32 = 18.;
+
+/// The strip along a panel that folds it and brings it back. It lies on top of a panel that is
+/// under the page, and beside one that is on its right.
+pub fn fold_rail(
+    id: &'static str,
+    what: &str,
+    shown: bool,
+    under: bool,
+    p: &Palette,
+) -> Stateful<Div> {
+    let verb = if shown { "Hide" } else { "Show" };
+    let arrow = match (under, shown) {
+        (true, true) => "down",
+        (true, false) => "up",
+        (false, true) => "right",
+        (false, false) => "left",
+    };
+    let (hover, sheet) = (p.hover, p.sheet);
+    div()
+        .id(id)
+        .named(format!("{verb} {what}"), p)
+        .aria_expanded(shown)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .when(under, |d| d.w_full().h(px(RAIL)).border_t_1())
+        .when(!under, |d| d.h_full().w(px(RAIL)).border_l_1())
+        .border_color(p.line)
+        .bg(sheet)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(icon(arrow, 12., p.muted))
+}
+
 pub fn quiet_button(
     id: &'static str,
     icon_name: &str,
@@ -310,10 +369,10 @@ pub fn section(title: &str, total: usize, p: &Palette) -> Div {
         .children((total > 0).then(|| total.to_string()))
 }
 
-pub fn switch(id: &'static str, name: &'static str, on: bool, p: &Palette) -> Stateful<Div> {
+pub fn switch(id: impl Into<ElementId>, name: &str, on: bool, p: &Palette) -> Stateful<Div> {
     div()
         .id(id)
-        .named(name, p)
+        .named(name.to_string(), p)
         .role(Role::Switch)
         .aria_toggled(on.into())
         .flex()
@@ -334,6 +393,52 @@ pub fn switch(id: &'static str, name: &'static str, on: bool, p: &Palette) -> St
             on,
             px(16.),
         ))
+}
+
+/// A file that is chosen or not, and what becomes of it.
+pub fn picked_row(
+    id: impl Into<ElementId>,
+    file: &str,
+    word: &str,
+    on: bool,
+    p: &Palette,
+) -> Stateful<Div> {
+    let mark = match on {
+        true => icon("proven", 14., p.text),
+        false => icon("ring", 14., p.muted),
+    };
+    div()
+        .id(id)
+        .named(format!("{file}, {word}"), p)
+        .role(Role::CheckBox)
+        .aria_toggled(on.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(10.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(p.hover))
+        .child(mark)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(MONO)
+                .text_size(px(12.5))
+                .when(!on, |d| d.text_color(p.muted))
+                .child(file.to_string()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(p.muted)
+                .child(word.to_string()),
+        )
 }
 
 #[cfg(test)]
@@ -368,6 +473,7 @@ mod tests {
             "small_row(",
             "colour_choice(",
             "slab(",
+            "picked_row(",
         ];
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut nameless = Vec::new();

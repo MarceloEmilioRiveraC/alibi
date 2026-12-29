@@ -41,6 +41,8 @@ pub enum Undo {
     Sent(Id),
     /// The proof is in the clipboard, which is only worth saying.
     Copied,
+    /// These files of a folder are as they were before. The name is of how they were until then.
+    WentBack(std::path::PathBuf, String, Vec<String>),
     /// A comment on a line that was taken away.
     Unsaid(Id, Remark),
     /// Accepting this needs a second word, for this reason.
@@ -53,7 +55,11 @@ impl Undo {
     fn can(&self) -> bool {
         matches!(
             self,
-            Self::Archived(_) | Self::Accepted(_) | Self::Answered(..) | Self::Unsaid(..)
+            Self::Archived(_)
+                | Self::Accepted(_)
+                | Self::Answered(..)
+                | Self::Unsaid(..)
+                | Self::WentBack(..)
         )
     }
 }
@@ -180,6 +186,10 @@ impl Alibi {
                 self.keep_words(cx);
                 Some("The comment is there again.".to_string())
             }
+            Some(Undo::WentBack(folder, copy, files)) => {
+                self.travel(None, folder, copy, files, cx);
+                None
+            }
             _ => None,
         };
         self.stamped = None;
@@ -209,6 +219,12 @@ impl Alibi {
                 format!("Sending \u{201c}{}\u{201d}.", crate::ui::short(answer, 40))
             }
             Undo::Unsaid(..) => "Comment removed.".to_string(),
+            Undo::WentBack(_, _, files) => {
+                format!(
+                    "{} as before this work.",
+                    count(files.len(), "file", "files")
+                )
+            }
             Undo::Sure(_, why) => {
                 format!(
                     "{why} Press {} again to accept it like this.",
@@ -421,6 +437,16 @@ impl Alibi {
                             this.open_rename(id, window, cx);
                         },
                     )))
+                    .when(self.can_go_to_phone(id), |d| {
+                        d.child(
+                            item("m-phone", "phone", "Follow it on your phone").on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.close_menu(window, cx);
+                                    this.follow_on_phone(id, window, cx);
+                                }),
+                            ),
+                        )
+                    })
                     .child(match kept {
                         Some(why) => div()
                             .flex()

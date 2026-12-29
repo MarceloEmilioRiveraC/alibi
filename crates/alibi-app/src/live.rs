@@ -17,6 +17,7 @@ use gpui_kit::*;
 
 use crate::agents::Filter;
 use crate::app::{Alibi, View};
+use crate::back::{Keeping, only_reads};
 use crate::menu::Undo;
 use crate::overlay::Draft;
 use crate::terminal::Terminal;
@@ -24,11 +25,11 @@ use crate::terminal::Terminal;
 pub struct Live {
     pub session: Rc<Session>,
     pub terminal: Entity<Terminal>,
-    root: String,
-    receiver: Receiver,
+    pub root: String,
+    pub receiver: Receiver,
     /// Lets the agent say what it claims. Missing if it could not start: nothing else needs it.
     claims: Option<McpServer>,
-    translator: Translator,
+    pub translator: Translator,
     closed: bool,
     /// It said it is running, so whatever it asked before starting is answered.
     pub ready: bool,
@@ -45,10 +46,13 @@ pub struct Missing {
     /// The task, what to say and how many times at most.
     pub lacking: HashMap<String, (Id, String, u8)>,
     returned: HashMap<Id, u8>,
+    pub blocks: Vec<Block>,
+    /// Who was stopped by one, by the id of its own program and the one of its lead, and by which.
+    pub stopped: Vec<(String, String, String)>,
 }
 
 /// After this many returns the work goes to the user as it is.
-const MOST_RETURNS: u8 = 2;
+pub const MOST_RETURNS: u8 = 2;
 
 /// Files that people see as a page.
 const SCREENS: [&str; 16] = [
@@ -56,11 +60,43 @@ const SCREENS: [&str; 16] = [
     "ejs", "erb", "cshtml", "razor",
 ];
 
-fn gate(missing: &Arc<Mutex<Missing>>, watch: Option<Watch>, root: &str) -> alibi_agents::Gate {
+fn gate(
+    missing: &Arc<Mutex<Missing>>,
+    watch: Option<Watch>,
+    root: &str,
+    keep_days: u32,
+) -> alibi_agents::Gate {
     let (missing, root) = (missing.clone(), root.to_string());
+    let keeping: Mutex<Option<Arc<Keeping>>> = Mutex::default();
     Arc::new(move |hook| {
         let said = |key: &str| hook[key].as_str().unwrap_or_default();
+        if said("hook_event_name") == "UserPromptSubmit" {
+            let oldest = now() - Millis::from(keep_days) * 86_400_000;
+            let copy = Keeping::start(&root, said("session_id"), oldest);
+            *keeping.lock().ok()? = Some(Arc::new(copy));
+            return None;
+        }
         if said("hook_event_name") == "PreToolUse" {
+            {
+                // Someone else's panic does not switch the blocks off. A slow disk does not hold
+                // the window, so they are taken along.
+                let look = || missing.lock().unwrap_or_else(|e| e.into_inner());
+                let blocks = look().blocks.clone();
+                let (tool, input) = (said("tool_name"), &hook["tool_input"]);
+                let stopped = stopped_by(&blocks, &root, tool, input, |file| {
+                    let was = std::fs::read(Path::new(&root).join(file)).ok()?;
+                    Some(String::from_utf8_lossy(&was).into_owned())
+                });
+                if let Some((says, name)) = stopped.map(|b| (b.says(), crate::lessons::named(b))) {
+                    let who = (said("agent_id").into(), said("session_id").into(), name);
+                    look().stopped.push(who);
+                    return Some(says);
+                }
+            }
+            if !only_reads(said("tool_name")) {
+                let copy = keeping.lock().ok()?.clone();
+                copy.inspect(|copy| copy.wait());
+            }
             let command = hook["tool_input"]["command"].as_str().unwrap_or_default();
             // Only a subagent can have a folder of its own.
             let place = match said("agent_id") {
@@ -104,6 +140,10 @@ pub struct Start {
     pub name: String,
     pub model: Option<String>,
     pub prompt: Option<String>,
+    /// Also on the phone of the user.
+    pub phone: bool,
+    /// With the Chrome of the user, where they are signed in.
+    pub chrome: bool,
     /// Empty for what Claude Code does by itself.
     pub effort: String,
     /// Continue this closed session instead of starting one.
@@ -164,6 +204,7 @@ impl Alibi {
             &self.missing,
             self.recorder.as_ref().map(|r| r.watch()),
             &root,
+            self.settings.keep_days,
         ))?;
         let private = self.data.join("sessions");
         std::fs::create_dir_all(&private)
@@ -178,6 +219,12 @@ impl Alibi {
         let plan = claude(ClaudeOptions {
             resume,
             model: start.model.clone(),
+            chrome: start.chrome,
+            phone: start.phone.then(|| match (&old, start.name.trim()) {
+                (Some(old), _) => old.name.clone(),
+                (None, "") => folder_name(&start.folder),
+                (None, name) => name.into(),
+            }),
             effort: start.effort.clone(),
             instructions: self.settings.instructions.clone(),
             hook_url: receiver.url().into(),
@@ -307,6 +354,14 @@ impl Alibi {
             || self.recorder.as_ref().is_some_and(asked)
     }
 
+    /// The hooks read the blocks from here.
+    pub fn share_blocks(&self) {
+        let mut missing = self.missing.lock().unwrap_or_else(|e| e.into_inner());
+        if missing.blocks != self.settings.blocks {
+            missing.blocks.clone_from(&self.settings.blocks);
+        }
+    }
+
     pub fn listen(&mut self) -> bool {
         let mut heard = Vec::new();
         let mut asked = Vec::new();
@@ -314,7 +369,11 @@ impl Alibi {
         for (id, live) in &mut self.live {
             while let Ok(payload) = live.receiver.events().try_recv() {
                 live.ready |= payload["hook_event_name"] == "SessionStart";
-                heard.push((live.root.clone(), live.translator.translate(&payload)));
+                let news = live.translator.translate(&payload);
+                for held in &news.settled {
+                    live.receiver.answer(*held, &serde_json::json!({}));
+                }
+                heard.push((live.root.clone(), news));
             }
             let mute = !live.ready && !live.held && !live.closed;
             if mute && crate::others::shows_a_choice(&live.session.screen()) {
@@ -392,6 +451,7 @@ impl Alibi {
         }
         heard.extend(self.crew_moves());
         let mut any = !heard.is_empty();
+        any |= self.note_stopped();
         for (root, news) in heard {
             let ended: Vec<Task> = (news.changes.iter())
                 .filter_map(|c| match c {
@@ -592,9 +652,7 @@ impl Alibi {
     }
 
     fn update_missing(&mut self) {
-        let Ok(mut missing) = self.missing.lock() else {
-            return;
-        };
+        let mut missing = self.missing.lock().unwrap_or_else(|e| e.into_inner());
         missing.lacking.clear();
         for task in self
             .world
@@ -778,9 +836,22 @@ impl Alibi {
         self.keys_for = (self.view, terminal);
         let focus = match terminal.and_then(|id| self.live.get(&id)) {
             Some(live) => live.terminal.read(cx).focus.clone(),
-            None => self.focus.clone(),
+            None => (self.web_focus(cx).filter(|_| self.view == View::Browser))
+                .unwrap_or_else(|| self.focus.clone()),
         };
         focus.focus(window, cx);
+    }
+
+    /// Whether this open session can be followed from the phone.
+    pub fn can_go_to_phone(&self, id: Id) -> bool {
+        self.live.get(&id).is_some_and(|l| l.ready && !l.closed)
+    }
+
+    /// Claude Code shows the address and its code for the camera, or lets go of the phone, in its
+    /// terminal. The first time it asks whether to turn this on, which only the user answers.
+    pub fn follow_on_phone(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_session_of(id, window, cx);
+        self.tell(id, "/remote-control".into(), cx);
     }
 
     /// Types a message to the agent, as the user would.
@@ -800,11 +871,15 @@ impl Alibi {
                 Some("It is asking you something in its terminal. Answer that first.".into());
             return false;
         }
+        // Without its box it shows a list or a question, and Enter would choose there.
+        let Some(text) = live.session.box_text() else {
+            self.problem = Some(
+                "Its terminal is not taking messages now. Look at what it shows first.".into(),
+            );
+            return false;
+        };
         // What is written there already would go with it.
-        let written = live
-            .session
-            .box_text()
-            .is_some_and(|t| !t.trim().is_empty());
+        let written = !text.trim().is_empty();
         if written || session_id.is_some_and(|id| self.others.typing.contains(&id)) {
             self.problem = Some(
                 "Something is written in its terminal and not sent. Send it or delete it first."
@@ -1056,5 +1131,30 @@ pub fn flash(window: &Window) {
     // SAFETY: the handle belongs to our own open window and the struct outlives the call.
     unsafe {
         let _ = FlashWindowEx(&info);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_gate_stops_what_is_blocked_and_writes_it_down() {
+        let missing: Arc<Mutex<Missing>> = Arc::default();
+        missing.lock().unwrap().blocks = crate::lessons::made_up();
+        let gate = gate(&missing, None, "C:/none", 30);
+        let ask = |command: &str| {
+            gate(
+                &serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                "session_id": "s", "tool_input": { "command": command } }),
+            )
+        };
+        let said = ask("git push --force").unwrap();
+        assert!(said.contains("the user blocked"), "{said}");
+        assert_eq!(ask("git status"), None);
+        let stopped = &missing.lock().unwrap().stopped;
+        assert_eq!(stopped.len(), 1);
+        assert_eq!(stopped[0].2, "Blocked: a command with git push --force");
     }
 }

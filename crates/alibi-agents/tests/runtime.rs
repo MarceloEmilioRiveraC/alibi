@@ -40,10 +40,67 @@ fn the_receiver_takes_only_its_own_path_from_this_machine() {
 }
 
 #[test]
+fn a_permission_waits_for_the_user_and_is_never_given_by_itself() {
+    let receiver = Receiver::start().unwrap();
+    let url = receiver.url().to_string();
+    let ask = || {
+        let url = url.clone();
+        let asked = std::thread::spawn(move || {
+            let path = url[url.find("/hook/").unwrap()..].to_string();
+            // Whoever asks cannot choose the number of the answer.
+            let body =
+                r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","alibi_held":7}"#;
+            post(&url, &path, "127.0.0.1", body)
+        });
+        let event = receiver
+            .events()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        (asked, event["alibi_held"].as_u64().unwrap())
+    };
+    let (first, one) = ask();
+    let (second, two) = ask();
+    assert_ne!(one, two);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!first.is_finished() && !second.is_finished());
+    assert!(receiver.answer(two, &serde_json::json!({ "said": "yes" })));
+    assert!(second.join().unwrap().ends_with(r#"{"said":"yes"}"#));
+    assert!(!first.is_finished());
+    // Only once, and a number that nobody waits for is nothing.
+    assert!(!receiver.answer(two, &serde_json::json!({})));
+    // Closing Alibi leaves it to the terminal.
+    drop(receiver);
+    assert!(first.join().unwrap().ends_with("{}"));
+}
+
+#[test]
+fn a_permission_answered_in_the_terminal_goes_away() {
+    use std::io::Write as _;
+    let receiver = Receiver::start().unwrap();
+    let place = receiver.url().strip_prefix("http://").unwrap();
+    let (host, path) = place.split_once('/').unwrap();
+    let body = r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#;
+    let mut hook = std::net::TcpStream::connect(host).unwrap();
+    let head = format!("POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: ");
+    write!(hook, "{head}{}\r\n\r\n{body}", body.len()).unwrap();
+    let next = |wait| receiver.events().recv_timeout(Duration::from_millis(wait));
+    let held = next(5000).unwrap()["alibi_held"].clone();
+    // While it waits, it stays.
+    assert!(next(2500).is_err());
+    drop(hook);
+    let gone = next(5000).unwrap();
+    assert_eq!(gone["hook_event_name"], "AlibiLapsed");
+    assert_eq!(gone["alibi_held"], held);
+    assert!(!receiver.answer(held.as_u64().unwrap(), &serde_json::json!({})));
+}
+
+#[test]
 fn every_hook_is_in_the_settings_and_resume_keeps_the_id() {
     let plan = claude(ClaudeOptions {
         resume: Some("abc".into()),
         model: Some("haiku".into()),
+        phone: None,
+        chrome: false,
         effort: "high".into(),
         instructions: " ".into(),
         hook_url: "http://127.0.0.1:1/hook/t".into(),
@@ -53,6 +110,8 @@ fn every_hook_is_in_the_settings_and_resume_keeps_the_id() {
     });
     let usual = ["--resume", "abc", "--model", "haiku", "--effort", "high"];
     assert_eq!(plan.args[..6], usual);
+    // Only on this computer, unless the user said something else.
+    assert!(!plan.args.contains(&"--remote-control".to_string()));
     // Nothing written is nothing said.
     assert!(!plan.args.contains(&"--append-system-prompt".to_string()));
     assert!(!plan.args.contains(&"--session-id".to_string()));
@@ -62,6 +121,33 @@ fn every_hook_is_in_the_settings_and_resume_keeps_the_id() {
         settings["hooks"]["SessionStart"][0]["hooks"][0]["type"],
         "command"
     );
+}
+
+#[test]
+fn a_session_for_the_phone_has_its_name_there() {
+    let named = |name: &str| {
+        let plan = claude(ClaudeOptions {
+            resume: None,
+            model: None,
+            phone: Some(name.into()),
+            chrome: false,
+            effort: String::new(),
+            instructions: String::new(),
+            hook_url: String::new(),
+            settings_dir: "C:/alibi".into(),
+            mcp_config: None,
+            status_line: None,
+        });
+        let at = plan
+            .args
+            .iter()
+            .position(|a| a == "--remote-control")
+            .unwrap();
+        plan.args[at + 1].clone()
+    };
+    assert_eq!(named("Cart"), "Cart");
+    assert_eq!(named("--model"), "model");
+    assert_eq!(named(" - "), "Alibi");
 }
 
 fn wait<T>(mut get: impl FnMut() -> Option<T>) -> T {

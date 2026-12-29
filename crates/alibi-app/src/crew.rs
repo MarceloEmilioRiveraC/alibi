@@ -15,7 +15,7 @@ use gpui_kit::*;
 use serde_json::json;
 
 use crate::app::{Alibi, View};
-use crate::live::folder_name;
+use crate::live::{MOST_RETURNS, folder_name};
 use crate::menu::Undo;
 use crate::overlay::Draft;
 use crate::ui::state_word;
@@ -59,6 +59,10 @@ struct Member {
     in_line_since: Millis,
     ended: Option<Millis>,
     returns: u8,
+    /// What it did against a block in its last turn.
+    broke: Option<String>,
+    /// The commit where the work it was sent back for began, so undoing it is not doing it again.
+    since: Option<String>,
     said: String,
 }
 
@@ -120,6 +124,12 @@ impl Crew {
     /// Whether anybody works or waits its turn.
     pub fn works(&self) -> bool {
         self.members.values().any(Member::is_busy)
+    }
+
+    /// Whether somebody uses the account of Codex.
+    pub fn uses_account(&self) -> bool {
+        let mut all = self.members.values();
+        all.any(|m| m.running.is_some() && m.provider.is_none())
     }
 
     pub fn can_stop(&self, worker: Id) -> bool {
@@ -240,7 +250,7 @@ impl Alibi {
     ) {
         let out = self.crew.orders.0.clone();
         let worktrees = own_copy.then(|| self.data.join("worktrees"));
-        let instructions = self.settings.instructions.trim().to_string();
+        let instructions = self.said_to_all();
         std::thread::spawn(move || {
             let find = || {
                 // Without a model there is nothing to make a copy for.
@@ -290,7 +300,7 @@ impl Alibi {
                 let Some(folder) = self.world.agents.get(&lead).map(|a| a.cwd.clone()) else {
                     return asked.answer(Err("Alibi does not know this session".into()));
                 };
-                let task = with_instructions(task.clone(), &self.settings.instructions);
+                let task = with_instructions(task.clone(), &self.said_to_all());
                 let name = name.trim().to_string();
                 let (local, model) = (*local, model.clone());
                 let worktrees = (!share_folder).then(|| self.data.join("worktrees"));
@@ -321,6 +331,11 @@ impl Alibi {
             }
             // Whoever leads shows its own work through `film`.
             Ask::Show { .. } => {}
+            Ask::Week => self.answer_week(lead, asked),
+            Ask::Block(block) => {
+                let block = block.clone();
+                self.propose_block(block, asked);
+            }
             Ask::Status => {
                 let mut mine: Vec<Id> = self
                     .crew
@@ -403,6 +418,21 @@ impl Alibi {
                         break;
                     }
                 };
+                if payload["hook_event_name"] == "AlibiBroke" {
+                    m.broke = payload["reason"].as_str().map(str::to_string);
+                    m.since = payload["since"].as_str().map(str::to_string);
+                    let names = payload["blocks"].as_array().into_iter().flatten();
+                    let names =
+                        names.filter_map(|n| serde_json::from_value::<Block>(n.clone()).ok());
+                    let changes =
+                        names.map(|b| crate::lessons::stopped(*id, &crate::lessons::named(&b)));
+                    let news = Translation {
+                        changes: changes.collect(),
+                        ..Default::default()
+                    };
+                    heard.push((folder.clone(), news));
+                    continue;
+                }
                 let failed = payload["hook_event_name"] == "StopFailure";
                 if let Some(said) = payload["last_assistant_message"].as_str() {
                     m.said = said.trim().into();
@@ -544,6 +574,8 @@ impl Alibi {
                 in_line_since: now(),
                 ended: None,
                 returns: 0,
+                broke: None,
+                since: None,
                 said: String::new(),
             },
         );
@@ -603,7 +635,8 @@ impl Alibi {
                 continue;
             };
             m.ended = None;
-            if let Some((why, most)) = lacking
+            let broke = m.broke.take().filter(|_| done);
+            if let Some((why, most)) = broke.map(|why| (why, MOST_RETURNS)).or(lacking)
                 && m.told.is_empty()
                 && m.returns < most
             {
@@ -662,6 +695,8 @@ impl Alibi {
                 model: m.model.clone(),
                 provider: m.provider,
                 effort: m.effort.clone(),
+                blocks: self.settings.blocks.clone(),
+                since: m.since.take(),
                 folder: m.place.folder.clone(),
                 tools: m.tools.as_ref().map(|t| t.url().to_string()),
                 on_start: Box::new(move |call, command| {
@@ -848,6 +883,8 @@ impl Alibi {
             in_line_since: now(),
             ended: None,
             returns: 0,
+            broke: None,
+            since: None,
             said: String::new(),
         })
     }

@@ -18,6 +18,8 @@ use crate::ui::*;
 pub enum Page {
     Looks,
     Agents,
+    Blocks,
+    Scheduled,
     Notices,
     Window,
     Keys,
@@ -26,9 +28,11 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 9] = [
         Self::Looks,
         Self::Agents,
+        Self::Blocks,
+        Self::Scheduled,
         Self::Notices,
         Self::Window,
         Self::Keys,
@@ -45,6 +49,8 @@ impl Page {
             Page::Agents => {
                 "default model effort instructions prompt worktree copy branch proof report workers"
             }
+            Page::Blocks => "block forbid rule rules guard mistakes week lint review stop",
+            Page::Scheduled => "schedule scheduled task tasks cron timer routine every day week",
             Page::Notices => "notification notifications alert alerts sound mute bell",
             Page::Window => "tray startup autostart boot close quit sidebar terminal font editor",
             Page::Keys => "keyboard hotkey hotkeys keys bindings",
@@ -57,6 +63,8 @@ impl Page {
         match self {
             Self::Looks => "Looks",
             Self::Agents => "Sessions",
+            Self::Blocks => "Blocks",
+            Self::Scheduled => "Scheduled",
             Self::Notices => "Notices",
             Self::Window => "Window",
             Self::Keys => "Shortcuts",
@@ -69,6 +77,8 @@ impl Page {
         match self {
             Self::Looks => "image",
             Self::Agents => "terminal",
+            Self::Blocks => "block",
+            Self::Scheduled => "again",
             Self::Notices => "bell",
             Self::Window => "window",
             Self::Keys => "keys",
@@ -82,6 +92,8 @@ impl Page {
         Some(match name {
             "settings" | "yours" => Self::Looks,
             "agents" => Self::Agents,
+            "blocks" => Self::Blocks,
+            "scheduled" => Self::Scheduled,
             "notices" => Self::Notices,
             "window" => Self::Window,
             "keys" => Self::Keys,
@@ -102,6 +114,7 @@ pub struct Prefs {
     /// The editors this computer has. Looked for once too.
     editors: Vec<(&'static str, &'static str)>,
     words: Entity<TextareaState>,
+    pub block: crate::lessons::NewBlock,
     /// The shortcut that waits for its new keys, and what was wrong with the last ones.
     choosing: Option<(&'static str, Option<String>)>,
     _heard: [Subscription; 2],
@@ -142,6 +155,7 @@ impl Alibi {
             with_windows: with_windows::is_on(),
             editors: crate::share::editors(),
             words,
+            block: crate::lessons::NewBlock::new(window, cx),
             choosing: None,
             _heard: [heard, pressed],
         }));
@@ -195,6 +209,8 @@ impl Alibi {
         let page = match prefs.page {
             Page::Looks => self.draw_yours(cx).into_any_element(),
             Page::Agents => self.draw_defaults(prefs, cx).into_any_element(),
+            Page::Blocks => self.draw_blocks(&prefs.block, cx).into_any_element(),
+            Page::Scheduled => self.draw_scheduled(cx).into_any_element(),
             Page::Notices => self.draw_notices(cx).into_any_element(),
             Page::Window => self.draw_window(prefs, cx).into_any_element(),
             Page::Keys => self.draw_keys(prefs, cx).into_any_element(),
@@ -237,6 +253,7 @@ impl Alibi {
                     .w(px(176.))
                     .gap(px(2.))
                     .p(px(12.))
+                    .rounded_l(px(11.))
                     .bg(p.side)
                     .border_r_1()
                     .border_color(p.line)
@@ -380,6 +397,7 @@ impl Alibi {
         let others = [2, 4, 8, 16].map(|n| (n.to_string(), n, s.other_workers == n));
         let others = self.pick_one("workers", others, |s, to| s.other_workers = to, cx);
         div()
+            .child(small_title("How a session starts", &p).mt_0())
             .child(Self::choice(
                 "Who leads",
                 "A new session starts with this one",
@@ -397,6 +415,12 @@ impl Alibi {
                 "Its own copy of the project",
                 "On a branch of its own, with a git worktree, so sessions never mix their changes",
                 self.on_off("Its own copy", s.own_copy, |s| s.own_copy ^= true, cx),
+                &p,
+            ))
+            .child(Self::choice(
+                "On your phone too",
+                "Follow and answer Claude Code sessions in the Claude app. They go through Anthropic's servers",
+                self.on_off("On your phone too", s.phone, |s| s.phone ^= true, cx),
                 &p,
             ))
             .child(
@@ -423,6 +447,7 @@ impl Alibi {
                     )
                     .child(Textarea::new(&prefs.words)),
             )
+            .child(small_title("Before it ends", &p))
             .child(Self::choice(
                 "Ask for proof before finishing",
                 "An agent that changed files without checking them is sent back, twice at most",
@@ -445,6 +470,7 @@ impl Alibi {
                 ),
                 &p,
             ))
+            .child(small_title("How many at once", &p))
             .child(Self::choice(
                 "Workers at once",
                 "With your account. The others wait in line",
@@ -699,6 +725,7 @@ impl Alibi {
                     .child(also("Down", "The claims of a task"))
                     .child(also("Tab", "The next control"))
                     .child(also("Esc", "Close what is open"))
+                    .child(also("F6", "Out of a terminal or a page"))
                     .child(also("Ctrl Shift K", "Find, from a terminal"))
                     .child(also("Ctrl Shift N", "New session, from a terminal")),
             )
@@ -742,7 +769,7 @@ impl Alibi {
                 &p,
             ))
             .child(Self::choice(
-                "Everything stays on this computer",
+                "Your history stays on this computer",
                 &self.data.display().to_string(),
                 button("folder", "folder", "Open the folder", "", false, &p)
                     .on_click(move |_, _, cx| cx.reveal_path(&folder)),
@@ -751,7 +778,7 @@ impl Alibi {
             .child(
                 Self::choice(
                     "Forget everything",
-                    "Sessions, evidence and pictures. Your projects and your settings stay",
+                    "Sessions, evidence, pictures, copies of files and what the browser here knows. Your projects and your settings stay",
                     button(
                         "forget",
                         "failed",
@@ -771,6 +798,8 @@ impl Alibi {
                                 if let Some(recorder) = &this.recorder {
                                     recorder.wipe();
                                 }
+                                this.forget_copies();
+                                this.forget_web(cx);
                                 this.close_overlay(window, cx);
                             }
                         }

@@ -84,6 +84,8 @@ pub enum View {
     Review,
     Agents,
     Timeline,
+    /// Only while a page is open.
+    Browser,
 }
 
 impl View {
@@ -95,6 +97,7 @@ impl View {
             View::Review => "Review",
             View::Agents => "Agents",
             View::Timeline => "Timeline",
+            View::Browser => "Browser",
         }
     }
 
@@ -200,6 +203,18 @@ pub struct Alibi {
     /// The line of the open change that the keyboard is on.
     pub line: Option<usize>,
     pub page_scroll: UniformListScrollHandle,
+    /// What the user picked of the questions that are not sent yet, by request.
+    pub picked: HashMap<u64, crate::asks::Picked>,
+    /// When the last request was answered.
+    pub replied_at: Millis,
+    /// The requests that are drawn, and since when they are these.
+    pub asks_drawn: (Vec<u64>, Millis),
+    /// Those of the schedule that wait for their copy of the project.
+    pub beginning: std::collections::BTreeSet<Id>,
+    pub pulls: crate::pulls::Pulls,
+    pub limits: crate::limits::Limits,
+    pub outside: crate::elsewhere::Outside,
+    pub web: Option<Entity<crate::web::Web>>,
     /// The button that answers what an agent asks.
     pub to_answer: FocusHandle,
     /// Answers that go in a moment, so there is time to change them, and since when.
@@ -267,9 +282,10 @@ impl Alibi {
                 let every = |n: u32| turn / n != (turn - turns) / n;
                 let alive = this.update_in(cx, |this, window, cx| {
                     quick = this.is_busy();
-                    let news = this.listen() | this.answer_door(cx);
+                    let news = this.listen() | this.answer_door(cx) | this.hear_elsewhere();
                     heard |= news;
                     this.hear_tray(window, cx);
+                    this.rest_web(cx);
                     unseen |= news;
                     // The first news shows at once. A stream of them, a few times a second.
                     if unseen && turn - seen >= CALM {
@@ -279,11 +295,19 @@ impl Alibi {
                     if let Some(start) = this.opening.take_if(|_| this.ready) {
                         this.start_session(start, window, cx);
                     }
+                    if every(400) || turn == turns {
+                        this.look_elsewhere(window);
+                    }
+                    if every(200) {
+                        this.keep_time(window, cx);
+                    }
                     if every(1200) {
                         this.look_at_all();
                     }
                     if every(60) {
                         this.look_for_servers();
+                        this.look_at_pulls();
+                        this.look_at_limits(this.crew.uses_account());
                         this.look_at_open_task();
                     }
                     if !every(5) {
@@ -377,6 +401,14 @@ impl Alibi {
             line: None,
             page_scroll: UniformListScrollHandle::new(),
             to_answer: cx.focus_handle(),
+            picked: HashMap::new(),
+            pulls: Default::default(),
+            limits: Default::default(),
+            outside: Default::default(),
+            web: None,
+            replied_at: 0,
+            asks_drawn: Default::default(),
+            beginning: Default::default(),
             unsent: HashMap::new(),
             remarks: words.remarks.iter().cloned().collect(),
             words,
@@ -416,12 +448,18 @@ impl Alibi {
                 name: String::new(),
                 model: options.model.clone(),
                 prompt: options.prompt.clone(),
+                phone: false,
+                chrome: false,
                 effort: String::new(),
                 again: None,
             };
             // Once the history is here, so that the folder keeps its project.
             this.opening = Some(start);
         }
+        if options.demo > 0 {
+            this.settings.blocks = crate::lessons::made_up();
+        }
+        this.share_blocks();
         this.set_behind(window, cx);
         if options.demo > 0 {
             // To show what coming back looks like.
@@ -481,6 +519,10 @@ impl Alibi {
         self.claim = index;
         self.run = 0;
         self.line = None;
+        // Whoever presses a claim wants to see its proof.
+        if !self.settings.proof_shown {
+            self.change(|s| s.proof_shown = true, cx);
+        }
         cx.notify();
     }
 
@@ -491,6 +533,10 @@ impl Alibi {
 
     /// Whether what is pressed goes to a program, and is not a shortcut.
     fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        // Every letter is for the page or for its address.
+        if self.view == View::Browser {
+            return true;
+        }
         let terminal = self.terminal.filter(|_| self.view == View::Agents);
         let terminal = terminal.and_then(|id| self.live.get(&id));
         terminal.is_some_and(|l| l.terminal.read(cx).focus.is_focused(window))
@@ -746,6 +792,8 @@ impl Alibi {
 pub enum Edge {
     Side,
     About,
+    /// Between a finished work and its proof.
+    Proof,
 }
 
 impl Alibi {
@@ -756,16 +804,17 @@ impl Alibi {
         let id = match edge {
             Edge::Side => "side-edge",
             Edge::About => "about-edge",
+            Edge::Proof => "proof-edge",
         };
-        div().flex_none().relative().w_0().h_full().child(
+        div().flex_none().relative().w_0().child(
             div()
                 .id(id)
                 .absolute()
                 .top_0()
                 // The page is drawn over what is on its side.
                 .left(px(-6.))
+                .bottom_0()
                 .w(px(8.))
-                .h_full()
                 .occlude()
                 .cursor_col_resize()
                 .when(held, |d| d.bg(p.info))
@@ -781,6 +830,7 @@ impl Alibi {
                                 |s| match edge {
                                     Edge::Side => s.side = usual.side,
                                     Edge::About => s.about = usual.about,
+                                    Edge::Proof => s.proof = usual.proof,
                                 },
                                 cx,
                             );
@@ -803,10 +853,15 @@ impl Alibi {
             f32::from(e.position.x) / unit,
             f32::from(window.viewport_size().width) / unit,
         );
+        let side = self.side_width(window);
         let s = &mut self.settings;
         match edge {
             Edge::Side => s.side = at.clamp(WIDTHS.0, WIDTHS.1.min(all * 0.45)),
             Edge::About => s.about = (all - at).clamp(300., (all * 0.5).max(300.)),
+            Edge::Proof => {
+                let page = all - side;
+                s.proof = ((all - at) / page.max(1.)).clamp(0.25, 0.7);
+            }
         }
         cx.notify();
     }
@@ -829,6 +884,10 @@ impl Alibi {
             View::Review => self.review(window, cx).into_any_element(),
             View::Agents => self.agents_view(window, cx).into_any_element(),
             View::Timeline => self.timeline_view(window, cx).into_any_element(),
+            View::Browser => match &self.web {
+                Some(web) => web.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
         }
     }
 }
@@ -847,6 +906,7 @@ impl Render for Alibi {
         let p = palette(cx);
         self.follow();
         self.now_all = Now::of(&self.world);
+        self.note_asks();
         cover(self.is_covered());
         let shown = (
             self.view,
@@ -1031,7 +1091,11 @@ impl Render for Alibi {
                                     .top_0()
                                     .left_0()
                                     .h_full()
-                                    .w(relative(if self.task.is_some() { 0.52 } else { 1. }))
+                                    .w(relative(if self.task.is_some() {
+                                        1. - self.proof_part()
+                                    } else {
+                                        1.
+                                    }))
                                     .child(s)
                             })),
                     ),
@@ -1056,7 +1120,7 @@ fn is_small(window: &Window) -> bool {
     window.viewport_size().width < px(1000.)
 }
 
-fn zone_minutes() -> i64 {
+pub fn zone_minutes() -> i64 {
     use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
     let mut zone = TIME_ZONE_INFORMATION::default();
     // SAFETY: the call only fills the struct it is given.

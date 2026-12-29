@@ -33,7 +33,7 @@ fn drain(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
     all
 }
 
-fn run(mut command: Command, given: &str) -> Result<String, String> {
+pub(crate) fn run(mut command: Command, given: &str) -> Result<String, String> {
     let no = |e: std::io::Error| format!("git could not be started: {e}");
     let mut child = command
         .env("GIT_TERMINAL_PROMPT", "0")

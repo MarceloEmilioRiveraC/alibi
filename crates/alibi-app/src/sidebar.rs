@@ -55,6 +55,35 @@ pub fn standing_color(s: Standing, p: &Palette) -> Hsla {
     }
 }
 
+/// "2 need you, 1 failed, 16 working"
+pub fn tally_words(tally: &[(Standing, usize)]) -> String {
+    let words = tally.iter().map(|(s, n)| match (s, n) {
+        (Standing::Asks, 1) => "1 needs you".to_string(),
+        (Standing::Asks, n) => format!("{n} need you"),
+        (s, n) => format!("{n} {}", standing_word(*s)),
+    });
+    words.collect::<Vec<_>>().join(", ")
+}
+
+/// The same with the mark and the colour of each, for a glance.
+pub fn tally_marks(tally: &[(Standing, usize)], p: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(9.))
+        .text_size(px(12.))
+        .text_color(p.muted)
+        .children(tally.iter().map(|(s, n)| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .child(standing_mark(*s, p))
+                .child(n.to_string())
+        }))
+}
+
 /// The initial of a project on its colour.
 pub fn project_badge(name: &str, colour: usize, size: f32) -> Div {
     let initial = name.chars().next().unwrap_or(' ').to_uppercase();
@@ -81,12 +110,12 @@ impl Alibi {
         })
     }
 
-    fn is_unfolded(&self, key: &str, usual: bool) -> bool {
+    pub fn is_unfolded(&self, key: &str, usual: bool) -> bool {
         let chosen = self.settings.arranged.open.get(key);
         chosen.copied().unwrap_or(usual)
     }
 
-    fn fold(&mut self, key: String, open: bool, cx: &mut Context<Self>) {
+    pub fn fold(&mut self, key: String, open: bool, cx: &mut Context<Self>) {
         self.change(
             |s| {
                 s.arranged.open.insert(key, open);
@@ -369,16 +398,16 @@ impl Alibi {
         let open = !words.is_empty() || self.is_unfolded(&g.key, shown || !g.is_quiet());
         let project = g.project.and_then(|id| self.world.projects.get(&id));
         let id = g.project;
-        let (word, color) = match g.standing {
-            // Closed, it still says what is the most urgent inside.
-            s if !open && s.is_pending() && s != Standing::Proven => {
-                (standing_word(s).to_string(), standing_color(s, &p))
-            }
+        // Finished work is counted in Review. Here is who needs the user and who is busy.
+        let tally = g.tally.iter().copied();
+        let tally = tally.filter(|(s, _)| *s <= Standing::Failed || *s == Standing::Working);
+        let tally: Vec<_> = tally.filter(|_| id.is_some()).collect();
+        let word = match id {
             // Groups by day or state are only a heading.
-            _ if id.is_none() => ((g.sessions.len() + g.more).to_string(), p.muted),
-            _ if g.working > 0 => (format!("{} working", g.working), p.muted),
-            _ if g.is_quiet() => ("quiet".into(), p.muted),
-            _ => (String::new(), p.muted),
+            None => (g.sessions.len() + g.more).to_string(),
+            Some(_) if !tally.is_empty() => tally_words(&tally),
+            Some(_) if g.is_quiet() => "quiet".into(),
+            Some(_) => String::new(),
         };
         let key = g.key.clone();
         let head = div()
@@ -413,9 +442,12 @@ impl Alibi {
                 div()
                     .flex_none()
                     .text_size(px(12.))
-                    .text_color(color)
+                    .text_color(p.muted)
                     .when(id.is_some(), |d| d.group_hover("head", |s| s.opacity(0.)))
-                    .child(word),
+                    .map(|d| match tally.is_empty() {
+                        true => d.child(word),
+                        false => d.child(tally_marks(&tally, &p)),
+                    }),
             )
             .when_some(id, |d, id| {
                 d.child(self.dots(("dots-p", id as u64), "head", Of::Project(id), cx))
@@ -520,11 +552,8 @@ impl Alibi {
         let has_crew = !self.now_all.crew(id).is_empty();
         let (own, family) = (self.now_all.standing(id), self.now_all.family(id));
         let key = format!("s {id}");
-        let open = has_crew
-            && self.is_unfolded(
-                &key,
-                !words.is_empty() || family.is_pending() && family != Standing::Proven,
-            );
+        let open =
+            has_crew && self.is_unfolded(&key, !words.is_empty() || family <= Standing::Failed);
         let on = match self.view {
             View::Work => self.work == Some(id),
             View::Agents => self.terminal == Some(id) || self.agent == Some(id),
@@ -535,15 +564,17 @@ impl Alibi {
             .world
             .current_step(id)
             .map_or(plan.len(), |(at, _)| at + 1);
-        // Closed, it speaks for everyone under it.
-        let speaks = if open || own.waits() { own } else { family };
-        let (word, color) = match speaks {
+        let speaks = self.now_all.speaks(id);
+        // Open, those under it say their part, so its words are about itself.
+        let tells = if open { own } else { speaks };
+        let context = self.context(id);
+        let (word, color) = match tells {
             s if s.is_pending() && s != Standing::Proven => {
                 (standing_word(s).to_string(), standing_color(s, &p))
             }
-            _ if own == Standing::Working && !plan.is_empty() => {
-                (format!("{far} of {}", plan.len()), p.muted)
-            }
+            Standing::Working if !plan.is_empty() => (format!("{far} of {}", plan.len()), p.muted),
+            // The blue mark says it already.
+            Standing::Working => (String::new(), p.muted),
             _ if a.state.is_live() => (standing_word(own).into(), p.muted),
             _ => (
                 short_ago(a.ended_at.unwrap_or(a.started_at), self.now),
@@ -551,46 +582,55 @@ impl Alibi {
             ),
         };
         let pinned = self.settings.arranged.pinned.contains(&id);
+        let said = context.map(|used| format!(", context {used:.0} % used"));
+        let stands = standing_word(speaks);
+        let said = said.unwrap_or_default();
+        let said = match word.is_empty() || word == stands {
+            true => format!("{}, {stands}{said}", a.name),
+            false => format!("{}, {stands}, {word}{said}", a.name),
+        };
         let row = self
-            .small_row(("lead", id as u64), &format!("{}, {word}", a.name), on, &p)
+            .small_row(("lead", id as u64), &said, on, &p)
             .group("row")
-            .child(if has_crew {
-                let key = key.clone();
-                div()
-                    .id(("fold", id as u64))
-                    .named(
-                        if open {
-                            "Hide its workers"
-                        } else {
-                            "Show its workers"
-                        },
-                        &p,
-                    )
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(14.))
-                    .rounded(px(3.))
-                    .hover(|s| s.bg(p.line))
-                    .child(icon(if open { "down" } else { "right" }, 11., p.muted))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.fold(key.clone(), !open, cx)
-                    }))
-                    .into_any_element()
-            } else {
-                standing_mark(own, &p)
-            })
+            .child(standing_mark(speaks, &p))
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .child(a.name.clone()),
             )
+            .when(has_crew, |d| {
+                let key = key.clone();
+                d.child(
+                    div()
+                        .id(("fold", id as u64))
+                        .named(
+                            if open {
+                                "Hide its workers"
+                            } else {
+                                "Show its workers"
+                            },
+                            &p,
+                        )
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(16.))
+                        .ml(px(-5.))
+                        .rounded(px(3.))
+                        .hover(|s| s.bg(p.line))
+                        .child(icon(if open { "down" } else { "right" }, 11., p.muted))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.fold(key.clone(), !open, cx)
+                        })),
+                )
+            })
+            .child(div().flex_1())
             .when(pinned, |d| d.child(icon("pin", 12., p.muted)))
+            .children(self.context_ring(id, false, &p))
             .child(
                 div()
                     .flex_none()
@@ -639,7 +679,13 @@ impl Alibi {
                             d.child(
                                 self.small_row(("rest", id as u64), &text, false, &p)
                                     .ml(px(4.))
-                                    .child(crate::agents::state_mark(AgentState::Working, &p))
+                                    .child(standing_mark(
+                                        match busy {
+                                            0 => Standing::Quiet,
+                                            _ => Standing::Working,
+                                        },
+                                        &p,
+                                    ))
                                     .child(div().text_color(p.muted).child(text.clone()))
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| this.open_work(id, cx)),

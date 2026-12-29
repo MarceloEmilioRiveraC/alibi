@@ -231,6 +231,53 @@ fn browser() -> Option<PathBuf> {
         .find(|exe| exe.is_file())
 }
 
+/// A hidden browser with this profile, and the way to talk to it.
+pub(crate) fn launch(
+    profile: &Path,
+    more: &[&str],
+) -> Result<(Tree, WebSocket<TcpStream>), String> {
+    let exe = browser().ok_or("No Edge or Chrome was found to open the page with")?;
+    // The browser writes here which port it got and the path to talk to it. One from another day
+    // leads nowhere.
+    let note = profile.join("DevToolsActivePort");
+    let _ = std::fs::remove_file(&note);
+    let mut command = quiet(exe);
+    command
+        .args(["--headless=new", "--remote-debugging-port=0"])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .args(["--no-first-run", "--no-default-browser-check"])
+        .args(["--disable-extensions", "--disable-sync", "--mute-audio"])
+        .arg("--allow-insecure-localhost")
+        .args(more)
+        .arg("about:blank")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let (_, tree) =
+        Tree::spawn(&mut command).map_err(|e| format!("the browser did not start: {e}"))?;
+    let start = Instant::now();
+    let (port, path) = loop {
+        let text = std::fs::read_to_string(&note).unwrap_or_default();
+        if let Some((port, path)) = text.split_once('\n') {
+            break (port.trim().to_string(), path.trim().to_string());
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            return Err("The browser did not start in 20 seconds".into());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let err = |e: &dyn std::fmt::Display| format!("could not talk to the browser: {e}");
+    let stream = TcpStream::connect(format!("127.0.0.1:{port}")).map_err(|e| err(&e))?;
+    let (socket, _) =
+        tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), stream).map_err(|e| err(&e))?;
+    let wait = Some(Duration::from_millis(15));
+    socket
+        .get_ref()
+        .set_read_timeout(wait)
+        .map_err(|e| err(&e))?;
+    Ok((tree, socket))
+}
+
 /// Follows the steps in a hidden browser with an empty profile. `home` completes addresses
 /// that start with `/`. An error means nothing could be tried at all.
 pub fn walk(acts: &[Act], home: Option<&str>, private: &Path) -> Result<Film, String> {
@@ -372,43 +419,8 @@ const POINT: &str = r"(x, y, down) => {
 
 impl Page {
     fn open(profile: &Path) -> Result<Self, String> {
-        let exe = browser().ok_or("No Edge or Chrome was found to open the page with")?;
-        let mut command = quiet(exe);
-        command
-            .args(["--headless=new", "--remote-debugging-port=0"])
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .arg(format!("--window-size={},{}", VIEW.0, VIEW.1))
-            .args(["--no-first-run", "--no-default-browser-check"])
-            .args(["--disable-extensions", "--disable-sync", "--mute-audio"])
-            .args(["--hide-scrollbars", "--allow-insecure-localhost"])
-            .arg("about:blank")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let (_, tree) =
-            Tree::spawn(&mut command).map_err(|e| format!("the browser did not start: {e}"))?;
-        // The browser writes here which port it got and the path to talk to it.
-        let note = profile.join("DevToolsActivePort");
-        let start = Instant::now();
-        let (port, path) = loop {
-            let text = std::fs::read_to_string(&note).unwrap_or_default();
-            if let Some((port, path)) = text.split_once('\n') {
-                break (port.trim().to_string(), path.trim().to_string());
-            }
-            if start.elapsed() > Duration::from_secs(20) {
-                return Err("The browser did not start in 20 seconds".into());
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        };
-        let err = |e: &dyn std::fmt::Display| format!("could not talk to the browser: {e}");
-        let stream = TcpStream::connect(format!("127.0.0.1:{port}")).map_err(|e| err(&e))?;
-        let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), stream)
-            .map_err(|e| err(&e))?;
-        let wait = Some(Duration::from_millis(15));
-        socket
-            .get_ref()
-            .set_read_timeout(wait)
-            .map_err(|e| err(&e))?;
+        let size = format!("--window-size={},{}", VIEW.0, VIEW.1);
+        let (tree, socket) = launch(profile, &["--hide-scrollbars", &size])?;
         let mut page = Self {
             socket,
             session: String::new(),
@@ -760,7 +772,7 @@ impl Page {
     }
 }
 
-fn from_base64(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn from_base64(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let (mut held, mut bits) = (0u32, 0);
     for b in text.bytes().filter(|b| *b != b'=') {

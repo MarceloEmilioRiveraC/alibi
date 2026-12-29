@@ -72,6 +72,10 @@ pub struct Settings {
     pub side: f32,
     pub side_shown: bool,
     pub about: f32,
+    pub about_shown: bool,
+    /// How much of the page of a finished work its proof takes.
+    pub proof: f32,
+    pub proof_shown: bool,
     pub behind: Behind,
     pub picture: Option<PathBuf>,
     pub arranged: Arranged,
@@ -99,8 +103,14 @@ pub struct Settings {
     pub effort: String,
     /// New sessions get a copy of the project of their own.
     pub own_copy: bool,
+    /// New sessions can be followed and answered from the phone.
+    pub phone: bool,
     /// What every agent is told before anything else, in the user's words.
     pub instructions: String,
+    /// What no agent may do.
+    #[serde(deserialize_with = "alibi_core::read_blocks")]
+    pub blocks: Vec<alibi_core::Block>,
+    pub scheduled: Vec<crate::schedule::Scheduled>,
     /// The program that opens files. Empty for the first one found.
     pub editor: String,
     /// The page Alibi opens with.
@@ -128,11 +138,14 @@ impl Default for Settings {
             side: crate::sidebar::WIDTH,
             side_shown: true,
             about: 380.,
+            about_shown: true,
+            proof: 0.48,
+            proof_shown: true,
             behind: Behind::Solid,
             picture: None,
             arranged: Arranged::default(),
             terminal_text: 14.,
-            require_proof: false,
+            require_proof: true,
             ask_report: true,
             call_me: true,
             call_finished: true,
@@ -146,7 +159,10 @@ impl Default for Settings {
             model: String::new(),
             effort: String::new(),
             own_copy: false,
+            phone: false,
             instructions: String::new(),
+            blocks: Vec::new(),
+            scheduled: Vec::new(),
             editor: String::new(),
             opens: View::Work,
             keys: Keys::new(),
@@ -223,7 +239,12 @@ impl Settings {
             }
         };
         let arranged = read.get("arranged").cloned();
+        let blocks = read.get("blocks").and_then(|b| b.as_array().map(Vec::len));
         let (mut chosen, mut wrong) = gather::<Self>(read);
+        // One that is wrong is left out, and the user has to know that it stops nothing.
+        if blocks.is_some_and(|n| n > chosen.blocks.len()) && !wrong.contains(&"blocks".into()) {
+            wrong.push("blocks".into());
+        }
         // The names and the pins are the work of the user, so one of them does not cost the others.
         if let Some(Value::Object(arranged)) =
             arranged.filter(|_| wrong.contains(&"arranged".into()))
@@ -270,6 +291,20 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_that_cannot_be_read_is_told_and_the_others_stay() {
+        let dir = std::env::temp_dir().join(format!("alibi-blocks-{}", alibi_core::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = r#"{"blocks": [{"what": "file", "has": "*.lock", "on": true},
+                                   {"what": "network", "has": "x.com", "on": true}]}"#;
+        std::fs::write(dir.join(FILE), text).unwrap();
+        let (read, problem) = Settings::load(&dir);
+        assert_eq!(read.blocks.len(), 1);
+        assert_ne!(read.blocks[0].id, 0);
+        assert!(problem.unwrap().contains("blocks"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_mistake_in_the_file_does_not_cost_the_rest() {

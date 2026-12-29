@@ -82,7 +82,7 @@ impl Player {
     }
 }
 
-fn unpack(jpeg: &[u8]) -> Option<Arc<RenderImage>> {
+pub fn unpack(jpeg: &[u8]) -> Option<Arc<RenderImage>> {
     let picture = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).ok()?;
     Some(ready(picture.into_rgba8()))
 }

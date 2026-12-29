@@ -7,7 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{Alibi, Edge};
-use crate::chrome::meter;
+use crate::chrome::{NEAR, meter};
 use crate::live::Start;
 use crate::menu::Of;
 use crate::motion::pulse;
@@ -55,6 +55,11 @@ impl Filter {
         }
     }
 }
+
+/// What to do about it is the user's call, so it says what comes next.
+pub const NEARLY_FULL: &str = "Almost full. Soon it sums up what it knows, and may forget details.";
+/// Steps shown before the rest is asked for.
+const FEW_STEPS: usize = 6;
 
 /// How tall an agent is in the list.
 pub const ROW: f32 = 38.;
@@ -211,13 +216,10 @@ impl Alibi {
                             .into_any_element()
                     }),
             )
-            .when(wide && self.agent.is_some(), |d| {
-                d.child(self.edge(Edge::About, cx))
-            })
-            .children(
-                self.agent
-                    .map(|_| self.parts.about(wide.then_some(self.settings.about))),
-            )
+            .children(self.agent.map(|_| match wide {
+                true => self.about_side(cx).into_any_element(),
+                false => self.parts.about(None),
+            }))
             .into_any_element()
     }
 
@@ -299,9 +301,22 @@ impl Alibi {
                     )
                     .child(div().flex_1().min_h_0().child(terminal)),
             )
-            .when(side, |d| {
-                d.child(self.edge(Edge::About, cx))
-                    .child(self.parts.about(Some(self.settings.about)))
+            .when(side, |d| d.child(self.about_side(cx)))
+    }
+
+    /// The panel about an agent, with the strip that folds it.
+    fn about_side(&self, cx: &mut Context<Self>) -> Div {
+        let shown = self.settings.about_shown;
+        let rail = fold_rail("fold-about", "the details", shown, false, &palette(cx))
+            .on_click(cx.listener(|this, _, _, cx| this.change(|s| s.about_shown ^= true, cx)));
+        div()
+            .flex()
+            .flex_none()
+            .h_full()
+            .when(shown, |d| d.child(self.edge(Edge::About, cx)))
+            .child(rail)
+            .when(shown, |d| {
+                d.child(self.parts.about(Some(self.settings.about - RAIL)))
             })
     }
 
@@ -323,6 +338,8 @@ impl Alibi {
             // The same one it had, not whatever is the default today.
             model: Some(a.model).filter(|m| !m.is_empty()),
             prompt,
+            phone: self.settings.phone,
+            chrome: false,
             effort: String::new(),
             again: Some(id),
         };
@@ -404,6 +421,7 @@ impl Alibi {
             let doing = self.doing_now(a);
             let standing = self.now_all.standing(id);
             let lead = depth == 0;
+            let speaks = lead.then(|| self.now_all.speaks(id));
             // Since when it waits, was last seen doing something, or is over.
             let since = match a.ended_at.filter(|_| !a.state.is_live()) {
                 Some(at) => at,
@@ -428,9 +446,11 @@ impl Alibi {
                             .cursor_pointer()
                             .when(on, |d| d.bg(p.select))
                             .when(!on, |d| d.hover(|s| s.bg(p.hover)))
-                            .child(match a.state {
-                                AgentState::Working => {
-                                    pulse(self.is_fresh(id), p.muted, p.info).into_any_element()
+                            .child(match speaks {
+                                // A session speaks for everyone under it, as in the sidebar.
+                                Some(s) if s <= Standing::Failed => standing_mark(s, &p),
+                                _ if a.state == AgentState::Working => {
+                                    pulse(self.is_fresh(id), p.info, p.info).into_any_element()
                                 }
                                 _ => self.mark_of(a, &p),
                             })
@@ -468,6 +488,7 @@ impl Alibi {
                                     .h(px(16.)),
                                 )
                             })
+                            .when(lead, |d| d.children(self.context_ring(id, false, &p)))
                             .child(
                                 div()
                                     .w(px(74.))
@@ -552,6 +573,8 @@ impl Alibi {
         }
         files.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         let last = events.last().map(|e| e.id);
+        let all_steps = self.is_unfolded("steps", false);
+        let steps = if all_steps { 40 } else { FEW_STEPS };
         let head = |text: &str| {
             div()
                 .mt(px(20.))
@@ -625,7 +648,8 @@ impl Alibi {
                                         ),
                                 )
                             })
-                            .when_some(self.world.question(id), |d, q| {
+                            .when_some(self.ask_of(id), |d, ask| d.child(self.ask_box(&ask, cx)))
+                            .when_some(self.world.question(id).filter(|_| self.ask_of(id).is_none()), |d, q| {
                                 d.child(
                                     div()
                                         .mt(px(16.))
@@ -673,6 +697,7 @@ impl Alibi {
                             })
                             .children(inside.map(|t| div().mt(px(12.)).text_color(p.muted).child(t)))
                             .children(self.spent(id, &p))
+                            .children(self.pull_chip(id, "pull-about", cx).map(|c| div().flex().ml(px(-7.)).mt(px(8.)).child(c)))
                             .when_some(
                                 task.filter(|t| {
                                     self.world.review_queue().iter().any(|(q, _)| q.id == *t)
@@ -828,7 +853,7 @@ impl Alibi {
                                 )
                             })
                             .when(!events.is_empty(), |d| d.child(head("Latest steps")))
-                            .children(events.iter().rev().take(40).map(|e| {
+                            .children(events.iter().rev().take(steps).map(|e| {
                                 let time = match e.duration_ms {
                                     0 if Some(e.id) == last && a.state.is_live() => "now".into(),
                                     0..10_000 => ago(e.at, self.now),
@@ -861,6 +886,25 @@ impl Alibi {
                                             .child(time),
                                     )
                             }))
+                            .when(events.len() > FEW_STEPS, |d| {
+                                let text = match all_steps {
+                                    true => "Show fewer steps",
+                                    false => "Show more steps",
+                                };
+                                d.child(div().flex().mt(px(6.)).ml(px(-7.)).child(
+                                    quiet_button(
+                                        "steps",
+                                        if all_steps { "down" } else { "right" },
+                                        text,
+                                        &p,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.fold("steps".into(), !all_steps, cx)
+                                        },
+                                    )),
+                                ))
+                            })
                             .overflow_y_scrollbar(),
                     ),
             )
@@ -870,12 +914,10 @@ impl Alibi {
 
 impl Alibi {
     /// How full its memory is and what it cost, as far as its program says.
-    fn spent(&self, id: Id, p: &Palette) -> Option<Div> {
-        let usage = self.world.usage(id);
-        let context = usage.context_percent;
-        let cost = usage.cost_usd.filter(|cost| *cost > 0.);
-        // Some models report more than there is, for a moment.
-        let context = context.map(|used| used.min(100.));
+    pub fn spent(&self, id: Id, p: &Palette) -> Option<Div> {
+        let context = self.context(id);
+        let cost = self.world.usage(id).cost_usd.filter(|cost| *cost > 0.);
+        let near = context.is_some_and(|used| used >= NEAR);
         (context.is_some() || cost.is_some()).then(|| {
             div()
                 .flex()
@@ -887,12 +929,15 @@ impl Alibi {
                 .text_color(p.muted)
                 .when_some(context, |d, used| {
                     d.child("Context")
-                        .child(meter(used, 70., p.muted, p))
+                        .child(meter(used, 70., if near { p.warn } else { p.muted }, p))
                         .child(format!("{used:.0} % used"))
                 })
                 // What the program counts, at list prices. With a plan nothing of it is charged.
                 .when_some(cost, |d, cost| {
                     d.child(div().ml(px(8.)).child(format!("about ${cost:.2}")))
+                })
+                .when(near, |d| {
+                    d.child(div().w_full().text_color(p.warn).child(NEARLY_FULL))
                 })
         })
     }
@@ -918,7 +963,7 @@ pub fn state_mark(s: AgentState, p: &Palette) -> AnyElement {
             .flex()
             .items_center()
             .justify_center()
-            .child(div().size(px(7.)).rounded_full().bg(p.muted))
+            .child(div().size(px(7.)).rounded_full().bg(p.info))
             .into_any_element(),
     }
 }

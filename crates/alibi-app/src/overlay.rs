@@ -2,7 +2,7 @@
 //! to an agent. Also the first screen, when there is nothing yet.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use alibi_core::*;
 use gpui_kit::component::input::{
@@ -15,11 +15,13 @@ use serde::{Deserialize, Serialize};
 use crate::app::{Alibi, View};
 use crate::commit::Commit;
 use crate::keys::hint;
+use crate::limits::Account;
 use crate::live::{Start, folder_name, returned};
 use crate::menu::Undo;
 use crate::motion::drop_in;
 use crate::prefs::{Page, Prefs};
 use crate::remarks::Spot;
+use crate::schedule::{DAYS, Often, Scheduled, TIMES, read_time};
 use crate::settings::Closing;
 use crate::theme::px;
 use crate::theme::*;
@@ -39,14 +41,23 @@ pub enum Overlay {
         /// Its place in `LEADERS`.
         leader: usize,
         own_copy: bool,
+        phone: bool,
+        chrome: bool,
+        /// The projects in the folder, when it is not one itself.
+        inside: Vec<PathBuf>,
         /// They pressed Start and there was nothing to start with.
         empty: bool,
         /// What to do, for those without a terminal to say it in.
         task: Entity<TextareaState>,
+        /// Its place in `TIMES`, the day of the week and the time, for one that begins by itself.
+        when: usize,
+        day: usize,
+        hour: Entity<InputState>,
         _heard: Subscription,
     },
     Settings(Prefs),
     Commit(Commit),
+    Back(crate::back::Back),
     How,
     /// The window closes while agents work.
     Leaving,
@@ -117,6 +128,7 @@ enum Run {
     New,
     Settings(Page),
     How,
+    Browse,
     Theme(&'static str),
     /// Something to do with the work on the page.
     Do(Deed),
@@ -129,6 +141,7 @@ enum Deed {
     CheckAgain,
     CopyProof,
     Commit,
+    GoBack,
     OpenCode,
 }
 
@@ -137,6 +150,30 @@ struct Item {
     label: String,
     detail: String,
     run: Run,
+}
+
+/// Whether git follows this folder.
+fn in_git(folder: &Path) -> bool {
+    folder.ancestors().any(|f| f.join(".git").exists())
+}
+
+/// The projects right inside a folder that is not one itself.
+fn projects_in(folder: &Path) -> Vec<PathBuf> {
+    const MOST: usize = 8;
+    if in_git(folder) {
+        return Vec::new();
+    }
+    let inside = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let inside = inside.map(|f| f.path()).filter(|f| f.join(".git").exists());
+    let mut inside: Vec<PathBuf> = inside.collect();
+    let changed = |f: &PathBuf| {
+        let at = f.join(".git/index").metadata().and_then(|m| m.modified());
+        std::cmp::Reverse(at.ok())
+    };
+    // The ones used last first.
+    inside.sort_by_cached_key(changed);
+    inside.truncate(MOST);
+    inside
 }
 
 impl Alibi {
@@ -257,6 +294,7 @@ impl Alibi {
                 ),
                 ("copy", "Copy the proof of", String::new(), Deed::CopyProof),
                 ("commit", "Commit", String::new(), Deed::Commit),
+                ("back", "Go back on", String::new(), Deed::GoBack),
                 ("open", "Open the code of", String::new(), Deed::OpenCode),
             ];
             for (icon, label, key, deed) in deeds {
@@ -302,6 +340,12 @@ impl Alibi {
             };
             items.push(item(icon, label, key, Run::Settings(page)));
         }
+        items.push(item(
+            "window",
+            "Open a page in Alibi",
+            String::new(),
+            Run::Browse,
+        ));
         items.push(item("question", "How it works", String::new(), Run::How));
         for name in names() {
             items.push(item(
@@ -403,6 +447,7 @@ impl Alibi {
             Run::View(view) => self.open_tab(view, cx),
             Run::New => self.new_session(window, cx),
             Run::Settings(page) => self.open_settings(page, window, cx),
+            Run::Browse => self.browse(None, window, cx),
             Run::How => self.open_how(cx),
             Run::Theme(name) => self.set_theme(name, cx),
             Run::Do(deed) => match deed {
@@ -415,6 +460,7 @@ impl Alibi {
                         self.open_commit(id, window, cx);
                     }
                 }
+                Deed::GoBack => self.task.into_iter().for_each(|id| self.open_back(id, cx)),
                 Deed::OpenCode => {
                     let by = self.task.and_then(|id| self.world.tasks.get(&id));
                     if let Some(by) = by.map(|t| t.agent_id) {
@@ -458,7 +504,7 @@ impl Alibi {
         let folder = self.settings.recent.first().cloned();
         self.overlay = Some(Overlay::New {
             name,
-            folder,
+            folder: folder.clone(),
             model: usual(
                 &MODELS.map(|(_, id)| id.unwrap_or("")),
                 &self.settings.model,
@@ -466,6 +512,9 @@ impl Alibi {
             effort: usual(&EFFORTS.map(|(_, id)| id), &self.settings.effort),
             leader: self.settings.leader.min(LEADERS.len() - 1),
             own_copy: self.settings.own_copy,
+            phone: self.settings.phone,
+            chrome: false,
+            inside: folder.as_deref().map(projects_in).unwrap_or_default(),
             empty: false,
             task: cx.new(|cx| {
                 TextareaState::new(window, cx)
@@ -473,6 +522,9 @@ impl Alibi {
                     .placeholder("What has to be true when it is done?")
                     .default_value(asked)
             }),
+            when: 0,
+            day: 0,
+            hour: cx.new(|cx| InputState::new(window, cx).default_value("09:00")),
             _heard: heard,
         });
         cx.notify();
@@ -494,8 +546,9 @@ impl Alibi {
                 if !matches!(this.overlay, Some(Overlay::New { .. })) {
                     this.new_session(window, cx);
                 }
-                if let Some(Overlay::New { folder, .. }) = &mut this.overlay {
+                if let Some(Overlay::New { folder, inside, .. }) = &mut this.overlay {
                     *folder = paths.into_iter().next();
+                    *inside = folder.as_deref().map(projects_in).unwrap_or_default();
                 }
                 cx.notify();
             });
@@ -511,8 +564,13 @@ impl Alibi {
             effort,
             leader,
             own_copy,
+            phone,
+            chrome,
             empty,
             task,
+            when,
+            day,
+            hour,
             ..
         }) = &mut self.overlay
         else {
@@ -521,7 +579,9 @@ impl Alibi {
         let Some(folder) = folder.clone() else {
             return self.choose_folder(window, cx);
         };
-        let (effort, own_copy) = (EFFORTS[*effort].1.to_string(), *own_copy);
+        // Without git there is nothing to copy from, and the sheet says so.
+        let own_copy = *own_copy && in_git(&folder);
+        let (effort, phone, chrome) = (EFFORTS[*effort].1.to_string(), *phone, *chrome);
         if *leader > 0 {
             let words = task.clone();
             let task = task.read(cx).value().trim().to_string();
@@ -538,11 +598,51 @@ impl Alibi {
             self.start_lead(sheet, folder, name, task, local, effort, own_copy);
             return self.close_overlay(window, cx);
         }
+        if let Some(often) = Often::chosen(*when, *day) {
+            let said = task.read(cx).value().trim().to_string();
+            let Some(minute) = read_time(&hour.read(cx).value()) else {
+                hour.update(cx, |h, cx| h.focus(window, cx));
+                return cx.notify();
+            };
+            if said.is_empty() {
+                *empty = true;
+                task.update(cx, |t, cx| t.focus(window, cx));
+                return cx.notify();
+            }
+            let name = match name.read(cx).value().trim() {
+                "" => short(said.lines().next().unwrap_or_default(), 40),
+                name => name.to_string(),
+            };
+            let scheduled = Scheduled {
+                id: new_id(),
+                name,
+                folder: folder.clone(),
+                task: said,
+                model: MODELS[*model].1.unwrap_or_default().into(),
+                effort,
+                own_copy,
+                phone,
+                often,
+                minute,
+                on: true,
+                since: now(),
+                slot: 0,
+                session: None,
+                problem: None,
+            };
+            self.overlay = None;
+            self.keep_words(cx);
+            self.settings.used(&folder);
+            self.change(|s| s.scheduled.push(scheduled), cx);
+            return self.open_settings(Page::Scheduled, window, cx);
+        }
         let start = Start {
             folder,
             name: name.read(cx).value().to_string(),
             model: MODELS[*model].1.map(Into::into),
-            prompt: None,
+            prompt: Some(task.read(cx).value().trim().to_string()).filter(|t| !t.is_empty()),
+            phone,
+            chrome,
             effort,
             again: None,
         };
@@ -871,6 +971,7 @@ impl Alibi {
         cx: &mut Context<Self>,
     ) {
         how(&mut self.settings);
+        self.share_blocks();
         if !self.is_demo() {
             self.settings.save(&self.data);
         }
@@ -893,17 +994,25 @@ impl Alibi {
                 effort,
                 leader,
                 own_copy,
+                phone,
+                chrome,
+                inside,
                 empty,
                 task,
+                when,
+                day,
+                hour,
                 ..
             } => {
-                let how = (*model, *effort, *own_copy);
+                let how = (*model, *effort, *own_copy, (*phone, *chrome));
                 let who = (*leader, task, *empty);
-                let new = self.draw_new(name, folder.as_ref(), how, who, cx);
+                let when = (*when, *day, hour);
+                let new = self.draw_new(name, (folder.as_ref(), inside), how, who, when, cx);
                 (540., new.into_any_element())
             }
             Overlay::Settings(prefs) => (900., self.draw_settings(prefs, cx).into_any_element()),
             Overlay::Commit(commit) => (560., self.draw_commit(commit, cx).into_any_element()),
+            Overlay::Back(back) => (560., self.draw_back(back, cx).into_any_element()),
             Overlay::How => (640., self.draw_how(cx).into_any_element()),
             Overlay::Leaving => (460., self.draw_leaving(cx).into_any_element()),
             Overlay::Rename { name, .. } => (420., self.draw_rename(name, cx).into_any_element()),
@@ -1102,12 +1211,16 @@ impl Alibi {
     fn draw_new(
         &self,
         name: &Entity<InputState>,
-        folder: Option<&PathBuf>,
-        (model, effort, own_copy): (usize, usize, bool),
+        (folder, inside): (Option<&PathBuf>, &[PathBuf]),
+        (model, effort, own_copy, (phone, chrome)): (usize, usize, bool, (bool, bool)),
         (leader, task, empty): (usize, &Entity<TextareaState>, bool),
+        (when, day, hour): (usize, usize, &Entity<InputState>),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = palette(cx);
+        // Only Claude Code begins by itself for now.
+        let when = if leader == 0 { when } else { 0 };
+        let wrong = when > 0 && read_time(&hour.read(cx).value()).is_none();
         let label = |text: &str| {
             div()
                 .mt(px(18.))
@@ -1116,6 +1229,23 @@ impl Alibi {
                 .text_color(p.muted)
                 .child(text.to_string())
         };
+        // The terminal asks for it by itself, unless it is written already.
+        let prepared = !task.read(cx).value().trim().is_empty();
+        let in_use = folder.as_ref().is_some_and(|f| {
+            let mut agents = self.world.agents.values();
+            agents.any(|a| a.state.is_live() && Path::new(&a.cwd) == f.as_path())
+        });
+        let option = |control: AnyElement, name: &'static str, about: &'static str| {
+            let about = div().text_size(px(12.)).text_color(p.muted).child(about);
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .mt(px(18.))
+                .child(control)
+                .child(div().flex_1().min_w_0().child(name).child(about))
+        };
+        let git = folder.is_none_or(|f| in_git(f));
         let ready = folder.is_some();
         let form = div()
             .id("new-form")
@@ -1152,6 +1282,11 @@ impl Alibi {
                     .text_color(p.muted)
                     .child(LEADERS[leader].1),
             )
+            .children(match leader {
+                0 => self.limit_note(Account::Claude, &p),
+                1 => self.limit_note(Account::ChatGpt, &p),
+                _ => None,
+            })
             .child(label("Folder"))
             .children(
                 self.settings
@@ -1192,8 +1327,9 @@ impl Alibi {
                                     .child(f.display().to_string()),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(Overlay::New { folder, .. }) = &mut this.overlay {
+                                if let Some(Overlay::New { folder, inside, .. }) = &mut this.overlay {
                                     *folder = Some(f.clone());
+                                    *inside = projects_in(&f);
                                 }
                                 cx.notify();
                             }))
@@ -1216,9 +1352,69 @@ impl Alibi {
                     .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
                 ),
             )
+            .when(!inside.is_empty(), |d| {
+                d.child(
+                    div()
+                        .mt(px(10.))
+                        .text_size(px(12.))
+                        .text_color(p.muted)
+                        .child("It works here, and git sees nothing of it. One of the projects inside?"),
+                )
+                .child(
+                    div().flex().flex_wrap().gap(px(6.)).mt(px(7.)).children(
+                        inside.iter().enumerate().map(|(i, f)| {
+                            let f = f.clone();
+                            Self::chip(("inside", i), &folder_name(&f), false, &p).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(Overlay::New { folder, inside, .. }) =
+                                        &mut this.overlay
+                                    {
+                                        *folder = Some(f.clone());
+                                        inside.clear();
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                        }),
+                    ),
+                )
+            })
             .child(label("Name"))
             .child(Input::new(name))
-            .when(leader > 0, |d| {
+            .when(leader == 0, |d| {
+                d.child(label("When"))
+                    .child(self.chips_of("when", &TIMES, when, cx, |new, i| {
+                        if let Overlay::New { when, .. } = new {
+                            *when = i;
+                        }
+                    }))
+                    .when(when == 4, |d| {
+                        let days = self.chips_of("day", &DAYS, day, cx, |new, i| {
+                            if let Overlay::New { day, .. } = new {
+                                *day = i;
+                            }
+                        });
+                        d.child(days.mt(px(7.)))
+                    })
+                    .when(when > 0, |d| {
+                        let about = match (wrong, when) {
+                            (true, _) => "Write it like 09:00",
+                            (_, 1) => "Only the minutes count",
+                            _ => "In the time of this computer, while Alibi is open",
+                        };
+                        let color = if wrong { p.warn } else { p.muted };
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .mt(px(9.))
+                                .child(div().w(px(90.)).child(Input::new(hour)))
+                                .child(div().text_size(px(12.)).text_color(color).child(about)),
+                        )
+                    })
+            })
+            .when(leader > 0 || when > 0 || prepared, |d| {
                 d.child(label("What should it do?"))
                     .child(Textarea::new(task))
                     .when(empty, |d| {
@@ -1260,34 +1456,56 @@ impl Alibi {
                     },
                 ))
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .mt(px(18.))
-                    .child(
-                        switch("own-copy", "Its own copy of the project", own_copy, &p).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(Overlay::New { own_copy, .. }) = &mut this.overlay {
-                                    *own_copy ^= true;
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child("Its own copy of the project")
-                            .child(
-                                div().text_size(px(12.)).text_color(p.muted).child(
-                                    "On its own branch, so it never mixes with other sessions",
-                                ),
-                            ),
-                    ),
-            );
+            .child(option(
+                if git {
+                    let own = switch("own-copy", "Its own copy of the project", own_copy, &p);
+                    let own = own.on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(Overlay::New { own_copy, .. }) = &mut this.overlay {
+                            *own_copy ^= true;
+                        }
+                        cx.notify();
+                    }));
+                    own.into_any_element()
+                } else {
+                    icon("ring", 16., p.muted).into_any_element()
+                },
+                "Its own copy of the project",
+                match git {
+                    true if !own_copy && in_use => {
+                        "An agent works in this folder now. Without a copy, their changes mix"
+                    }
+                    true => "On its own branch, so it never mixes with other sessions",
+                    false => "Not here: git does not follow this folder, so there is nothing to copy",
+                },
+            ))
+            .when(leader == 0, |d| {
+                let phone = switch("phone", "On your phone too", phone, &p);
+                let phone = phone.on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(Overlay::New { phone, .. }) = &mut this.overlay {
+                        *phone ^= true;
+                    }
+                    cx.notify();
+                }));
+                d.child(option(
+                    phone.into_any_element(),
+                    "On your phone too",
+                    "Follow and answer it in the Claude app. It goes through Anthropic\u{2019}s servers",
+                ))
+            })
+            .when(leader == 0 && when == 0, |d| {
+                let chrome = switch("chrome", "With your own Chrome", chrome, &p);
+                let chrome = chrome.on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(Overlay::New { chrome, .. }) = &mut this.overlay {
+                        *chrome ^= true;
+                    }
+                    cx.notify();
+                }));
+                d.child(option(
+                    chrome.into_any_element(),
+                    "With your own Chrome",
+                    "It can use pages where you are signed in. Chrome needs the Claude extension",
+                ))
+            });
         // Always in sight, however short the window is.
         div().flex().flex_col().min_h_0().child(form).child(
             div()
@@ -1315,10 +1533,13 @@ impl Alibi {
                     ),
                 )
                 .child(
-                    button("start", "terminal", "Start session", "Enter", ready, &p)
-                        .when(!ready, |b| b.opacity(0.5))
-                        // Without a folder it asks for one.
-                        .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
+                    match when {
+                        0 => button("start", "terminal", "Start session", "Enter", ready, &p),
+                        _ => button("start", "again", "Schedule it", "Enter", ready, &p),
+                    }
+                    .when(!ready, |b| b.opacity(0.5))
+                    // Without a folder it asks for one.
+                    .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
                 ),
         )
     }
@@ -1404,12 +1625,35 @@ impl Alibi {
                 .child(div().font_family(DISPLAY).font_weight(FontWeight::SEMIBOLD).text_size(px(30.)).line_height(relative(1.15)).child("Your agents say it works.").child(div().child("See the proof.")))
                 .child(point("terminal", "Work as you always do", "Open Claude Code here. It is the same program, with your account and settings."))
                 .child(point("proven", "Every claim gets checked", "Tests, builds and changes are recorded as they happen. If the code changes later, the proof expires."))
-                .child(point("server", "Nothing leaves this computer", "No account, no cloud. You can delete the history whenever you want."))
+                .child(point("server", "Your history stays on this computer", "No account and no cloud of ours. You can delete it whenever you want."))
                 .child(div().flex().mt(px(8.)).child(
                     button("first", "plus", "Open a project", &hint("new"), true, &p).h(px(40.)).on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
                 ).child(
                     button("how", "question", "How it works", "", false, &p).h(px(40.)).on_click(cx.listener(|this, _, _, cx| this.open_how(cx))),
-                ).gap(px(8.))),
+                ).gap(px(8.)))
+                .children(self.elsewhere(cx)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_folder_of_projects_offers_them() {
+        let top = std::env::temp_dir().join(format!("alibi-projects-{}", std::process::id()));
+        let make = |name: &str| std::fs::create_dir_all(top.join(name)).unwrap();
+        ["shop/.git", "notes", "site/.git"]
+            .into_iter()
+            .for_each(make);
+        let mut found = projects_in(&top);
+        found.sort();
+        let expected = [top.join("shop"), top.join("site")];
+        let inside = projects_in(&top.join("shop"));
+        std::fs::remove_dir_all(&top).unwrap();
+        assert_eq!(found, expected);
+        assert!(inside.is_empty(), "it is a project itself");
     }
 }

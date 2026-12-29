@@ -48,8 +48,8 @@ shortcuts!(
     "review" "Go to Review" "ctrl-2" ANYWHERE ShowReview,
     "agents" "Go to Agents" "ctrl-3" ANYWHERE ShowAgents,
     "timeline" "Go to Timeline" "ctrl-4" ANYWHERE ShowTimeline,
-    "back" "Back" "alt-left" ANYWHERE GoBack,
-    "forward" "Forward" "alt-right" ANYWHERE GoForward,
+    "back" "Back" "alt-left" BROWSING GoBack,
+    "forward" "Forward" "alt-right" BROWSING GoForward,
     "look" "Next look" "ctrl-shift-t" ANYWHERE NextTheme,
     "settings" "Settings" "ctrl-," ANYWHERE OpenSettings,
     "keys" "These shortcuts" "f1" ANYWHERE ShowKeys,
@@ -81,6 +81,14 @@ fn fixed() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Leave, Some("Menu")),
         KeyBinding::new("escape", Leave, Some("Filtering")),
         KeyBinding::new("escape", Cancel, Some("Commenting")),
+        // The component library moves with these in the whole window. In a terminal, and in a page,
+        // they belong to what runs there: Shift Tab changes the permission mode of Claude Code.
+        KeyBinding::new("tab", NoAction, Some("Terminal")),
+        KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
+        KeyBinding::new("ctrl-c", NoAction, Some("Terminal")),
+        // The way out of there without a mouse.
+        KeyBinding::new("f6", NextControl, Some("Terminal")),
+        KeyBinding::new("shift-f6", PreviousControl, Some("Terminal")),
         KeyBinding::new("tab", NextControl, Some("Commenting")),
         KeyBinding::new("shift-tab", PreviousControl, Some("Commenting")),
     ]
@@ -234,9 +242,16 @@ pub fn choose(name: &str, stroke: &Keystroke, mine: &Keys) -> Result<String, Str
             written_out(&keys)
         ));
     }
-    if ["ctrl-shift-k", "ctrl-shift-n", "ctrl-shift-b", "?"]
-        .into_iter()
-        .any(same)
+    if [
+        "ctrl-shift-k",
+        "ctrl-shift-n",
+        "ctrl-shift-b",
+        "f6",
+        "shift-f6",
+        "?",
+    ]
+    .into_iter()
+    .any(same)
     {
         return Err(format!("{} already does something", written_out(&keys)));
     }
@@ -281,6 +296,105 @@ mod tests {
         mine.insert("next_task".into(), "y".into());
         assert_eq!(try_out("accept", "j", &mine), Ok("j".into()));
         assert!(try_out("accept", "y", &mine).is_err());
+    }
+
+    /// What takes these keys, with the component library's own ones there too.
+    fn takes(keys: &str, places: &[&str]) -> Vec<String> {
+        let theirs = [
+            KeyBinding::new("tab", NextControl, Some("Root")),
+            KeyBinding::new("shift-tab", PreviousControl, Some("Root")),
+            KeyBinding::new("ctrl-c", TakeBack, Some("Root")),
+        ];
+        let all = Keymap::new(theirs.into_iter().chain(fixed()).collect());
+        let places: Vec<_> = places
+            .iter()
+            .map(|p| KeyContext::parse(p).unwrap())
+            .collect();
+        let (found, _) = all.bindings_for_input(&[read(keys).unwrap()], &places);
+        let own = SHORTCUTS
+            .iter()
+            .filter(|s| s.place == ANYWHERE && s.usual == keys);
+        let own = own.map(|s| s.name.to_string());
+        let found = found.iter().map(|b| b.action().name().to_string());
+        found.chain(own).collect()
+    }
+
+    #[test]
+    fn the_keys_of_claude_code_reach_its_terminal() {
+        let terminal = ["Root", "Alibi", "Terminal"];
+        for keys in [
+            // Shift Tab changes the permission mode, and Tab takes what it suggests.
+            "shift-tab",
+            "tab",
+            "escape",
+            "enter",
+            "up",
+            "down",
+            "left",
+            "right",
+            "alt-left",
+            "alt-right",
+            "ctrl-left",
+            "ctrl-right",
+            "alt-m",
+            "alt-p",
+            "alt-t",
+            "alt-o",
+            "alt-b",
+            "alt-f",
+            "alt-d",
+            "alt-y",
+            "alt-v",
+            "alt-enter",
+            "shift-enter",
+            "ctrl-enter",
+            "ctrl-a",
+            "ctrl-b",
+            "ctrl-c",
+            "ctrl-d",
+            "ctrl-e",
+            "ctrl-f",
+            "ctrl-g",
+            "ctrl-j",
+            "ctrl-k",
+            "ctrl-l",
+            "ctrl-n",
+            "ctrl-o",
+            "ctrl-p",
+            "ctrl-r",
+            "ctrl-s",
+            "ctrl-t",
+            "ctrl-u",
+            "ctrl-v",
+            "ctrl-w",
+            "ctrl-x",
+            "ctrl-y",
+            "ctrl-z",
+            "ctrl-_",
+            "ctrl-]",
+            "ctrl-h",
+            "alt-w",
+            "shift-up",
+            "shift-down",
+            "ctrl-up",
+            "ctrl-down",
+            "ctrl-home",
+            "ctrl-end",
+            "alt-up",
+            "alt-down",
+            "space",
+            "?",
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
+        ] {
+            assert_eq!(takes(keys, &terminal), Vec::<String>::new(), "{keys}");
+        }
+        // Everywhere else they move around the window, and there is a way out of the terminal.
+        assert!(!takes("shift-tab", &["Root", "Alibi Browse"]).is_empty());
+        assert!(!takes("f6", &terminal).is_empty());
+        assert!(!takes("ctrl-1", &terminal).is_empty());
     }
 
     #[test]

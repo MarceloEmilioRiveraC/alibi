@@ -42,7 +42,7 @@ impl Alibi {
                 View::Work => self.work,
                 View::Review => self.task,
                 View::Agents => self.terminal,
-                View::Timeline => None,
+                View::Timeline | View::Browser => None,
             },
             agent: self.agent,
         }
@@ -109,7 +109,7 @@ impl Alibi {
                     self.line = None;
                 }
                 View::Agents => self.terminal = to.open,
-                View::Timeline => {}
+                View::Timeline | View::Browser => {}
             }
             return cx.notify();
         }
@@ -163,7 +163,7 @@ impl Alibi {
                     )
                 }
             },
-            View::Timeline => (None, None),
+            View::Timeline | View::Browser => (None, None),
         };
         // A task named like its session would only say the same twice.
         let last = last.filter(|name| lead.and_then(named).as_ref() != Some(name));
