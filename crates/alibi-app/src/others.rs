@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use alibi_agents::door::{Call, Door, Knock, Reply};
+use alibi_agents::programs::{self, Program, Told};
 use alibi_core::{Task, *};
 use alibi_recorder::Film;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -16,6 +17,7 @@ use serde_json::json;
 
 use crate::app::Alibi;
 use crate::live::Start;
+use crate::overlay::LOCAL;
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
@@ -139,11 +141,8 @@ pub fn clean(text: &str, most: usize) -> String {
 /// The name people know a program by.
 fn known_name(client: &str) -> &str {
     match client {
-        "claude-code" => "Claude Code",
-        "claude-ai" => "Claude Desktop",
-        "codex-mcp-client" => "Codex",
         "alibi status" => "A script",
-        other => other,
+        other => programs::visitor_name(other).unwrap_or(other),
     }
 }
 
@@ -189,16 +188,20 @@ fn chosen(folder: &str, allowed: &[PathBuf]) -> Result<PathBuf, String> {
 
 /// Whether the program in the terminal shows a list to choose from, where Enter would answer.
 pub fn shows_a_choice(screen: &str) -> bool {
-    let lower = screen.to_lowercase();
+    // With a clock beside it, it is the way to stop some work.
+    let lower = screen.to_lowercase().replace("(esc to cancel,", "");
     let hints = [
         "enter to confirm",
         "esc to cancel",
         "enter to select",
+        "enter to continue",
         "esc to exit",
+        "no, quit",
+        "finish signing in",
     ];
     let picks = |line: &str| {
         let line = line.trim_start_matches([' ', '│', '|']);
-        let rest = line.strip_prefix(['❯', '>', '›']).map(str::trim_start);
+        let rest = line.strip_prefix(['❯', '>', '›', '●']).map(str::trim_start);
         rest.is_some_and(|r| {
             r.starts_with(|c: char| c.is_ascii_digit())
                 && r.trim_start_matches(|c: char| c.is_ascii_digit())
@@ -247,11 +250,11 @@ impl Others {
         };
         let clients = [
             (
-                "claude-ai",
+                "claude-ai", // a name
                 client(Level::Look, 2, "asked what everyone is doing"),
             ),
             (
-                "codex-mcp-client",
+                "codex-mcp-client", // a name
                 client(Level::Ask, 64, "looked at \"Checkout rewrite\""),
             ),
         ];
@@ -261,7 +264,7 @@ impl Others {
                 clients: clients.map(|(n, c)| (n.to_string(), c)).into(),
                 visits: [Visit {
                     at: now() - 66 * 60_000,
-                    client: "codex-mcp-client".into(),
+                    client: "codex-mcp-client".into(), // a name
                     did: "wrote to \"Login hardening\": the staging server is up again".into(),
                     refused: false,
                     again: 0,
@@ -746,7 +749,7 @@ impl Alibi {
             return Err(format!("It only listens to its session. Write to {lead}"));
         }
         if !self.can_hear(id) {
-            return Err("It is closed. Only the user can open it again".into());
+            return Err("It is closed, or only the user can write to it".into());
         }
         let waiting = self.others.letters.iter().filter(|l| l.to == id).count();
         if waiting >= MOST_LETTERS {
@@ -765,7 +768,8 @@ impl Alibi {
         let state = self.world.agents.get(&id).map(|a| a.state);
         match self.is_worker(id) {
             true => self.crew.knows(id) && state != Some(AgentState::Closed),
-            false => self.live.get(&id).is_some_and(|l| !l.is_closed()),
+            false => (self.live.get(&id))
+                .is_some_and(|l| !l.is_closed() && l.program.told() != Told::ByHand),
         }
     }
 
@@ -807,10 +811,25 @@ impl Alibi {
             "Task from the program \"{from}\", through Alibi. It is not from the user: {task}"
         );
         let id = match with.as_str() {
-            "claude" => {
+            kind if kind == LOCAL || programs::is_alone(kind) => {
+                let id = new_id();
+                self.others.coming.insert(id);
+                let by = crate::crew::By::Visitor(id);
+                let how = (model, String::new(), false);
+                self.start_lead_as(by, folder, name, task, kind == LOCAL, how);
+                id
+            }
+            kind => {
+                let open = |p: &&dyn programs::Program| p.told() != Told::ByHand;
+                let Some(program) = programs::of(kind).filter(open) else {
+                    let known = programs::all().filter(open).map(|p| p.id());
+                    let known: Vec<_> = known.chain([programs::WORKER, LOCAL]).collect();
+                    return Err(format!("agent must be one of {}", known.join(", ")));
+                };
                 let id = self.try_start(
                     &Start {
                         folder,
+                        program,
                         name,
                         model,
                         // Written once it is ready, never as an argument.
@@ -826,21 +845,6 @@ impl Alibi {
                 self.leave_letter(client, id, task);
                 id
             }
-            "codex" | "local" => {
-                let id = new_id();
-                self.others.coming.insert(id);
-                let how = (model, String::new(), false);
-                self.start_lead_as(
-                    crate::crew::By::Visitor(id),
-                    folder,
-                    name,
-                    task,
-                    with == "local",
-                    how,
-                );
-                id
-            }
-            _ => return Err("agent must be claude, codex or local".into()),
         };
         // Those that are gone from the history have nothing left to stop.
         let (world, coming) = (&self.world, &self.others.coming);
@@ -909,8 +913,18 @@ impl Alibi {
             }
             let just = |at: &Millis| now() - at < 15_000;
             let live = &self.live[&to];
+            if live.program.told() == Told::Asks {
+                if live.ready {
+                    live.receiver.tell(letter.text);
+                    self.others.handed.insert(to, now());
+                    not_now.insert(to);
+                } else {
+                    self.others.letters.push(letter);
+                }
+                continue;
+            }
             let free = live.ready && live.terminal.read(cx).is_free();
-            let empty = live.session.box_text().is_some_and(|text| text.is_empty());
+            let empty = live.box_text().is_some_and(|text| text.is_empty());
             if !free || !empty || self.others.handed.get(&to).is_some_and(just) {
                 self.others.letters.push(letter);
                 continue;
@@ -943,14 +957,14 @@ impl Alibi {
             return true;
         };
         let quiet = rests && live.terminal.read(cx).is_free();
-        let inside = live.session.box_text().unwrap_or_default();
+        let inside = live.box_text().unwrap_or_default();
         let whole = is_letter(&inside, &letter.text);
         if quiet && !whole && !last {
             return false;
         }
         self.others.typing.remove(&letter.to);
         if quiet && whole {
-            live.session.write(b"\r");
+            self.press_enter(letter.to, Some(inside), cx);
             return true;
         }
         let agent = self.world.agents.get(&letter.to);
@@ -1048,11 +1062,18 @@ impl Alibi {
             false => part,
         };
         let way: Vec<String> = self.way_in().into_iter().map(quoted).collect();
-        format!("claude mcp add -s user {NAME} -- {}", way.join(" "))
+        let own = programs::all().find_map(|p| p.adds_tools());
+        let own = own.unwrap_or_default().join(" ");
+        format!("{own} {NAME} -- {}", way.join(" "))
     }
 
     /// Adds Alibi to another program with that program's own command.
-    fn add_to(&mut self, program: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_to(
+        &mut self,
+        program: &'static dyn Program,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_demo() {
             return;
         }
@@ -1064,11 +1085,7 @@ impl Alibi {
             let told = match work.await {
                 Ok(()) => format!(
                     "Added. New sessions of {} can look at Alibi now.",
-                    if program == "claude" {
-                        "Claude Code"
-                    } else {
-                        "Codex"
-                    }
+                    program.name()
                 ),
                 Err(e) => e,
             };
@@ -1078,6 +1095,12 @@ impl Alibi {
             });
         })
         .detach();
+    }
+
+    /// Those that can use the tools of Alibi from outside, and are here.
+    fn programs_that_come_in(&self) -> impl Iterator<Item = &'static dyn Program> {
+        let can = |p: &&dyn Program| p.adds_tools().is_some() && self.installed.contains(&p.id());
+        programs::all().filter(can).collect::<Vec<_>>().into_iter()
     }
 
     pub fn draw_others(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1207,19 +1230,14 @@ impl Alibi {
                             .flex()
                             .gap(px(8.))
                             .mt(px(18.))
-                            .child(
-                                button("to-claude", "plus", "Add to Claude Code", "", true, &p)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.add_to("claude", window, cx)
-                                    })),
-                            )
-                            .child(
-                                button("to-codex", "plus", "Add to Codex", "", false, &p).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.add_to("codex", window, cx)
+                            .children(self.programs_that_come_in().enumerate().map(|(i, program)| {
+                                let label = format!("Add to {}", program.name());
+                                button(("add-to", i), "plus", &label, "", i == 0, &p).on_click(
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.add_to(program, window, cx)
                                     }),
-                                ),
-                            )
+                                )
+                            }))
                             .child(
                                 button("copy", "file", "Copy the command", "", false, &p).on_click(
                                     {
@@ -1360,32 +1378,32 @@ impl Alibi {
 /// How other programs call it. The sessions inside Alibi already have an "alibi".
 const NAME: &str = "alibi-window";
 
-fn register(program: &str, way: &[String]) -> Result<(), String> {
+fn register(program: &dyn Program, way: &[String]) -> Result<(), String> {
     use std::os::windows::process::CommandExt as _;
     const NO_WINDOW: u32 = 0x0800_0000;
-    let found = alibi_agents::find(program);
-    let found = found.ok_or_else(|| format!("{program} is not installed here"))?;
-    let scope: &[&str] = if program == "claude" {
-        &["-s", "user"]
-    } else {
-        &[]
-    };
+    let name = program.name();
+    let found = program.found();
+    let found = found.ok_or_else(|| format!("{name} is not installed here"))?;
+    let add = program.adds_tools().and_then(|words| words.split_first());
+    let (_, add) = add.ok_or_else(|| format!("{name} cannot use the tools of Alibi"))?;
     let run = |args: Vec<&str>| {
         let mut command = std::process::Command::new(&found);
         command.args(args).creation_flags(NO_WINDOW).output()
     };
     // Its own older entry, which may point to a place where Alibi is no more.
-    let _ = run([&["mcp", "remove"], scope, &[NAME]].concat());
+    let word = |w: &&'static str| if *w == "add" { "remove" } else { *w };
+    let remove: Vec<&str> = add.iter().map(word).collect();
+    let _ = run([&remove[..], &[NAME]].concat());
     let way: Vec<&str> = way.iter().map(String::as_str).collect();
-    let done = run([&["mcp", "add"], scope, &[NAME, "--"], &way[..]].concat());
+    let done = run([add, &[NAME, "--"], &way[..]].concat());
     match done {
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => {
             let why = [&out.stderr[..], &out.stdout[..]].concat();
             let why = clean(&String::from_utf8_lossy(&why), 300);
-            Err(format!("{program} did not take it: {why}"))
+            Err(format!("{name} did not take it: {why}"))
         }
-        Err(e) => Err(format!("Could not run {program}: {e}")),
+        Err(e) => Err(format!("Could not run {name}: {e}")),
     }
 }
 
@@ -1536,5 +1554,13 @@ mod tests {
         let prompt = "╭───╮\n│ > Try \"fix the tests\" │\n╰───╯\n  ? for shortcuts";
         assert!(!shows_a_choice(prompt));
         assert!(!shows_a_choice("❯ \n"));
+        assert!(shows_a_choice("  Yes, proceed   y\n  No, quit   n"));
+        assert!(shows_a_choice(
+            "Approve in your browser to finish signing in."
+        ));
+        assert!(shows_a_choice("│ ● 1. Trust folder (p7)"));
+        assert!(!shows_a_choice(
+            "⠙ Executing Hook: alibi (esc to cancel, 10s)\n1. Create a file"
+        ));
     }
 }

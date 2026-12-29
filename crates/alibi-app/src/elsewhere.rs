@@ -2,7 +2,8 @@
 
 use std::sync::mpsc;
 
-use alibi_agents::elsewhere::{Doing, Elsewhere, list};
+use alibi_agents::elsewhere::{Doing, Elsewhere};
+use alibi_agents::programs;
 use alibi_core::*;
 use gpui_kit::*;
 
@@ -56,14 +57,14 @@ fn made_up(at: Millis) -> Vec<Elsewhere> {
 }
 
 impl Alibi {
-    /// Asks Claude Code who is open, while somebody looks at the page that shows it.
+    /// Asks the programs who is open, while somebody looks at the page that shows it.
     pub fn look_elsewhere(&mut self, window: &Window) {
         if self.is_demo() || self.view != View::Work || !window.is_window_active() {
             return;
         }
         if !std::mem::replace(&mut self.outside.asking, true) {
             let out = self.outside.news.0.clone();
-            std::thread::spawn(move || out.send(list().unwrap_or_default()));
+            std::thread::spawn(move || out.send(programs::elsewhere()));
         }
     }
 

@@ -114,11 +114,15 @@ pub fn tally(events: &[Event]) -> String {
         let used = events.iter().filter(|e| tools.contains(&&*e.tool));
         used.count()
     };
+    // Those that failed are commands too, and a question about one is not.
+    let ran = |e: &&Event| matches!(e.kind, EventKind::Run | EventKind::Error);
+    let shell = |e: &&Event| ["Bash", "PowerShell"].contains(&&*e.tool);
+    let commands = events.iter().filter(ran).filter(shell).count();
     [
         (with(&["Read"]), "file read", "files read"),
         (with(&["Grep", "Glob", "WebSearch"]), "search", "searches"),
         (n(EventKind::Edit), "edit", "edits"),
-        (n(EventKind::Run), "command", "commands"),
+        (commands, "command", "commands"),
     ]
     .into_iter()
     .filter(|(n, ..)| *n > 0)

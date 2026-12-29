@@ -365,10 +365,8 @@ impl Alibi {
         }
         self.kept_new.extend(kept.0);
         self.kept_words.extend(kept.1);
-        if let Some(Overlay::New { when, leader, .. }) = &mut self.overlay
-            && every
-        {
-            (*leader, *when) = (0, 4);
+        if every {
+            self.with_a_terminal(4);
         }
         // What it changes is a proposal, so it does not touch the work under way.
         if let Some(Overlay::New { own_copy, .. }) = &mut self.overlay {
@@ -555,8 +553,8 @@ impl Alibi {
         let week_rows: Vec<_> = week_rows.collect();
         div()
             .child(div().pb(px(6.)).text_color(p.muted).child(
-                "A program checks these, not a model. Claude Code is stopped before it acts. Codex and local \
-                 models are checked when they end their turn, and sent back.",
+                "A program checks these, not a model. A session with a terminal is stopped before it acts. \
+                 Workers and local models are checked when they end their turn, and sent back.",
             ))
             .when(!proposed.is_empty(), |d| d.child(small_title("Proposed by an agent", &p)))
             .children(proposed.into_iter().map(|b| self.block_row(b, &week, cx)).collect::<Vec<_>>())

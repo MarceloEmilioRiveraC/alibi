@@ -86,7 +86,7 @@ pub struct Back {
 }
 
 const NONE: &str = "Alibi has no copy from before this work. It keeps one at each message to \
-                    Claude Code, in folders with git.";
+                    a session with a terminal, in folders with git.";
 
 const MISSED: &str = "Alibi could not copy the files in time at the message that began this work, \
                       so there is nothing to go back to.";

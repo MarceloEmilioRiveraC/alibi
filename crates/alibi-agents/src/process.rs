@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::os::windows::io::RawHandle;
+use std::os::windows::process::CommandExt;
+use std::process::Command;
 
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -17,6 +19,15 @@ use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
     PROCESS_TERMINATE,
 };
+
+const NO_WINDOW: u32 = 0x0800_0000;
+
+/// A program that opens no window of its own.
+pub(crate) fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.creation_flags(NO_WINDOW);
+    command
+}
 
 /// Every process put in here, and everything it starts, dies when this is dropped.
 pub struct Job(HANDLE);

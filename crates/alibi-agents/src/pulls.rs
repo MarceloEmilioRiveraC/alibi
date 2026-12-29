@@ -28,7 +28,7 @@ pub struct Checks {
     pub failed: Vec<String>,
 }
 
-/// What the status line says of it. `None` while there is no open one.
+/// What an `AlibiUsage` says of it. `None` while there is no open one.
 pub(crate) fn read(said: &Value) -> Option<Pull> {
     let pr = &said["pr"];
     let url = pr["url"].as_str()?;
@@ -54,7 +54,7 @@ pub(crate) fn read(said: &Value) -> Option<Pull> {
 pub fn checks(pull: &Pull, folder: &Path) -> Option<Checks> {
     pull.url.starts_with("https://github.com/").then_some(())?;
     let gh = crate::find("gh")?;
-    let said = crate::worker::quiet(gh)
+    let said = crate::process::quiet(gh)
         .args(["pr", "checks", &pull.url, "--json", "bucket,name"])
         .current_dir(folder)
         .stdin(std::process::Stdio::null())

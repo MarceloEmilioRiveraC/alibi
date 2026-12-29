@@ -403,7 +403,7 @@ impl World {
 fn is_scratch(path: &str, home: &str) -> bool {
     let plain = |s: &str| s.replace('\\', "/").to_lowercase();
     let (path, home) = (plain(path), plain(home));
-    let notes = path.contains("/.claude/") && !path.contains("/.claude/worktrees/");
+    let notes = path.contains("/.claude/") && !path.contains("/.claude/worktrees/"); // a name
     (notes || path.contains("/appdata/local/temp/") || path.starts_with("/tmp/"))
         && !path.starts_with(&format!("{home}/"))
 }

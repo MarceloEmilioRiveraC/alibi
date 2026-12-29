@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use alibi_agents::programs;
 use alibi_core::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -11,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use crate::app::{Alibi, zone_minutes};
 use crate::live::{Start, folder_name};
 use crate::menu::Undo;
-use crate::overlay::Overlay;
 use crate::theme::{palette, px};
 use crate::tree::Now;
 use crate::ui::*;
@@ -62,6 +62,9 @@ pub struct Scheduled {
     pub id: Id,
     pub name: String,
     pub folder: PathBuf,
+    /// The program that it opens. Empty for the first one, which was the only one before.
+    #[serde(default)]
+    pub program: String,
     pub task: String,
     pub model: String,
     pub effort: String,
@@ -147,6 +150,7 @@ fn made_up(now: Millis) -> Vec<Scheduled> {
         name: name.into(),
         folder: folder.into(),
         task: String::new(),
+        program: String::new(),
         model: String::new(),
         effort: String::new(),
         own_copy: true,
@@ -242,6 +246,7 @@ impl Alibi {
         }
         let start = Start {
             folder: s.folder.clone(),
+            program: programs::of(&s.program).unwrap_or(programs::first()),
             name: s.name.clone(),
             model: Some(s.model.clone()).filter(|m| !m.is_empty()),
             prompt: Some(s.task.clone()),
@@ -382,9 +387,7 @@ impl Alibi {
                 button("schedule", "plus", "Schedule a session", "", none, &p).on_click(
                     cx.listener(|this, _, window, cx| {
                         this.new_session(window, cx);
-                        if let Some(Overlay::New { leader, when, .. }) = &mut this.overlay {
-                            (*leader, *when) = (0, 2);
-                        }
+                        this.with_a_terminal(2);
                         cx.notify();
                     }),
                 ),

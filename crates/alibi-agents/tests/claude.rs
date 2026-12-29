@@ -7,7 +7,8 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use alibi_agents::launch::{ClaudeOptions, claude};
+use alibi_agents::programs::claude::Claude;
+use alibi_agents::programs::{Program as _, Wish};
 use alibi_agents::{Receiver, Reply, Translator};
 use alibi_core::{Agent, AgentState};
 use serde_json::{Value, json};
@@ -83,20 +84,16 @@ fn run(folder: &Path, reply: Reply) -> Value {
     let project = folder.join("project");
     std::fs::create_dir_all(&project).unwrap();
     let (server, url, results) = model("echo made > made.txt");
-    let receiver = Receiver::start().unwrap();
-    let plan = claude(ClaudeOptions {
-        resume: None,
+    let receiver = Receiver::start(&Claude, Arc::new(|_| None)).unwrap();
+    let plan = Claude.open(Wish {
+        folder: project.clone(),
         model: Some("claude-haiku-4-5".into()),
-        phone: None,
-        chrome: false,
-        effort: String::new(),
-        instructions: String::new(),
-        hook_url: receiver.url().into(),
-        settings_dir: folder.into(),
-        mcp_config: None,
-        status_line: None,
+        hooks: receiver.url(),
+        private: folder.into(),
+        ..Wish::default()
     });
-    plan.write_settings().unwrap();
+    let plan = plan.unwrap();
+    plan.write_files().unwrap();
     let mut child = Command::new(&plan.program)
         .args([
             "-p",
