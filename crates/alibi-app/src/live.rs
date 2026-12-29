@@ -823,7 +823,7 @@ impl Alibi {
 
     /// Claude Code shows the address and its code for the camera, or lets go of the phone, in its
     /// terminal. The first time it asks whether to turn this on, which only the user answers.
-    pub fn to_phone(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn follow_on_phone(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         self.open_session_of(id, window, cx);
         self.tell(id, "/remote-control".into(), cx);
     }

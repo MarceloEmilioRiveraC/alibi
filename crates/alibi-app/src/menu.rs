@@ -442,7 +442,7 @@ impl Alibi {
                             item("m-phone", "phone", "Follow it on your phone").on_click(
                                 cx.listener(move |this, _, window, cx| {
                                     this.close_menu(window, cx);
-                                    this.to_phone(id, window, cx);
+                                    this.follow_on_phone(id, window, cx);
                                 }),
                             ),
                         )

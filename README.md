@@ -47,6 +47,20 @@ failed, or that nothing proves, takes a second press.
   you, what was not checked. If a page changed, Alibi opens it in a hidden browser, uses it as the
   agent asked and films it. If there is a decision to make, you get the options with the one the
   agent recommends, and answer with a click.
+- **Answer without the terminal.** When Claude Code asks for permission, or asks a question, Alibi
+  shows it whole with its buttons: allow once, deny, or one of the options. The terminal asks at the
+  same time, and the first answer counts. Only your click says yes.
+- **Go back.** Alibi keeps a copy of the files at each message you send to Claude Code. *Go back* in
+  Review shows what changed since then with the files of that work chosen, and leaves the ones you
+  want as they were. You can undo that too.
+- **On your phone.** Turn it on for a session and you can follow it and answer it in the Claude app.
+- **Its pull request.** When a session has one, you see beside it whether it was reviewed and how its
+  checks go. The checks need [GitHub CLI](https://cli.github.com) signed in.
+- **At its time.** A session can begin by itself every hour, every day, on weekdays or once a week,
+  while Alibi is open.
+- **Pages inside Alibi.** Click one of your servers, or press `Ctrl K` and *Open a page in Alibi*, to
+  use it in a tab here. It has a profile of its own. A session can also be started with your own
+  Chrome, for pages where you are signed in.
 - **Any of them can lead.** Claude Code in its own terminal, Codex, or a model on your computer.
   The one that leads makes the plan and hands out work to the others.
 - **Every agent at once.** Each session, its subagents and its workers in one list, with what each
@@ -66,6 +80,8 @@ failed, or that nothing proves, takes a second press.
   answer.
 - **A timeline** you can play back, to see who did what and when, with a mark where you left and a
   list of what was asked, finished and failed since.
+- **Sessions from elsewhere.** The Claude Code sessions you opened outside Alibi are listed too, with
+  whether they work or wait. Alibi only looks: you answer them where you opened them.
 - **Other agents can look in.** A session in another app can ask Alibi what is going on, if you
   let it. See *Other agents* below.
 - **Yours to arrange.** Six looks, or one of your own in a small file you can share. Text size,
@@ -137,13 +153,24 @@ page. They get the same tools from Alibi, plus one to write down their plan.
   files without checking them, twice at most.
 - **Show me the result** (Settings, on by default) asks an agent that changed files for a short
   report, once, and for a recording if the project shows a page.
+- **Permissions** wait up to 12 hours for your click. If you close Alibi, or answer in the terminal,
+  the terminal goes on as usual.
+- **Copies of files** are in the git of your project, under `refs/alibi/`, and are forgotten with the
+  history. Your branch, your commits and what you prepared are not touched. `git log --all` shows
+  them, and only `git push --mirror` would send them. Files that look like secrets, files over 20 MB
+  and what git ignores are not copied, so they do not go back. In a folder without git there is no
+  copy.
+- **The phone** uses the remote control of Claude Code. It needs a claude.ai plan, it is off until you
+  turn it on, and what that session says goes through the servers of Anthropic.
+- **The browser** is the Edge or Chrome you have, hidden. It downloads nothing, and *Forget everything*
+  deletes what it is signed in to. A few sites do not let a hidden browser sign in.
 - **Recordings** need Microsoft Edge or Chrome. Alibi opens only pages of this computer, with an
   empty profile that it deletes afterwards. The page itself can still load its fonts or scripts
   from the internet. If the agent showed nothing, Alibi opens the page by itself: that is there to
   look at, and does not count as proof. What the page shows is in the film, so do not point it
   at real customer data. A film is deleted when you accept the work, or after 7 days.
 
-Everything stays in `%LOCALAPPDATA%\Alibi`. There is no account, no cloud and no telemetry. If you
+Your history stays in `%LOCALAPPDATA%\Alibi`. Alibi has no account, no cloud and no telemetry. If you
 let another agent in, what it reads goes wherever that agent sends its conversation. Values
 that look like secrets are removed before anything is written. Finished work is forgotten after 30
 days, or whenever you choose.
@@ -157,7 +184,7 @@ days, or whenever you choose.
 | `S` | Send back | `Ctrl N` | New session |
 | `J` `K` | Next and previous work | `Ctrl ,` | Settings |
 | `↑` `↓` | Next and previous claim | `Ctrl Shift T` | Next look |
-| `C` | Comment on a line of the change | `Ctrl Z` | Take back an accept, an archive or a comment |
+| `C` | Comment on a line of the change | `Ctrl Z` | Take back an accept, an archive, a comment or going back |
 | `N` | Next one that needs you, `Enter` answers | `F1` | Every shortcut |
 | `V` | Mark a file of the change as read | | |
 | `Tab` | Next control | `Esc` | Close what is open |

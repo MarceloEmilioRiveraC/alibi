@@ -358,71 +358,6 @@ pub fn switch(id: impl Into<ElementId>, name: &str, on: bool, p: &Palette) -> St
         ))
 }
 
-#[cfg(test)]
-mod tests {
-    // The framework has a `test` of its own.
-    use core::prelude::v1::test;
-
-    /// The chain of calls that ends at `end`, from the last thing outside it.
-    fn chain_before(code: &str, end: usize) -> &str {
-        let (mut depth, bytes) = (0, code.as_bytes());
-        for at in (0..end).rev() {
-            match bytes[at] {
-                b')' | b']' | b'}' => depth += 1,
-                b'(' | b'[' | b'{' if depth == 0 => return &code[at + 1..end],
-                b'(' | b'[' | b'{' => depth -= 1,
-                b';' | b',' | b'=' if depth == 0 => return &code[at + 1..end],
-                _ => {}
-            }
-        }
-        &code[..end]
-    }
-
-    #[test]
-    fn everything_that_can_be_pressed_has_a_name() {
-        // These give the name themselves.
-        let made = [
-            "button(",
-            "tool(",
-            "item(",
-            "chip(",
-            "switch(",
-            "small_row(",
-            "colour_choice(",
-            "slab(",
-        ];
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut nameless = Vec::new();
-        let mut seen = 0;
-        for file in std::fs::read_dir(folder).unwrap() {
-            let path = file.unwrap().path();
-            let code = std::fs::read_to_string(&path).unwrap();
-            let code = code.split("#[cfg(test)]").next().unwrap();
-            for (at, _) in code.match_indices(".on_click(") {
-                seen += 1;
-                let has_name = |chain: &str| {
-                    chain.contains(".named(") || made.iter().any(|m| chain.contains(m))
-                };
-                let mut from = at;
-                let mut chain = chain_before(code, from);
-                // Inside `.when(on, |d| d.on_click(..))` the name is on what is outside.
-                while !has_name(chain) && !chain.contains(".id(") && from > chain.len() {
-                    from -= chain.len() + 1;
-                    chain = chain_before(code, from);
-                }
-                // The dark around a sheet, which Esc closes too, and the sheet itself.
-                let around = chain.contains(".id(\"veil\")") || chain.contains(".id(\"sheet\")");
-                if !around && !has_name(chain) {
-                    let line = code[..at].lines().count();
-                    nameless.push(format!("{}:{line}", path.display()));
-                }
-            }
-        }
-        assert!(seen > 90, "{seen}");
-        assert!(nameless.is_empty(), "without a name: {nameless:#?}");
-    }
-}
-
 /// A file that is chosen or not, and what becomes of it.
 pub fn picked_row(
     id: impl Into<ElementId>,
@@ -467,4 +402,70 @@ pub fn picked_row(
                 .text_color(p.muted)
                 .child(word.to_string()),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    // The framework has a `test` of its own.
+    use core::prelude::v1::test;
+
+    /// The chain of calls that ends at `end`, from the last thing outside it.
+    fn chain_before(code: &str, end: usize) -> &str {
+        let (mut depth, bytes) = (0, code.as_bytes());
+        for at in (0..end).rev() {
+            match bytes[at] {
+                b')' | b']' | b'}' => depth += 1,
+                b'(' | b'[' | b'{' if depth == 0 => return &code[at + 1..end],
+                b'(' | b'[' | b'{' => depth -= 1,
+                b';' | b',' | b'=' if depth == 0 => return &code[at + 1..end],
+                _ => {}
+            }
+        }
+        &code[..end]
+    }
+
+    #[test]
+    fn everything_that_can_be_pressed_has_a_name() {
+        // These give the name themselves.
+        let made = [
+            "button(",
+            "tool(",
+            "item(",
+            "chip(",
+            "switch(",
+            "small_row(",
+            "colour_choice(",
+            "slab(",
+            "picked_row(",
+        ];
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut nameless = Vec::new();
+        let mut seen = 0;
+        for file in std::fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            let code = std::fs::read_to_string(&path).unwrap();
+            let code = code.split("#[cfg(test)]").next().unwrap();
+            for (at, _) in code.match_indices(".on_click(") {
+                seen += 1;
+                let has_name = |chain: &str| {
+                    chain.contains(".named(") || made.iter().any(|m| chain.contains(m))
+                };
+                let mut from = at;
+                let mut chain = chain_before(code, from);
+                // Inside `.when(on, |d| d.on_click(..))` the name is on what is outside.
+                while !has_name(chain) && !chain.contains(".id(") && from > chain.len() {
+                    from -= chain.len() + 1;
+                    chain = chain_before(code, from);
+                }
+                // The dark around a sheet, which Esc closes too, and the sheet itself.
+                let around = chain.contains(".id(\"veil\")") || chain.contains(".id(\"sheet\")");
+                if !around && !has_name(chain) {
+                    let line = code[..at].lines().count();
+                    nameless.push(format!("{}:{line}", path.display()));
+                }
+            }
+        }
+        assert!(seen > 90, "{seen}");
+        assert!(nameless.is_empty(), "without a name: {nameless:#?}");
+    }
 }

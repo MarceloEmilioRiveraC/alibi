@@ -1618,3 +1618,23 @@ impl Alibi {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_folder_of_projects_offers_them() {
+        let top = std::env::temp_dir().join(format!("alibi-projects-{}", std::process::id()));
+        let make = |name: &str| std::fs::create_dir_all(top.join(name)).unwrap();
+        ["shop/.git", "notes", "site/.git"].map(make);
+        let mut found = projects_in(&top);
+        found.sort();
+        let expected = [top.join("shop"), top.join("site")];
+        let inside = projects_in(&top.join("shop"));
+        std::fs::remove_dir_all(&top).unwrap();
+        assert_eq!(found, expected);
+        assert!(inside.is_empty(), "it is a project itself");
+    }
+}

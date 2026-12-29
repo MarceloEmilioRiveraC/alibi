@@ -17,13 +17,13 @@ use crate::ui::*;
 const SOON: Millis = 45_000;
 const LATER: Millis = 5 * 60_000;
 
+/// The address of one, and its checks if GitHub told.
+type Answer = (String, Option<Checks>);
+
 pub struct Pulls {
     known: HashMap<String, Checks>,
     asked: HashMap<String, Millis>,
-    news: (
-        mpsc::Sender<(String, Option<Checks>)>,
-        mpsc::Receiver<(String, Option<Checks>)>,
-    ),
+    news: (mpsc::Sender<Answer>, mpsc::Receiver<Answer>),
 }
 
 impl Default for Pulls {
