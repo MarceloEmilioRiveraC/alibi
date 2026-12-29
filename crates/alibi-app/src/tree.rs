@@ -65,6 +65,25 @@ impl Now {
         crew.fold(self.standing(lead), Standing::min)
     }
 
+    /// What the mark of a session says, except in Timeline, where each speaks for itself. Here it
+    /// speaks for everyone under it: who needs the user first, then what broke, and as long as
+    /// somebody works the rest can wait.
+    pub fn speaks(&self, lead: Id) -> Standing {
+        let family = self.family(lead);
+        let mut all = self.crew(lead).iter().chain([&lead]);
+        let works = all.any(|id| self.standing(*id) == Standing::Working);
+        match works && family > Standing::Failed {
+            true => Standing::Working,
+            false => family,
+        }
+    }
+
+    /// How a session and everyone under it stand, in numbers.
+    pub fn tally(&self, lead: Id) -> Vec<(Standing, usize)> {
+        let all = self.crew(lead).iter().chain([&lead]);
+        tally(all.map(|id| self.standing(*id)))
+    }
+
     /// The rows under a session: who has something for the user, the most urgent first, and how
     /// many more there are and how many of those work. While looking for something, who has it.
     pub fn shown(&self, lead: Id, found: impl Fn(Id) -> bool) -> (Vec<Id>, usize, usize) {
@@ -75,7 +94,8 @@ impl Now {
             crew.retain(|id| found(*id));
             crew.truncate(FEW);
         } else if all > FEW {
-            crew.retain(|id| self.standing(*id).is_pending());
+            // Proven work waits in Review, so in a big crew it is only counted.
+            crew.retain(|id| self.standing(*id) < Standing::Proven);
             crew.truncate(FEW);
         }
         let rest = self.crew(lead).iter().filter(|id| !crew.contains(id));
@@ -85,6 +105,22 @@ impl Now {
     }
 }
 
+/// How many stand each way, the most urgent first. What means the same to the user counts as one,
+/// and who is quiet does not count.
+pub fn tally(all: impl Iterator<Item = Standing>) -> Vec<(Standing, usize)> {
+    let mut found: BTreeMap<Standing, usize> = BTreeMap::new();
+    for standing in all {
+        let kind = match standing {
+            Standing::Quiet => continue,
+            Standing::Decides => Standing::Asks,
+            Standing::Outdated => Standing::Unproven,
+            other => other,
+        };
+        *found.entry(kind).or_default() += 1;
+    }
+    found.into_iter().collect()
+}
+
 pub struct Group {
     pub key: String,
     pub title: String,
@@ -92,7 +128,7 @@ pub struct Group {
     pub sessions: Vec<Id>,
     /// Older sessions that are not shown.
     pub more: usize,
-    pub working: usize,
+    pub tally: Vec<(Standing, usize)>,
     pub standing: Standing,
 }
 
@@ -198,7 +234,7 @@ impl Sorting<'_> {
             project: None,
             sessions,
             more,
-            working: all.iter().filter(|s| **s == Standing::Working).count(),
+            tally: tally(all.iter().copied()),
             standing: all.into_iter().min().unwrap_or(Standing::Quiet),
         }
     }
@@ -376,5 +412,36 @@ mod tests {
         assert_eq!((found.len(), rest), (2, 6));
         assert_eq!(now.family(40), Standing::Asks);
         assert_eq!(now.family(50), Standing::Quiet);
+    }
+
+    #[test]
+    fn a_session_speaks_for_everyone_under_it() {
+        let mut world = world();
+        world.apply(worker(41, 40, "", AgentState::Working));
+        world.apply(worker(42, 40, "", AgentState::Done));
+        world.apply(Change::Task(Task {
+            id: 420,
+            agent_id: 42,
+            title: String::new(),
+            created_at: 1,
+            finished_at: Some(2),
+            reviewed_at: None,
+            outcome: None,
+        }));
+        world.apply(Change::Claim(Claim {
+            id: 421,
+            task_id: 420,
+            text: "It works".into(),
+            source: ClaimSource::Agent,
+        }));
+        let now = Now::of(&world);
+        // Somebody still works, so what has no evidence can wait.
+        assert_eq!(now.speaks(40), Standing::Working);
+        let counts = [(Standing::Unproven, 1), (Standing::Working, 1)];
+        assert_eq!(now.tally(40), counts);
+        world.apply(worker(41, 40, "", AgentState::Closed));
+        assert_eq!(Now::of(&world).speaks(40), Standing::Unproven);
+        world.apply(worker(41, 40, "", AgentState::NeedsYou));
+        assert_eq!(Now::of(&world).speaks(40), Standing::Asks);
     }
 }

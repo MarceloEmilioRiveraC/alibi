@@ -410,7 +410,8 @@ impl Simulator {
             }
             if agent.parent_id.is_none() {
                 let usage = Usage {
-                    context_percent: Some(22. + (17 * index % 60) as f32),
+                    // One of them is almost full, to see how that looks.
+                    context_percent: Some([22., 86., 56., 73., 30.][index % 5]),
                     cost_usd: Some(1.18 + 0.9 * index as f32),
                     five_hour_percent: Some(62.),
                     five_hour_resets: Some(now + 96 * MINUTE),

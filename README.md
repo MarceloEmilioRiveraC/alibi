@@ -32,13 +32,17 @@ them in the clipboard, ready for a pull request. **Commit** saves the files of t
 with what was checked, and what was not, written in the message. Accepting or committing work that
 failed, or that nothing proves, takes a second press.
 
-<img src="docs/media/work.png" alt="Alibi's Work tab: on the left every session grouped by project, and on the right a thread for each agent, coloured by what it was doing" width="960">
+<img src="docs/media/work.png" alt="Alibi's Work tab: on the left every session grouped by project with a coloured mark for how it stands, and on the right what needs you, then one line for each session with its step, its agents and how full its context is" width="960">
 
 - **Where everything is.** Sessions are grouped by project, with the agents each one started
-  inside it, and what waits for you first. Pin, rename, archive or filter them, or press `N` to go
+  inside it, and what waits for you first. Each one has a mark with its colour: amber needs you,
+  blue is working, green is finished and proven, red failed. A session speaks for everyone under
+  it. Pin, rename, archive or filter them, or press `N` to go
   to the next one that needs you.
-- **Work you can see.** Every agent is a thread that grows while it works, coloured by what it was
-  doing. When it ends you get its picture, what it says works and what is left for you.
+- **Work you can see.** One line for each session: the step it is on, how many of its agents work or
+  need you, and how full its context is. Open it to see every agent as a thread that grows while it
+  works, coloured by what it was doing. When it ends you get its picture, what it says works and
+  what is left for you.
 - **The result, not the process.** Work ends with a few points: what works now, what is left for
   you, what was not checked. If a page changed, Alibi opens it in a hidden browser, uses it as the
   agent asked and films it. If there is a decision to make, you get the options with the one the
@@ -53,11 +57,13 @@ failed, or that nothing proves, takes a second press.
   like anyone else's.
 - **It calls you.** While you do something else, Alibi waits beside the clock and tells you when an
   agent asks or a session ends. Close the window and the agents go on, if you want.
-- **What it costs.** How full the context of each Claude Code session is, about what it has cost, and
+- **What it costs.** How full the context of each Claude Code session is, as a ring beside its name
+  that takes a colour when it is almost full, about what it has cost, and
   how much is left of your 5 hour and weekly limits.
 - **A copy of the project for each session.** Two sessions on the same code do not step on each other:
   each one can have its own branch and folder.
-- **Your services.** Which of the project's servers are up, on which port, and how fast they answer.
+- **Your services.** Which of the project's servers are up, on which port, and whether one is slow to
+  answer.
 - **A timeline** you can play back, to see who did what and when, with a mark where you left and a
   list of what was asked, finished and failed since.
 - **Other agents can look in.** A session in another app can ask Alibi what is going on, if you

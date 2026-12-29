@@ -1,9 +1,11 @@
 //! One picture of who talks to whom, for whoever opens Alibi and wonders where to begin.
 
+use alibi_core::Standing;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::Alibi;
+use crate::sidebar::standing_mark;
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
@@ -29,6 +31,16 @@ const STEPS: [(&[&str], &str, &str); 4] = [
         "You look at the result",
         "What works, what is missing, a recording, and one question if it needs you. Then you accept it.",
     ),
+];
+
+/// The marks beside every session and agent.
+const MARKS: [(Standing, &str); 6] = [
+    (Standing::Asks, "It needs you"),
+    (Standing::Working, "It is working"),
+    (Standing::Proven, "Finished and proven"),
+    (Standing::Unproven, "Finished, without evidence"),
+    (Standing::Failed, "Something failed"),
+    (Standing::Quiet, "Nothing to do"),
 ];
 
 impl Alibi {
@@ -91,6 +103,25 @@ impl Alibi {
                                     .child(div().text_color(p.muted).child(text)),
                             )
                     }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(20.))
+                    .gap_y(px(8.))
+                    .mt(px(24.))
+                    .pt(px(16.))
+                    .border_t_1()
+                    .border_color(p.line)
+                    .children(MARKS.map(|(standing, text)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(standing_mark(standing, &p))
+                            .child(text)
+                    })),
             )
             .child(
                 div().flex().justify_end().mt(px(22.)).child(

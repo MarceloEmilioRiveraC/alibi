@@ -170,7 +170,10 @@ impl Alibi {
                                         .child(page_title(&title))
                                         .child(self.standing_line(&places.join(", "), cx)),
                                 )
-                                .when(!open.is_empty() && !narrow, |d| d.child(self.legend(cx))),
+                                // The colours of the threads, while there are threads to read.
+                                .when(self.shows_threads(&open) && !narrow, |d| {
+                                    d.child(self.legend(cx))
+                                }),
                         )
                         .children(self.who_waits(&waiting, cx))
                         .child(self.woven(&open, narrow, cx))
@@ -441,7 +444,8 @@ impl Alibi {
                                                 .collect::<Vec<_>>()
                                                 .join(", "),
                                         ),
-                                    ),
+                                    )
+                                    .children(self.spent(id, &p)),
                                 )
                                 .child(if self.is_worker(id) {
                                     button("write", "back", "Write to it", "", false, &p).on_click(

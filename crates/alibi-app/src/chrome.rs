@@ -1,6 +1,7 @@
 //! The bars around the content: title, views, window buttons, servers and usage.
 
-use alibi_core::Millis;
+use alibi_core::{Id, Millis};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -13,7 +14,10 @@ use crate::theme::*;
 use crate::ui::*;
 
 /// From here a limit is worth a colour, and when it comes back.
-const NEAR: f32 = 80.;
+pub const NEAR: f32 = 80.;
+
+/// Milliseconds from which a server is slow to answer.
+const SLOW: u32 = 500;
 
 /// How full something is, as a small bar.
 pub fn meter(percent: f32, wide: f32, color: Hsla, p: &Palette) -> Div {
@@ -27,7 +31,74 @@ pub fn meter(percent: f32, wide: f32, color: Hsla, p: &Palette) -> Div {
         .child(div().h_full().w(relative(part)).rounded_full().bg(color))
 }
 
+/// The same as a ring, for where a bar does not fit.
+fn ring(percent: f32, side: f32, color: Hsla, p: &Palette) -> Canvas<()> {
+    // A whole turn ends where it begins, and an arc like that is not drawn.
+    let part = (percent / 100.).clamp(0., 0.999);
+    let (track, wide) = (p.muted.opacity(0.28), px(2.));
+    let drawn = canvas(
+        |_, _, _| (),
+        move |area, _, window, _| {
+            let radius = area.size.width / 2.;
+            window.paint_quad(quad(
+                area,
+                radius,
+                transparent_black(),
+                wide,
+                track,
+                BorderStyle::Solid,
+            ));
+            if part <= 0. {
+                return;
+            }
+            let (middle, reach) = (area.center(), radius - wide / 2.);
+            let turn = part * std::f32::consts::TAU;
+            let end = point(middle.x + reach * turn.sin(), middle.y - reach * turn.cos());
+            let mut arc = PathBuilder::stroke(wide);
+            arc.move_to(point(middle.x, middle.y - reach));
+            arc.arc_to(point(reach, reach), px(0.), part > 0.5, true, end);
+            if let Ok(arc) = arc.build() {
+                window.paint_path(arc, color);
+            }
+        },
+    );
+    drawn.size(px(side)).flex_none()
+}
+
 impl Alibi {
+    /// How full the memory of a session that is open is, if its program says.
+    pub fn context(&self, id: Id) -> Option<f32> {
+        let used = self.world.usage(id).context_percent?;
+        // Some models report more than there is, for a moment.
+        self.is_open(id).then_some(used.min(100.))
+    }
+
+    /// The same as a small ring, with the number beside it or when the pointer is on it. It
+    /// takes a colour only when it is about to matter.
+    pub fn context_ring(&self, id: Id, number: bool, p: &Palette) -> Option<Stateful<Div>> {
+        let used = self.context(id)?;
+        let near = used >= NEAR;
+        let color = if near { p.warn } else { p.muted };
+        let mut text = format!("Context {used:.0} % used");
+        if near {
+            text = format!("{text}. {}", crate::agents::NEARLY_FULL);
+        }
+        let text = SharedString::from(text);
+        Some(
+            div()
+                .id(("context", id as u64))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(12.))
+                .text_color(color)
+                .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+                .child(ring(used, 12., color, p))
+                .when(number || near, |d| d.child(format!("{used:.0} %"))),
+        )
+    }
+
     pub fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let side = self.side_width(window) > 0.;
@@ -320,7 +391,9 @@ impl Alibi {
                     .children(servers.into_iter().take(6).map(|s| {
                         let color = if s.healthy { p.muted } else { p.bad };
                         let detail = match (s.healthy, s.latency_ms, s.stopped_at) {
-                            (true, Some(ms), _) => format!(":{}, {ms} ms", s.port),
+                            // How fast it answers is news only when it is slow.
+                            (true, Some(ms), _) if ms >= SLOW => format!(":{}, {ms} ms", s.port),
+                            (true, ..) => format!(":{}", s.port),
                             (_, _, Some(at)) => format!("stopped {}", ago(at, self.now)),
                             _ => format!(":{}, no answer", s.port),
                         };

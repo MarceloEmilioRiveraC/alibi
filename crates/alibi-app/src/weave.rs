@@ -1,6 +1,7 @@
 //! The work of a whole crew at a glance: one thin thread for each agent, all on the same clock.
 //! Where the colours change together, something happened.
 
+use std::cmp::Reverse;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use gpui_kit::*;
 
 use crate::app::Alibi;
 use crate::motion::{arrive, draw_strip, rise, together};
+use crate::sidebar::{standing_mark, tally_marks, tally_words};
 use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
@@ -19,9 +21,8 @@ use crate::work::steps_bar;
 
 /// How many pieces the time is cut in, at most.
 const SLOTS: i64 = 84;
-/// Threads of a session when it is the only one, when it leads the page and when it is one more.
-/// The rest is a number.
-const THREADS: [usize; 3] = [40, 14, 8];
+/// Threads of a session when it is the only one, and when there are others. The rest is a number.
+const THREADS: [usize; 2] = [40, 14];
 const MINUTE: Millis = 60_000;
 
 /// What an agent did most in a stretch of time.
@@ -295,148 +296,149 @@ impl Alibi {
             }))
     }
 
-    /// The sessions that are open: the biggest one across the page, the others side by side.
+    /// Whether the threads or the result of a session are on the page. What it left is worth a
+    /// look at once. What it is doing, only for whoever wants to know.
+    fn is_spread(&self, lead: &Agent) -> bool {
+        let ended = self.world.result(lead.id).is_some() && !lead.state.is_live();
+        self.is_unfolded(&format!("w {}", lead.id), ended)
+    }
+
+    pub fn shows_threads(&self, leads: &[&Agent]) -> bool {
+        let live = leads.iter().filter(|a| a.state.is_live());
+        live.into_iter().any(|a| self.is_spread(a))
+    }
+
+    /// The sessions that are open, one under the other: who needs the user first, then the biggest.
     pub fn woven(&self, leads: &[&Agent], narrow: bool, cx: &mut Context<Self>) -> Div {
         let span = self.shared_span(leads);
         let mut leads = leads.to_vec();
-        leads.reverse();
-        let size = |a: &&Agent| self.now_all.crew(a.id).len();
-        if let Some(most) = leads.iter().map(size).max()
-            && let Some(at) = leads.iter().position(|a| size(a) == most)
-        {
-            let first = leads.remove(at);
-            leads.insert(0, first);
-        }
-        let [alone, leading, other] = THREADS;
-        let most = if leads.len() == 1 { alone } else { leading };
-        let mut cards = leads.iter().enumerate();
-        let first = cards
-            .next()
-            .map(|(i, a)| self.session_card(a, span, (i, most), true, cx));
-        let rest: Vec<AnyElement> = cards
-            .map(|(i, a)| self.session_card(a, span, (i, other), narrow, cx))
+        leads.sort_by_key(|a| {
+            let calm = self.now_all.speaks(a.id) > Standing::Failed;
+            let crew = self.now_all.crew(a.id).len();
+            (calm, Reverse(crew), Reverse(a.id))
+        });
+        let most = THREADS[usize::from(leads.len() > 1)];
+        let rows = leads.iter().enumerate();
+        let rows: Vec<AnyElement> = rows
+            .map(|(i, a)| self.session_card(a, span, (i, most), narrow, cx))
             .collect();
-        div().children(first).child(
-            div()
-                .grid()
-                .grid_cols(if narrow { 1 } else { 2 })
-                .gap_x(px(36.))
-                .children(rest),
-        )
+        div().mt(px(20.)).children(rows)
     }
 
+    /// One line for a session: how it stands, the step it is on, who works in it, how full its
+    /// memory is and since when. Under it, for whoever asks, a thread for each agent.
     fn session_card(
         &self,
         lead: &Agent,
         span: Span,
         (index, most): (usize, usize),
-        wide: bool,
+        narrow: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx);
         let id = lead.id;
         let plan = self.world.plan(id);
         let result = self.world.result(id).filter(|_| !lead.state.is_live());
-        let step = self.world.current_step(id).map(|(_, s)| s.text.clone());
+        let speaks = self.now_all.speaks(id);
+        let (spread, key) = (self.is_spread(lead), format!("w {id}"));
+        let (word, color) = match result.map(|t| self.world.verdict(t)) {
+            Some(_) if self.world.decision(id).is_some() => (Some("Asks you".into()), p.warn),
+            Some(v) => (Some(verdict_word(v).into()), p.words(v)),
+            None => (self.progress(id), p.muted),
+        };
+        let doing = match result {
+            Some(_) => String::new(),
+            None => self.doing_now(lead),
+        };
+        let tally = self.now_all.tally(id);
+        let time = lasted(lead.ended_at.unwrap_or(self.now) - lead.started_at);
+        let said = format!("{}, {}. Open", lead.name, tally_words(&tally));
         let head = div()
             .id(("work", id as u64))
-            .named(format!("{}, open", lead.name), &p)
-            .rounded(px(6.))
+            .named(said, &p)
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .mx(px(-10.))
+            .px(px(10.))
+            .py(roomy(7.))
+            .rounded(px(7.))
             .cursor_pointer()
+            .hover(|s| s.bg(p.hover))
+            .child(standing_mark(speaks, &p))
             .child(
                 div()
-                    .flex()
-                    .items_baseline()
-                    .justify_between()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(17.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(lead.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .gap(px(5.))
-                            .text_color(p.muted)
-                            .map(|d| match result.map(|t| self.world.verdict(t)) {
-                                Some(_) if self.world.decision(id).is_some() => {
-                                    d.child(div().text_color(p.warn).child("Asks you"))
-                                }
-                                Some(v) => {
-                                    d.child(div().text_color(p.words(v)).child(verdict_word(v)))
-                                }
-                                None => d.children(self.progress(id)),
-                            })
-                            .when(wide && result.is_none(), |d| {
-                                d.children(step.clone().map(|text| {
-                                    div()
-                                        .max_w(px(420.))
-                                        .truncate()
-                                        .text_color(p.text)
-                                        .child(text)
-                                }))
-                            }),
-                    ),
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(lead.name.clone()),
             )
-            .when(!plan.is_empty(), |d| {
-                d.child(div().pt(px(9.)).child(steps_bar(plan, &p)))
-            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(p.muted)
+                    .when(!narrow, |d| d.child(doing)),
+            )
+            .children(word.map(|word| div().flex_none().text_color(color).child(word)))
+            .child(tally_marks(&tally, &p))
+            .children(self.context_ring(id, true, &p))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(64.))
+                    .text_right()
+                    .text_size(px(12.))
+                    .text_color(p.muted)
+                    .child(time),
+            )
+            .child(
+                div()
+                    .id(("spread", id as u64))
+                    .named(
+                        match (spread, result.is_some()) {
+                            (true, _) => "Show less of it",
+                            (false, true) => "Show its result",
+                            (false, false) => "Show what each agent does",
+                        },
+                        &p,
+                    )
+                    .aria_expanded(spread)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.))
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(p.line))
+                    .child(icon(if spread { "down" } else { "right" }, 12., p.muted))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.fold(key.clone(), !spread, cx)
+                    })),
+            )
             .on_click(cx.listener(move |this, _, _, cx| this.open_work(id, cx)));
         let card = div()
             .flex()
             .flex_col()
             .min_w_0()
-            .gap(px(11.))
-            .pt(px(26.))
-            .child(head)
-            .map(|d| match result {
-                Some(task) => d.child(self.finished_card(task, cx)),
-                None => d
-                    .child(self.weave(lead, span, most, cx))
-                    .child(self.people_line(lead, step.filter(|_| !wide), &p)),
+            .gap(px(5.))
+            .py(roomy(5.))
+            .when(index > 0, |d| d.border_t_1().border_color(p.line))
+            .child(in_sight(head))
+            .when(!plan.is_empty(), |d| {
+                d.child(div().pl(px(26.)).pb(px(5.)).child(steps_bar(plan, &p)))
+            })
+            .when(spread, |d| {
+                let inside = match result {
+                    Some(task) => self.finished_card(task, cx),
+                    None => self.weave(lead, span, most, cx),
+                };
+                d.child(inside.pl(px(26.)).pt(px(6.)).pb(px(12.)))
             });
         arrive(card, ("work-in", id as u64), index, point(px(0.), px(12.))).into_any_element()
-    }
-
-    /// "Close the weak ones. 13 working, 2 finished"
-    fn people_line(&self, lead: &Agent, step: Option<String>, p: &Palette) -> Div {
-        let crew = self.now_all.crew(lead.id).iter();
-        let states: Vec<AgentState> = crew
-            .filter_map(|id| Some(self.world.agents.get(id)?.state))
-            .collect();
-        let of = |f: fn(AgentState) -> bool| states.iter().filter(|s| f(**s)).count();
-        let working = of(|s| matches!(s, AgentState::Working | AgentState::Starting));
-        let people: Vec<String> = [(working, "working"), (of(|s| !s.is_live()), "finished")]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, what)| format!("{n} {what}"))
-            .collect();
-        let time = lasted(lead.ended_at.unwrap_or(self.now) - lead.started_at);
-        let text = match people.is_empty() {
-            true => self.doing_now(lead),
-            false => people.join(", "),
-        };
-        div()
-            .flex()
-            .justify_between()
-            .gap(px(12.))
-            .text_size(px(12.))
-            .text_color(p.muted)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(match step.filter(|_| !people.is_empty()) {
-                        Some(step) => format!("{step}. {text}"),
-                        None => text,
-                    }),
-            )
-            .child(div().flex_none().child(format!("{time} so far")))
     }
 
     /// The newest thing to look at of a finished task, and whether it is a film.
