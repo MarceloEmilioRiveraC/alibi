@@ -1233,7 +1233,7 @@ impl Alibi {
             .id(id)
             .named(label.to_string(), p)
             .aria_selected(on)
-            .px(px(12.))
+            .px(px(11.))
             .py(px(5.))
             .rounded(px(7.))
             .border_1()
@@ -1336,8 +1336,9 @@ impl Alibi {
                 .child(said)
                 .child(
                     button("connect", "plus", &label, "", true, p).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                        move |this, e, window, cx| {
                             this.connect(program, cx);
+                            this.back_to_name(e, window, cx);
                             cx.notify();
                         },
                     )),
@@ -1464,11 +1465,12 @@ impl Alibi {
                                     .text_color(p.muted)
                                     .child(f.display().to_string()),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, e, window, cx| {
                                 if let Some(Overlay::New { folder, inside, .. }) = &mut this.overlay {
                                     *folder = Some(f.clone());
                                     *inside = projects_in(&f);
                                 }
+                                this.back_to_name(e, window, cx);
                                 cx.notify();
                             }))
                     }),

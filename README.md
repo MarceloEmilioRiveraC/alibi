@@ -117,6 +117,8 @@ To look around first, `alibi.exe --demo 30` opens a made-up project with 30 agen
 
 ### Which programs
 
+<img src="docs/media/programs.webp" alt="Codex, OpenCode, Grok and Gemini opened one after the other from New session, working at the same time in one window, and the Usage panel with all of them" width="960">
+
 | | Claude Code | Codex | OpenCode | Grok | Gemini |
 |---|---|---|---|---|---|
 | Its own terminal, commands and subagents | yes | yes | yes | yes | yes |
@@ -128,10 +130,11 @@ To look around first, `alibi.exe --demo 30` opens a made-up project with 30 agen
 
 - **Codex** asks once whether it may run the hooks of Alibi. They are how Alibi sees what it does.
 - **Grok** and **Gemini** need a click on *Connect* the first time: Alibi writes two files in the folder of
-  that program, and adds them to Gemini as an extension. They do nothing in the sessions you open
-  outside Alibi.
-- Tried with a real account: Claude Code. Codex, Grok and Gemini were tried with their real programs and a
-  made-up model, and OpenCode with one of its free models. If something does not work,
+  that program, and adds them to Gemini as an extension. In the sessions you open outside Alibi they tell
+  nothing, but Gemini still runs them, and each of its steps takes about a second more.
+- **OpenCode** works in version 1 and in version 2.
+- Tried with a real account: Claude Code. Codex, OpenCode 2, Grok and Gemini were tried with their real
+  programs and a made-up model, and OpenCode 1 with one of its free models. If something does not work,
   [tell us](https://github.com/MarceloEmilioRiveraC/alibi/issues).
 
 Each program is one file or folder in `crates/alibi-agents/src/programs`, and nothing else in Alibi knows them
