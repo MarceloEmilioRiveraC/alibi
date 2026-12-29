@@ -234,6 +234,7 @@ impl Alibi {
             model: Some(s.model.clone()).filter(|m| !m.is_empty()),
             prompt: Some(s.task.clone()),
             phone: s.phone,
+            chrome: false,
             effort: s.effort.clone(),
             again: None,
         };

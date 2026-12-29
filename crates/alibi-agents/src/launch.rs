@@ -12,6 +12,8 @@ pub struct ClaudeOptions {
     /// The name it has on the phone of the user, who can go on with it from there. It goes
     /// through the servers of Anthropic, so `None` keeps the session on this computer.
     pub phone: Option<String>,
+    /// With the Chrome of the user, through the Claude extension.
+    pub chrome: bool,
     /// How long it thinks. Empty is what Claude Code does by itself.
     pub effort: String,
     /// What the user wants every agent to know.
@@ -99,6 +101,9 @@ pub fn claude(options: ClaudeOptions) -> LaunchPlan {
     }
     if let Some(line) = options.status_line {
         settings["statusLine"] = line;
+    }
+    if options.chrome {
+        args.push("--chrome".into());
     }
     let settings_json = settings.to_string();
     LaunchPlan {

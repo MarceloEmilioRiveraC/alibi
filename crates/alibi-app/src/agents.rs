@@ -329,6 +329,7 @@ impl Alibi {
             model: Some(a.model).filter(|m| !m.is_empty()),
             prompt,
             phone: self.settings.phone,
+            chrome: false,
             effort: String::new(),
             again: Some(id),
         };

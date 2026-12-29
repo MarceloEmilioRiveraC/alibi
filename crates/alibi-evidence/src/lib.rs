@@ -1,6 +1,7 @@
 //! How Alibi gets its own proof: what the files look like now, which commands check
 //! something, and running them again.
 
+pub mod browser;
 pub mod checkpoint;
 mod command;
 mod commit;

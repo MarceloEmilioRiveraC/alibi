@@ -84,6 +84,8 @@ pub enum View {
     Review,
     Agents,
     Timeline,
+    /// Only while a page is open.
+    Browser,
 }
 
 impl View {
@@ -95,6 +97,7 @@ impl View {
             View::Review => "Review",
             View::Agents => "Agents",
             View::Timeline => "Timeline",
+            View::Browser => "Browser",
         }
     }
 
@@ -206,6 +209,7 @@ pub struct Alibi {
     pub replied_at: Millis,
     pub pulls: crate::pulls::Pulls,
     pub outside: crate::elsewhere::Outside,
+    pub web: Option<Entity<crate::web::Web>>,
     /// The button that answers what an agent asks.
     pub to_answer: FocusHandle,
     /// Answers that go in a moment, so there is time to change them, and since when.
@@ -276,6 +280,7 @@ impl Alibi {
                     let news = this.listen() | this.answer_door(cx) | this.hear_elsewhere();
                     heard |= news;
                     this.hear_tray(window, cx);
+                    this.rest_web(cx);
                     unseen |= news;
                     // The first news shows at once. A stream of them, a few times a second.
                     if unseen && turn - seen >= CALM {
@@ -393,6 +398,7 @@ impl Alibi {
             picked: HashMap::new(),
             pulls: Default::default(),
             outside: Default::default(),
+            web: None,
             replied_at: 0,
             unsent: HashMap::new(),
             remarks: words.remarks.iter().cloned().collect(),
@@ -434,6 +440,7 @@ impl Alibi {
                 model: options.model.clone(),
                 prompt: options.prompt.clone(),
                 phone: false,
+                chrome: false,
                 effort: String::new(),
                 again: None,
             };
@@ -509,6 +516,10 @@ impl Alibi {
 
     /// Whether what is pressed goes to a program, and is not a shortcut.
     fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        // Every letter is for the page or for its address.
+        if self.view == View::Browser {
+            return true;
+        }
         let terminal = self.terminal.filter(|_| self.view == View::Agents);
         let terminal = terminal.and_then(|id| self.live.get(&id));
         terminal.is_some_and(|l| l.terminal.read(cx).focus.is_focused(window))
@@ -847,6 +858,10 @@ impl Alibi {
             View::Review => self.review(window, cx).into_any_element(),
             View::Agents => self.agents_view(window, cx).into_any_element(),
             View::Timeline => self.timeline_view(window, cx).into_any_element(),
+            View::Browser => match &self.web {
+                Some(web) => web.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
         }
     }
 }

@@ -817,6 +817,7 @@ impl Alibi {
                         prompt: None,
                         // Only the user takes a session out of this computer.
                         phone: false,
+                        chrome: false,
                         effort: String::new(),
                         again: None,
                     },

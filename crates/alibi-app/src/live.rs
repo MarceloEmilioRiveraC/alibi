@@ -123,6 +123,8 @@ pub struct Start {
     pub prompt: Option<String>,
     /// Also on the phone of the user.
     pub phone: bool,
+    /// With the Chrome of the user, where they are signed in.
+    pub chrome: bool,
     /// Empty for what Claude Code does by itself.
     pub effort: String,
     /// Continue this closed session instead of starting one.
@@ -198,6 +200,7 @@ impl Alibi {
         let plan = claude(ClaudeOptions {
             resume,
             model: start.model.clone(),
+            chrome: start.chrome,
             phone: start.phone.then(|| match (&old, start.name.trim()) {
                 (Some(old), _) => old.name.clone(),
                 (None, "") => folder_name(&start.folder),
@@ -807,7 +810,8 @@ impl Alibi {
         self.keys_for = (self.view, terminal);
         let focus = match terminal.and_then(|id| self.live.get(&id)) {
             Some(live) => live.terminal.read(cx).focus.clone(),
-            None => self.focus.clone(),
+            None => (self.web_focus(cx).filter(|_| self.view == View::Browser))
+                .unwrap_or_else(|| self.focus.clone()),
         };
         focus.focus(window, cx);
     }

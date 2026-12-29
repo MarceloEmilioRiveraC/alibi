@@ -101,6 +101,8 @@ impl Alibi {
 
     pub fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let mut views = View::ALL.to_vec();
+        views.extend(self.web.is_some().then_some(View::Browser));
         let side = self.side_width(window) > 0.;
         let waiting = self.waiting_for_you().len();
         let project = match self.world.projects.len() {
@@ -207,20 +209,20 @@ impl Alibi {
             .child(self.places.glide(
                 "views",
                 div().flex().h_full(),
-                View::ALL.iter().position(|v| *v == self.view),
+                views.iter().position(|v| *v == self.view),
                 |line, at| {
                     line.w(at.size.width)
                         .h(at.size.height)
                         .border_b_2()
                         .border_color(p.text)
                 },
-                View::ALL.map(|view| {
+                views.clone().into_iter().map(|view| {
                     let on = self.view == view;
                     let total = match view {
                         View::Work => 0,
                         View::Review => self.world.review_queue().len(),
                         View::Agents => self.family_order(Filter::All).len(),
-                        View::Timeline => 0,
+                        View::Timeline | View::Browser => 0,
                     };
                     div()
                         .id(view.label())
@@ -249,6 +251,21 @@ impl Alibi {
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(p.muted)
                                     .child(total.to_string()),
+                            )
+                        })
+                        .when(view == View::Browser, |t| {
+                            t.child(
+                                div()
+                                    .id("close-page")
+                                    .named("Close the browser", &p)
+                                    .p(px(3.))
+                                    .rounded(px(5.))
+                                    .hover(|s| s.bg(p.hover))
+                                    .child(icon("close", 11., p.muted))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.stop_browsing(cx);
+                                    })),
                             )
                         })
                         .on_click(cx.listener(move |this, _, _, cx| this.open_tab(view, cx)))
@@ -408,9 +425,9 @@ impl Alibi {
                             .hover(|s| s.text_color(p.text))
                             .on_click(cx.listener({
                                 let place = format!("http://localhost:{}", s.port);
-                                move |this, _, _, cx| {
+                                move |this, _, window, cx| {
                                     if !this.is_demo() {
-                                        cx.open_url(&place);
+                                        this.browse(Some(&place), window, cx);
                                     }
                                 }
                             }))

@@ -755,7 +755,7 @@ impl Alibi {
                 &p,
             ))
             .child(Self::choice(
-                "Everything stays on this computer",
+                "Your history stays on this computer",
                 &self.data.display().to_string(),
                 button("folder", "folder", "Open the folder", "", false, &p)
                     .on_click(move |_, _, cx| cx.reveal_path(&folder)),
@@ -764,7 +764,7 @@ impl Alibi {
             .child(
                 Self::choice(
                     "Forget everything",
-                    "Sessions, evidence and pictures. Your projects and your settings stay",
+                    "Sessions, evidence, pictures, copies of files and what the browser here knows. Your projects and your settings stay",
                     button(
                         "forget",
                         "failed",
@@ -785,6 +785,7 @@ impl Alibi {
                                     recorder.wipe();
                                 }
                                 this.forget_copies();
+                                this.forget_web(cx);
                                 this.close_overlay(window, cx);
                             }
                         }

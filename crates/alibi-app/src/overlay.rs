@@ -41,6 +41,7 @@ pub enum Overlay {
         leader: usize,
         own_copy: bool,
         phone: bool,
+        chrome: bool,
         /// The projects in the folder, when it is not one itself.
         inside: Vec<PathBuf>,
         /// They pressed Start and there was nothing to start with.
@@ -126,6 +127,7 @@ enum Run {
     New,
     Settings(Page),
     How,
+    Browse,
     Theme(&'static str),
     /// Something to do with the work on the page.
     Do(Deed),
@@ -337,6 +339,12 @@ impl Alibi {
             };
             items.push(item(icon, label, key, Run::Settings(page)));
         }
+        items.push(item(
+            "window",
+            "Open a page in Alibi",
+            String::new(),
+            Run::Browse,
+        ));
         items.push(item("question", "How it works", String::new(), Run::How));
         for name in names() {
             items.push(item(
@@ -438,6 +446,7 @@ impl Alibi {
             Run::View(view) => self.open_tab(view, cx),
             Run::New => self.new_session(window, cx),
             Run::Settings(page) => self.open_settings(page, window, cx),
+            Run::Browse => self.browse(None, window, cx),
             Run::How => self.open_how(cx),
             Run::Theme(name) => self.set_theme(name, cx),
             Run::Do(deed) => match deed {
@@ -503,6 +512,7 @@ impl Alibi {
             leader: self.settings.leader.min(LEADERS.len() - 1),
             own_copy: self.settings.own_copy,
             phone: self.settings.phone,
+            chrome: false,
             inside: folder.as_deref().map(projects_in).unwrap_or_default(),
             empty: false,
             task: cx.new(|cx| {
@@ -554,6 +564,7 @@ impl Alibi {
             leader,
             own_copy,
             phone,
+            chrome,
             empty,
             task,
             when,
@@ -569,7 +580,7 @@ impl Alibi {
         };
         // Without git there is nothing to copy from, and the sheet says so.
         let own_copy = *own_copy && in_git(&folder);
-        let (effort, phone) = (EFFORTS[*effort].1.to_string(), *phone);
+        let (effort, phone, chrome) = (EFFORTS[*effort].1.to_string(), *phone, *chrome);
         if *leader > 0 {
             let words = task.clone();
             let task = task.read(cx).value().trim().to_string();
@@ -629,6 +640,7 @@ impl Alibi {
             model: MODELS[*model].1.map(Into::into),
             prompt: None,
             phone,
+            chrome,
             effort,
             again: None,
         };
@@ -980,6 +992,7 @@ impl Alibi {
                 leader,
                 own_copy,
                 phone,
+                chrome,
                 inside,
                 empty,
                 task,
@@ -988,7 +1001,7 @@ impl Alibi {
                 hour,
                 ..
             } => {
-                let how = (*model, *effort, *own_copy, *phone);
+                let how = (*model, *effort, *own_copy, (*phone, *chrome));
                 let who = (*leader, task, *empty);
                 let when = (*when, *day, hour);
                 let new = self.draw_new(name, (folder.as_ref(), inside), how, who, when, cx);
@@ -1196,7 +1209,7 @@ impl Alibi {
         &self,
         name: &Entity<InputState>,
         (folder, inside): (Option<&PathBuf>, &[PathBuf]),
-        (model, effort, own_copy, phone): (usize, usize, bool, bool),
+        (model, effort, own_copy, (phone, chrome)): (usize, usize, bool, (bool, bool)),
         (leader, task, empty): (usize, &Entity<TextareaState>, bool),
         (when, day, hour): (usize, usize, &Entity<InputState>),
         cx: &mut Context<Self>,
@@ -1460,6 +1473,20 @@ impl Alibi {
                     phone.into_any_element(),
                     "On your phone too",
                     "Follow and answer it in the Claude app. It goes through Anthropic\u{2019}s servers",
+                ))
+            })
+            .when(leader == 0 && when == 0, |d| {
+                let chrome = switch("chrome", "With your own Chrome", chrome, &p);
+                let chrome = chrome.on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(Overlay::New { chrome, .. }) = &mut this.overlay {
+                        *chrome ^= true;
+                    }
+                    cx.notify();
+                }));
+                d.child(option(
+                    chrome.into_any_element(),
+                    "With your own Chrome",
+                    "It can use pages where you are signed in. Chrome needs the Claude extension",
                 ))
             });
         // Always in sight, however short the window is.

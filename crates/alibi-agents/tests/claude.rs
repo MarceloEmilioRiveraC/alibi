@@ -88,6 +88,7 @@ fn run(folder: &Path, reply: Reply) -> Value {
         resume: None,
         model: Some("claude-haiku-4-5".into()),
         phone: None,
+        chrome: false,
         effort: String::new(),
         instructions: String::new(),
         hook_url: receiver.url().into(),
