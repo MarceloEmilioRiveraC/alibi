@@ -212,6 +212,7 @@ pub struct Alibi {
     /// Those of the schedule that wait for their copy of the project.
     pub beginning: std::collections::BTreeSet<Id>,
     pub pulls: crate::pulls::Pulls,
+    pub limits: crate::limits::Limits,
     pub outside: crate::elsewhere::Outside,
     pub web: Option<Entity<crate::web::Web>>,
     /// The button that answers what an agent asks.
@@ -306,6 +307,7 @@ impl Alibi {
                     if every(60) {
                         this.look_for_servers();
                         this.look_at_pulls();
+                        this.look_at_limits(this.crew.uses_account());
                         this.look_at_open_task();
                     }
                     if !every(5) {
@@ -401,6 +403,7 @@ impl Alibi {
             to_answer: cx.focus_handle(),
             picked: HashMap::new(),
             pulls: Default::default(),
+            limits: Default::default(),
             outside: Default::default(),
             web: None,
             replied_at: 0,
@@ -453,6 +456,10 @@ impl Alibi {
             // Once the history is here, so that the folder keeps its project.
             this.opening = Some(start);
         }
+        if options.demo > 0 {
+            this.settings.blocks = crate::lessons::made_up();
+        }
+        this.share_blocks();
         this.set_behind(window, cx);
         if options.demo > 0 {
             // To show what coming back looks like.
@@ -512,6 +519,10 @@ impl Alibi {
         self.claim = index;
         self.run = 0;
         self.line = None;
+        // Whoever presses a claim wants to see its proof.
+        if !self.settings.proof_shown {
+            self.change(|s| s.proof_shown = true, cx);
+        }
         cx.notify();
     }
 
@@ -781,6 +792,8 @@ impl Alibi {
 pub enum Edge {
     Side,
     About,
+    /// Between a finished work and its proof.
+    Proof,
 }
 
 impl Alibi {
@@ -791,16 +804,17 @@ impl Alibi {
         let id = match edge {
             Edge::Side => "side-edge",
             Edge::About => "about-edge",
+            Edge::Proof => "proof-edge",
         };
-        div().flex_none().relative().w_0().h_full().child(
+        div().flex_none().relative().w_0().child(
             div()
                 .id(id)
                 .absolute()
                 .top_0()
                 // The page is drawn over what is on its side.
                 .left(px(-6.))
+                .bottom_0()
                 .w(px(8.))
-                .h_full()
                 .occlude()
                 .cursor_col_resize()
                 .when(held, |d| d.bg(p.info))
@@ -816,6 +830,7 @@ impl Alibi {
                                 |s| match edge {
                                     Edge::Side => s.side = usual.side,
                                     Edge::About => s.about = usual.about,
+                                    Edge::Proof => s.proof = usual.proof,
                                 },
                                 cx,
                             );
@@ -838,10 +853,15 @@ impl Alibi {
             f32::from(e.position.x) / unit,
             f32::from(window.viewport_size().width) / unit,
         );
+        let side = self.side_width(window);
         let s = &mut self.settings;
         match edge {
             Edge::Side => s.side = at.clamp(WIDTHS.0, WIDTHS.1.min(all * 0.45)),
             Edge::About => s.about = (all - at).clamp(300., (all * 0.5).max(300.)),
+            Edge::Proof => {
+                let page = all - side;
+                s.proof = ((all - at) / page.max(1.)).clamp(0.25, 0.7);
+            }
         }
         cx.notify();
     }
@@ -1071,7 +1091,11 @@ impl Render for Alibi {
                                     .top_0()
                                     .left_0()
                                     .h_full()
-                                    .w(relative(if self.task.is_some() { 0.52 } else { 1. }))
+                                    .w(relative(if self.task.is_some() {
+                                        1. - self.proof_part()
+                                    } else {
+                                        1.
+                                    }))
                                     .child(s)
                             })),
                     ),

@@ -73,9 +73,15 @@ failed, or that nothing proves, takes a second press.
   agent asks or a session ends. Close the window and the agents go on, if you want.
 - **What it costs.** How full the context of each Claude Code session is, as a ring beside its name
   that takes a colour when it is almost full, about what it has cost, and
-  how much is left of your 5 hour and weekly limits.
+  how much is left of your 5 hour and weekly limits. The limits of Claude and of ChatGPT are apart, each with its own reset.
 - **A copy of the project for each session.** Two sessions on the same code do not step on each other:
   each one can have its own branch and folder.
+- **Blocks.** Say which commands, files or words no agent may use, in Settings. A program checks them, not a
+  model. Claude Code is stopped before it acts, also when a common shell command writes the file. Codex and
+  local models are checked when they end their turn, and sent back. They stop mistakes, not somebody who looks
+  for a way around them, and text that a shell command writes is not seen for Claude Code.
+- **What went wrong this week.** What you sent back, the commands that keep failing and what the blocks
+  stopped. An agent can turn it into lint rules, tests and blocks, now or every week. Its blocks do nothing until you say yes.
 - **Your services.** Which of the project's servers are up, on which port, and whether one is slow to
   answer.
 - **A timeline** you can play back, to see who did what and when, with a mark where you left and a

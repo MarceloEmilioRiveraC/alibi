@@ -5,7 +5,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::Alibi;
+use crate::app::{Alibi, Edge};
 use crate::keys::hint;
 use crate::menu::Undo;
 use crate::motion::*;
@@ -89,7 +89,7 @@ impl Alibi {
         // In a tight page the buttons drop their keys, so that they stay in one row.
         let side = self.side_width(window);
         let page = window.viewport_size().width - px(side);
-        let tight = page * if narrow { 1. } else { 0.52 } < px(500.);
+        let tight = page * if narrow { 1. } else { 1. - self.proof_part() } < px(500.);
         let hint = |name| match tight {
             true => String::new(),
             false => hint(name),
@@ -432,7 +432,7 @@ impl Alibi {
                         )
                     }),
             )
-            .children(room.then(|| self.proof(&task, picked.as_ref(), narrow, window, cx)))
+            .children(room.then(|| self.proof_side(&task, picked.as_ref(), narrow, window, cx)))
             .into_any_element()
     }
 
@@ -516,6 +516,48 @@ impl Alibi {
     }
 
     /// What the agent changed: always there to read, never counted as proof.
+    /// How much of the page the proof takes, beside the work.
+    pub fn proof_part(&self) -> f32 {
+        match self.settings.proof_shown {
+            true => self.settings.proof.clamp(0.25, 0.7),
+            false => 0.,
+        }
+    }
+
+    /// The proof with the strip that folds it. Folded, only the strip stays.
+    fn proof_side(
+        &mut self,
+        task: &Task,
+        claim: Option<&Claim>,
+        narrow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = palette(cx);
+        let shown = self.settings.proof_shown;
+        let rail = fold_rail("fold-proof", "the proof", shown, narrow, &p)
+            .on_click(cx.listener(|this, _, _, cx| this.change(|s| s.proof_shown ^= true, cx)));
+        let part = self.proof_part();
+        let proof = shown.then(|| self.proof(task, claim, narrow, window, cx));
+        let side = div().flex().flex_none();
+        if narrow {
+            // Under the claims, reading a change needs the room more than they do.
+            let tall = if claim.is_none() { 0.58 } else { 0.4 };
+            return side
+                .flex_col()
+                .w_full()
+                .when(shown, |d| d.h(relative(tall)))
+                .child(rail)
+                .children(proof);
+        }
+        side.h_full()
+            .when(shown, |d| {
+                d.w(relative(part)).child(self.edge(Edge::Proof, cx))
+            })
+            .child(rail)
+            .children(proof)
+    }
+
     fn changes_row(
         &self,
         task: &Task,

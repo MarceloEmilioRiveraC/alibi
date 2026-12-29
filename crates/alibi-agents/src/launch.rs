@@ -95,6 +95,8 @@ pub fn claude(options: ClaudeOptions) -> LaunchPlan {
             "finish_report",
             "worker_status",
             "worker_result",
+            "week_of_work",
+            "suggest_block",
         ];
         settings["permissions"] =
             json!({ "allow": harmless.map(|tool| format!("mcp__alibi__{tool}")) });

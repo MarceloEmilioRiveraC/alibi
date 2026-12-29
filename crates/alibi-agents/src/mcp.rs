@@ -5,7 +5,7 @@
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::mpsc::{self, Sender};
 
-use alibi_core::{Answer, Choice, EvidenceKind, Id, Report, new_id};
+use alibi_core::{Answer, Block, Choice, EvidenceKind, Id, Report, What, new_id};
 use alibi_evidence::{Act, redact};
 use http_body_util::{BodyExt, Empty};
 use hyper_util::rt::TokioIo;
@@ -62,6 +62,10 @@ pub enum Ask {
     Status,
     Result(Id),
     Message(Id, String),
+    /// What went wrong in this project lately.
+    Week,
+    /// Something the user could forbid.
+    Block(Block),
     /// Use these pages and film them as proof of the claim.
     Show {
         claim: String,
@@ -116,6 +120,20 @@ struct MessageArgs {
     worker_id: String,
     /// What to tell it.
     message: String,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(crate = "rmcp::serde")]
+#[schemars(crate = "rmcp::schemars")]
+struct BlockArgs {
+    /// "command" for words of a command in their order, "file" for the name of a file that must
+    /// not change, or "text" for something that must not be written in a file.
+    kind: String,
+    /// For example "git push --force", "migrations/" or "it.only(". A star stands for anything in
+    /// commands and names of files.
+    has: String,
+    /// What an agent should do instead, in one line. It reads this when it is stopped.
+    instead: String,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -353,6 +371,41 @@ impl Tools {
         .await
     }
 
+    #[tool(
+        description = "What went wrong with the agents of this project in the last 7 days, as Alibi saw it: work the user sent back and what they said, commands that keep failing, what the blocks stopped."
+    )]
+    async fn week_of_work(&self) -> Result<String, String> {
+        self.ask(Ask::Week).await
+    }
+
+    #[tool(
+        description = "Propose something that no agent may do any more. Alibi stops it without asking a model. The user decides, and until then it does nothing. Prefer a lint rule or a test of the project when one can catch it."
+    )]
+    async fn suggest_block(
+        &self,
+        Parameters(args): Parameters<BlockArgs>,
+    ) -> Result<String, String> {
+        let what = match args.kind.trim() {
+            "command" => What::Command,
+            "file" => What::File,
+            "text" => What::Text,
+            _ => return Err("kind must be command, file or text".into()),
+        };
+        let block = Block {
+            id: new_id(),
+            what,
+            has: crate::visible(args.has.trim()),
+            why: redact(&crate::visible(args.instead.trim())),
+            on: false,
+            proposed: true,
+        };
+        block.check()?;
+        if redact(&block.has) != block.has {
+            return Err("That looks like a secret. Block its name or its place".into());
+        }
+        self.ask(Ask::Block(block)).await
+    }
+
     #[tool(description = "How every worker you started is doing.")]
     async fn worker_status(&self) -> Result<String, String> {
         self.ask(Ask::Status).await
@@ -432,6 +485,8 @@ impl McpServer {
                 "worker_status",
                 "worker_result",
                 "message_worker",
+                "week_of_work",
+                "suggest_block",
             ] {
                 router.remove_route(tool);
             }

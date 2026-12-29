@@ -10,29 +10,78 @@ use crate::theme::px;
 use crate::theme::*;
 use crate::ui::*;
 
+/// The first words of a point and the rest of it, when it has more than one part.
+fn lead(text: &str) -> (&str, &str) {
+    let ends = [". ", ": ", "; ", " ("];
+    let found = ends.iter().filter_map(|end| Some((text.find(end)?, *end)));
+    let Some((at, end)) = found.min() else {
+        return (text, "");
+    };
+    let (first, rest) = text.split_at(at);
+    // Two or three words say nothing by themselves, and neither does a list in parentheses.
+    if !(12..=110).contains(&first.len()) || end == " (" && !rest.contains(") ") {
+        return (text, "");
+    }
+    let rest = if end == " (" {
+        rest
+    } else {
+        &rest[end.len()..]
+    };
+    (first, rest.trim())
+}
+
 impl Alibi {
     pub fn report_card(&self, task: &Task, cx: &App) -> Option<Div> {
         let p = palette(cx);
         let report = self.world.report(task.id)?;
-        let part = |title: &'static str, mark: &'static str, points: &[String]| {
+        // Each part has its own colour, its own mark and its own box, so it is known before it
+        // is read.
+        let part = |title: &'static str, mark: &'static str, color: Hsla, points: &[String]| {
             (!points.is_empty()).then(|| {
-                spoken(title, format!("{title}: {}", points.join(". ")))
+                let head = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(14.))
+                    .py(px(9.))
+                    .bg(color.opacity(0.1))
+                    .child(icon(mark, 15., color))
                     .child(
                         div()
-                            .mb(px(3.))
+                            .flex_1()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
                             .text_size(px(12.))
                             .text_color(p.muted)
-                            .child(title.to_string()),
-                    )
-                    .children(points.iter().map(|text| {
-                        div()
-                            .flex()
-                            .gap(px(9.))
-                            .py(px(2.))
-                            .text_size(px(14.))
-                            .child(div().pt(px(4.)).child(icon(mark, 12., p.muted)))
-                            .child(div().flex_1().min_w_0().child(text.clone()))
-                    }))
+                            .child(points.len().to_string()),
+                    );
+                let rows = points.iter().enumerate().map(|(i, text)| {
+                    let (lead, rest) = lead(text);
+                    div()
+                        .px(px(14.))
+                        .pl(px(39.))
+                        .py(px(8.))
+                        .when(i > 0, |d| d.border_t_1().border_color(p.line))
+                        .child(
+                            div()
+                                .when(!rest.is_empty(), |d| d.font_weight(FontWeight::MEDIUM))
+                                .child(lead.to_string()),
+                        )
+                        .when(!rest.is_empty(), |d| {
+                            d.child(div().text_color(p.muted).child(rest.to_string()))
+                        })
+                });
+                spoken(title, format!("{title}: {}", points.join(". ")))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(color.opacity(0.35))
+                    .overflow_hidden()
+                    .child(head)
+                    .children(rows)
             })
         };
         let done = match report.by_alibi {
@@ -40,9 +89,14 @@ impl Alibi {
             false => "What works now",
         };
         let parts = [
-            part(done, "seal", &report.done),
-            part("For you to do", "right", &report.yours),
-            part("Missing or not checked", "ring", &report.missing),
+            part("For you to do", "note", p.warn, &report.yours),
+            part(done, "proven", p.good, &report.done),
+            part(
+                "Missing or not checked",
+                "unproven",
+                p.muted,
+                &report.missing,
+            ),
         ];
         parts.iter().any(Option::is_some).then(|| {
             div()
@@ -151,5 +205,26 @@ impl Alibi {
                     this.write_answer(window, cx);
                 })),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lead;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_point_is_parted_only_where_it_helps() {
+        let parted = lead("The cart adds the tax: each line is rounded first. Tried with three.");
+        let rest = "each line is rounded first. Tried with three.";
+        assert_eq!(parted, ("The cart adds the tax", rest));
+        for whole in [
+            "Note: it is slow",
+            "The total adds the tax",
+            "It reads settings (json)",
+        ] {
+            assert_eq!(lead(whole), (whole, ""));
+        }
+        assert_eq!(lead("Los precios están bien. ¿Y el IVA?").1, "¿Y el IVA?");
     }
 }

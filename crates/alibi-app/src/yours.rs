@@ -24,23 +24,72 @@ const ROOMS: [(&str, f32); 3] = [("Tight", 0.6), ("Normal", 1.), ("Wide", 1.5)];
 
 /// A picture for the back of the window: small and soft, so words on it stay easy to read.
 fn soften(path: &Path) -> Result<Arc<RenderImage>, String> {
-    let picture = image::open(path).map_err(|e| e.to_string())?;
-    let picture = picture.thumbnail(900, 900).into_rgba8();
-    let picture = image::imageops::fast_blur(&picture, 4.);
-    Ok(crate::player::ready(picture))
+    // By what is in it: the wallpaper of Windows has no ending, and others have a wrong one.
+    let file = image::ImageReader::open(path).and_then(|file| file.with_guessed_format());
+    let picture = file.map_err(|e| e.to_string())?.decode();
+    let picture = picture.map_err(|e| e.to_string())?;
+    let mut picture = picture.thumbnail(1920, 1920).into_rgba8();
+    // What covers it leaves little of it, so it gets all the way from its darkest to its lightest.
+    let light = |p: &image::Rgba<u8>| (p[0] as u32 * 3 + p[1] as u32 * 6 + p[2] as u32) / 10;
+    let mut seen: Vec<u32> = picture.pixels().step_by(37).map(light).collect();
+    seen.sort_unstable();
+    if let (Some(&low), Some(&high)) = (seen.get(seen.len() / 50), seen.get(seen.len() * 49 / 50))
+        && high > low + 40
+    {
+        let (low, wide) = (low as f32, (high - low) as f32);
+        for p in picture.pixels_mut() {
+            for part in &mut p.0[..3] {
+                *part = ((*part as f32 - low) / wide * 255.).clamp(0., 255.) as u8;
+            }
+        }
+    }
+    Ok(crate::player::ready(image::imageops::fast_blur(
+        &picture, 1.2,
+    )))
+}
+
+/// The picture on the desktop of the user. Windows keeps a copy of it, also of one that was moved.
+fn wallpaper() -> Option<PathBuf> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    let mut name = [0u16; 520];
+    let room = name.len() as u32;
+    // SAFETY: Windows writes at most `room` characters in `name`, which is that long.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            room,
+            Some(name.as_mut_ptr().cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()?;
+    }
+    let end = name.iter().position(|c| *c == 0)?;
+    if end == 0 {
+        return None;
+    }
+    let kept = std::env::var_os("APPDATA").map(PathBuf::from);
+    let kept = kept.map(|d| d.join("Microsoft/Windows/Themes/TranscodedWallpaper"));
+    let own = PathBuf::from(String::from_utf16_lossy(&name[..end]));
+    kept.into_iter().chain([own]).find(|path| path.is_file())
 }
 
 impl Alibi {
     /// Puts what the user chose behind the window. High contrast is always solid.
     pub fn set_behind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let behind = self.settings.behind;
-        window.set_background_appearance(match behind {
-            Behind::Wallpaper => WindowBackgroundAppearance::MicaBackdrop,
-            _ => WindowBackgroundAppearance::Opaque,
-        });
-        let path = self.settings.picture.clone();
-        let path = path.filter(|_| behind == Behind::Picture);
+        let path = match behind {
+            Behind::Solid => None,
+            Behind::Wallpaper => wallpaper(),
+            Behind::Picture => self.settings.picture.clone(),
+        };
         if path.is_none() {
+            if behind == Behind::Wallpaper {
+                self.problem = Some("Your desktop has a plain colour, not a picture.".into());
+            }
+            self.settings.behind = Behind::Solid;
+            self.on_picture(false, cx);
             if let Some((_, old)) = self.backdrop.take() {
                 cx.drop_image(old, Some(window));
             }
@@ -57,9 +106,14 @@ impl Alibi {
             let _ = this.update_in(cx, |this, window, cx| {
                 match picture {
                     Ok(picture) => {
+                        // Another one can have been chosen while this one was read.
+                        if this.settings.behind != behind {
+                            return;
+                        }
                         if let Some((_, old)) = this.backdrop.replace((path, picture)) {
                             cx.drop_image(old, Some(window));
                         }
+                        this.on_picture(true, cx);
                     }
                     Err(why) => {
                         this.settings.behind = Behind::Solid;
@@ -72,14 +126,19 @@ impl Alibi {
         .detach();
     }
 
+    fn on_picture(&self, on: bool, cx: &mut Context<Self>) {
+        if over_picture(on) {
+            apply(palette(cx).name, &self.settings.colours, cx);
+        }
+    }
+
     /// How much of the side and of the page covers what is behind them.
     pub fn veils(&self, p: &Palette) -> (f32, f32) {
-        let clear = match self.settings.behind {
-            Behind::Solid => false,
-            Behind::Wallpaper => true,
-            Behind::Picture => self.backdrop.is_some(),
-        };
-        if clear { veils(p) } else { (1., 1.) }
+        if self.backdrop.is_some() {
+            veils(p)
+        } else {
+            (1., 1.)
+        }
     }
 
     pub fn draw_backdrop(&self) -> Option<AnyElement> {

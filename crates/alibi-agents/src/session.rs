@@ -379,6 +379,16 @@ pub fn find(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .flat_map(|dir| ["exe", "cmd"].map(|ext| dir.join(program).with_extension(ext)))
         .find(|path| path.is_file())
+        .or_else(|| (program == "codex").then(codex_of_the_app).flatten())
+}
+
+/// The app of OpenAI brings its own Codex, in a folder for each version and not in PATH.
+fn codex_of_the_app() -> Option<PathBuf> {
+    let all = Path::new(&std::env::var_os("LOCALAPPDATA")?).join("OpenAI/Codex/bin");
+    let versions = std::fs::read_dir(all).ok()?.flatten();
+    let programs = versions.map(|v| v.path().join("codex.exe"));
+    let newest = programs.filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)));
+    newest.max().map(|(_, path)| path)
 }
 
 /// The box is the last thing between two lines, and starts with the mark of the prompt.

@@ -5,6 +5,7 @@ pub mod door;
 pub mod elsewhere;
 pub mod keys;
 pub mod launch;
+pub mod limits;
 pub mod line;
 mod mcp;
 mod process;

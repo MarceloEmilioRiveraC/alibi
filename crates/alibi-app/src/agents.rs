@@ -216,13 +216,10 @@ impl Alibi {
                             .into_any_element()
                     }),
             )
-            .when(wide && self.agent.is_some(), |d| {
-                d.child(self.edge(Edge::About, cx))
-            })
-            .children(
-                self.agent
-                    .map(|_| self.parts.about(wide.then_some(self.settings.about))),
-            )
+            .children(self.agent.map(|_| match wide {
+                true => self.about_side(cx).into_any_element(),
+                false => self.parts.about(None),
+            }))
             .into_any_element()
     }
 
@@ -304,9 +301,22 @@ impl Alibi {
                     )
                     .child(div().flex_1().min_h_0().child(terminal)),
             )
-            .when(side, |d| {
-                d.child(self.edge(Edge::About, cx))
-                    .child(self.parts.about(Some(self.settings.about)))
+            .when(side, |d| d.child(self.about_side(cx)))
+    }
+
+    /// The panel about an agent, with the strip that folds it.
+    fn about_side(&self, cx: &mut Context<Self>) -> Div {
+        let shown = self.settings.about_shown;
+        let rail = fold_rail("fold-about", "the details", shown, false, &palette(cx))
+            .on_click(cx.listener(|this, _, _, cx| this.change(|s| s.about_shown ^= true, cx)));
+        div()
+            .flex()
+            .flex_none()
+            .h_full()
+            .when(shown, |d| d.child(self.edge(Edge::About, cx)))
+            .child(rail)
+            .when(shown, |d| {
+                d.child(self.parts.about(Some(self.settings.about - RAIL)))
             })
     }
 

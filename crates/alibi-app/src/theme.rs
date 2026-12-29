@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use alibi_core::{EventKind, Verdict};
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
@@ -265,8 +265,27 @@ pub fn is_built_in(name: &str) -> bool {
     LOOKS.iter().any(|l| l.0 == name)
 }
 
+/// Whether there is a picture behind the window. Then the quiet words are stronger, so that more
+/// of the picture can be seen under them.
+static OVER_PICTURE: AtomicBool = AtomicBool::new(false);
+
+/// Returns whether that is new.
+pub fn over_picture(on: bool) -> bool {
+    OVER_PICTURE.swap(on, Ordering::Relaxed) != on
+}
+
+impl Palette {
+    fn on_a_picture(self) -> Self {
+        Self {
+            muted: self.muted.blend(self.text.opacity(0.6)),
+            ..self
+        }
+    }
+}
+
 /// How opaque the side and the page have to be for the quiet words to read well over anything
-/// that may be behind them: white behind a dark look, black behind a light one.
+/// that may be behind them: white behind a dark look, black behind a light one. The colours that
+/// carry meaning always have an icon or a word too, so they need less.
 pub fn veils(p: &Palette) -> (f32, f32) {
     if p.name == PLAIN {
         return (1., 1.);
@@ -284,15 +303,18 @@ pub fn veils(p: &Palette) -> (f32, f32) {
         let [r, g, b] = c.map(|c| (c * 255.).round() as u32);
         r << 16 | g << 8 | b
     };
-    let muted = whole(parts(p.muted));
-    let reads = |back: [f32; 3]| contrast(muted, whole(back)) >= 4.5;
+    let words = [p.muted, p.good, p.warn, p.bad, p.info].map(|c| whole(parts(c)));
+    let reads = |back: [f32; 3]| {
+        let back = whole(back);
+        contrast(words[0], back) >= 4.5 && words[1..].iter().all(|c| contrast(*c, back) >= 3.)
+    };
     let enough = |from: u32, f: &dyn Fn(f32) -> bool| {
         let found = (from..100).map(|a| a as f32 / 100.).find(|a| f(*a));
         found.unwrap_or(1.)
     };
-    let side = enough(76, &|a| reads(over(p.side, behind, a)));
+    let side = enough(40, &|a| reads(over(p.side, behind, a)));
     let under = over(p.side, behind, side);
-    (side, enough(60, &|a| reads(over(p.ground, under, a))))
+    (side, enough(30, &|a| reads(over(p.ground, under, a))))
 }
 
 pub fn looks() -> Vec<Look> {
@@ -419,7 +441,10 @@ impl Palette {
 
 /// Makes `name` the theme of the window and of the library's own controls.
 pub fn apply(name: &str, colours: &str, cx: &mut App) {
-    let p = Palette::named(name, colours);
+    let mut p = Palette::named(name, colours);
+    if OVER_PICTURE.load(Ordering::Relaxed) && p.name != PLAIN {
+        p = p.on_a_picture();
+    }
     KitTheme::change(
         if p.dark {
             ThemeMode::Dark
@@ -502,9 +527,12 @@ mod tests {
     #[test]
     fn what_is_behind_the_window_never_hides_the_words() {
         for (name, ..) in LOOKS {
-            let (side, page) = veils(&Palette::named(name, "Clear"));
-            let clear = name != PLAIN;
-            assert_eq!(side < 0.97 && page < 0.97, clear, "{name}: {side} {page}");
+            for colours in colour_names() {
+                let (side, page) = veils(&Palette::named(name, colours).on_a_picture());
+                // Enough of it is seen to know what it is.
+                let seen = side <= 0.85 && page <= 0.85;
+                assert_eq!(seen, name != PLAIN, "{name}, {colours}: {side} {page}");
+            }
         }
     }
 

@@ -332,28 +332,8 @@ impl Alibi {
             .child(control("close", WindowControlArea::Close, "close", "Close"))
     }
 
-    /// How much of the limits of the account is used, by the last session that said it. One that
-    /// started again since then is not known.
-    pub fn limits(&self) -> Vec<(&'static str, f32, Option<Millis>)> {
-        let said = self.world.agents.keys().map(|id| self.world.usage(*id));
-        let last = said
-            .filter(|u| u.five_hour_percent.is_some() || u.seven_day_percent.is_some())
-            .max_by_key(|u| u.at);
-        let Some(u) = last else { return Vec::new() };
-        let all = [
-            ("5 hour limit", u.five_hour_percent, u.five_hour_resets),
-            ("Weekly limit", u.seven_day_percent, u.seven_day_resets),
-        ];
-        let known = all
-            .into_iter()
-            .filter_map(|(name, used, resets)| Some((name, used?, resets)));
-        known
-            .filter(|(.., resets)| resets.is_none_or(|at| at > self.now))
-            .collect()
-    }
-
     /// "at 14:05", or with the day when it is not today.
-    fn clock(&self, at: Millis) -> String {
+    pub fn clock(&self, at: Millis) -> String {
         let local = |at: Millis| at + self.zone_min * 60_000;
         let (day, minutes) = (
             local(at).div_euclid(86_400_000) - local(self.now).div_euclid(86_400_000),
@@ -370,8 +350,8 @@ impl Alibi {
     /// Nothing at all while there is nothing to tell.
     pub fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let p = palette(cx);
-        let limits = self.limits();
         let tight = window.viewport_size().width < px(1000.);
+        let limits = self.draw_limits(tight, &p);
         let visiting = self.others.visiting(self.now);
         if self.world.servers.is_empty() && limits.is_empty() && visiting.is_none() {
             return None;
@@ -453,20 +433,7 @@ impl Alibi {
                         this.open_settings(Page::Others, window, cx)
                     }))
             }))
-            .children(limits.into_iter().map(|(name, used, resets)| {
-                let near = used >= NEAR;
-                let resets = resets.map(|at| format!("back {}", self.clock(at)));
-                let color = if near { p.warn } else { p.muted };
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(name)
-                    .child(meter(used, 46., color, &p))
-                    .child(div().text_color(color).child(format!("{used:.0} %")))
-                    .children(resets.filter(|_| near))
-            }));
+            .children(limits);
         Some(bar)
     }
 }

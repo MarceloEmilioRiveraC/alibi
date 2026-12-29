@@ -15,6 +15,8 @@ mod elsewhere;
 mod how;
 mod kept;
 mod keys;
+mod lessons;
+mod limits;
 mod live;
 mod menu;
 mod motion;

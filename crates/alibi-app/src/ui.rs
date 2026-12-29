@@ -275,6 +275,43 @@ pub fn icon_button(
 }
 
 /// A button that keeps quiet until it is needed: for what is done now and then.
+/// How wide the strip is that folds a panel.
+pub const RAIL: f32 = 18.;
+
+/// The strip along a panel that folds it and brings it back. It lies on top of a panel that is
+/// under the page, and beside one that is on its right.
+pub fn fold_rail(
+    id: &'static str,
+    what: &str,
+    shown: bool,
+    under: bool,
+    p: &Palette,
+) -> Stateful<Div> {
+    let verb = if shown { "Hide" } else { "Show" };
+    let arrow = match (under, shown) {
+        (true, true) => "down",
+        (true, false) => "up",
+        (false, true) => "right",
+        (false, false) => "left",
+    };
+    let (hover, sheet) = (p.hover, p.sheet);
+    div()
+        .id(id)
+        .named(format!("{verb} {what}"), p)
+        .aria_expanded(shown)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .when(under, |d| d.w_full().h(px(RAIL)).border_t_1())
+        .when(!under, |d| d.h_full().w(px(RAIL)).border_l_1())
+        .border_color(p.line)
+        .bg(sheet)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(icon(arrow, 12., p.muted))
+}
+
 pub fn quiet_button(
     id: &'static str,
     icon_name: &str,

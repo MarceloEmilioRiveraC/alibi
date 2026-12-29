@@ -18,6 +18,7 @@ use crate::ui::*;
 pub enum Page {
     Looks,
     Agents,
+    Blocks,
     Scheduled,
     Notices,
     Window,
@@ -27,9 +28,10 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Looks,
         Self::Agents,
+        Self::Blocks,
         Self::Scheduled,
         Self::Notices,
         Self::Window,
@@ -47,6 +49,7 @@ impl Page {
             Page::Agents => {
                 "default model effort instructions prompt worktree copy branch proof report workers"
             }
+            Page::Blocks => "block forbid rule rules guard mistakes week lint review stop",
             Page::Scheduled => "schedule scheduled task tasks cron timer routine every day week",
             Page::Notices => "notification notifications alert alerts sound mute bell",
             Page::Window => "tray startup autostart boot close quit sidebar terminal font editor",
@@ -60,6 +63,7 @@ impl Page {
         match self {
             Self::Looks => "Looks",
             Self::Agents => "Sessions",
+            Self::Blocks => "Blocks",
             Self::Scheduled => "Scheduled",
             Self::Notices => "Notices",
             Self::Window => "Window",
@@ -73,6 +77,7 @@ impl Page {
         match self {
             Self::Looks => "image",
             Self::Agents => "terminal",
+            Self::Blocks => "block",
             Self::Scheduled => "again",
             Self::Notices => "bell",
             Self::Window => "window",
@@ -87,6 +92,7 @@ impl Page {
         Some(match name {
             "settings" | "yours" => Self::Looks,
             "agents" => Self::Agents,
+            "blocks" => Self::Blocks,
             "scheduled" => Self::Scheduled,
             "notices" => Self::Notices,
             "window" => Self::Window,
@@ -108,6 +114,7 @@ pub struct Prefs {
     /// The editors this computer has. Looked for once too.
     editors: Vec<(&'static str, &'static str)>,
     words: Entity<TextareaState>,
+    pub block: crate::lessons::NewBlock,
     /// The shortcut that waits for its new keys, and what was wrong with the last ones.
     choosing: Option<(&'static str, Option<String>)>,
     _heard: [Subscription; 2],
@@ -148,6 +155,7 @@ impl Alibi {
             with_windows: with_windows::is_on(),
             editors: crate::share::editors(),
             words,
+            block: crate::lessons::NewBlock::new(window, cx),
             choosing: None,
             _heard: [heard, pressed],
         }));
@@ -201,6 +209,7 @@ impl Alibi {
         let page = match prefs.page {
             Page::Looks => self.draw_yours(cx).into_any_element(),
             Page::Agents => self.draw_defaults(prefs, cx).into_any_element(),
+            Page::Blocks => self.draw_blocks(&prefs.block, cx).into_any_element(),
             Page::Scheduled => self.draw_scheduled(cx).into_any_element(),
             Page::Notices => self.draw_notices(cx).into_any_element(),
             Page::Window => self.draw_window(prefs, cx).into_any_element(),
@@ -244,6 +253,7 @@ impl Alibi {
                     .w(px(176.))
                     .gap(px(2.))
                     .p(px(12.))
+                    .rounded_l(px(11.))
                     .bg(p.side)
                     .border_r_1()
                     .border_color(p.line)
@@ -387,6 +397,7 @@ impl Alibi {
         let others = [2, 4, 8, 16].map(|n| (n.to_string(), n, s.other_workers == n));
         let others = self.pick_one("workers", others, |s, to| s.other_workers = to, cx);
         div()
+            .child(small_title("How a session starts", &p).mt_0())
             .child(Self::choice(
                 "Who leads",
                 "A new session starts with this one",
@@ -436,6 +447,7 @@ impl Alibi {
                     )
                     .child(Textarea::new(&prefs.words)),
             )
+            .child(small_title("Before it ends", &p))
             .child(Self::choice(
                 "Ask for proof before finishing",
                 "An agent that changed files without checking them is sent back, twice at most",
@@ -458,6 +470,7 @@ impl Alibi {
                 ),
                 &p,
             ))
+            .child(small_title("How many at once", &p))
             .child(Self::choice(
                 "Workers at once",
                 "With your account. The others wait in line",

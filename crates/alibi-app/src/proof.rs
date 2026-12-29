@@ -208,7 +208,14 @@ impl Alibi {
     /// How many characters fit in a line of the page. The lines are cut again when it changes.
     fn fit(&mut self, narrow: bool, window: &Window) -> usize {
         let all = window.viewport_size().width - px(self.side_width(window));
-        let wide = characters(if narrow { all } else { all * 0.48 }, window);
+        let wide = characters(
+            if narrow {
+                all
+            } else {
+                all * self.proof_part() - px(RAIL)
+            },
+            window,
+        );
         if wide != self.page_wide {
             self.page_wide = wide;
             self.lines.clear();
@@ -307,16 +314,13 @@ impl Alibi {
                 .child(icon("outdated", 15., p.warn))
                 .child(div().flex_1().min_w_0().child(text))
         });
-        // Under the claims, reading a change needs the room more than they do.
-        let tall = if claim.is_none() { 0.58 } else { 0.4 };
         div()
             .flex()
             .flex_col()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
             .bg(p.sheet)
-            .border_color(p.line)
-            .when(narrow, |d| d.w_full().h(relative(tall)).border_t_1())
-            .when(!narrow, |d| d.w(relative(0.48)).h_full().border_l_1())
             .when(evidence.len() > 1 && shots == 0, |d| {
                 d.child(self.runs(&evidence, cx))
             })
@@ -523,12 +527,16 @@ impl Alibi {
             .filter(|f| self.read.contains(&(task.id, f.mark))))
         .count();
         let detail = match read {
+            _ if diff.files == 0 => String::new(),
             0 => format!("{} added, {} removed", diff.added, diff.removed),
             n => format!("{n} of {} read", parts.len()),
         };
         let head = self.heading(
             "file",
-            count(diff.files, "file changed", "files changed"),
+            match diff.files {
+                0 => "No copy of the change".into(),
+                n => count(n, "file changed", "files changed"),
+            },
             detail,
             false,
             Some(bytes),

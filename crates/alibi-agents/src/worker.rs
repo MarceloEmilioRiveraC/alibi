@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, SystemTime};
 
+use alibi_core::{Block, against_command, against_file, against_text, written};
 use serde_json::{Value, json};
 
 use crate::process::Job;
@@ -207,6 +208,8 @@ pub struct Turn {
     pub provider: Option<Provider>,
     /// How long it thinks. Empty is what Codex does by itself.
     pub effort: String,
+    /// What it may not do. Codex cannot be stopped in time, so it is looked at after the turn.
+    pub blocks: Vec<Block>,
     pub folder: PathBuf,
     /// `McpServer::url`, the tools it uses to show its work.
     pub tools: Option<String>,
@@ -301,6 +304,8 @@ impl Worker {
                 if event["type"] == "item.started" && event["item"]["type"] == "command_execution" {
                     let (call, command) = reader.call(&event["item"]);
                     (turn.on_start)(&call, &command);
+                    reader.broke(against_command(&turn.blocks, &command));
+                    reader.wrote.extend(written(&command));
                 }
                 if matches!(
                     event["type"].as_str(),
@@ -308,6 +313,10 @@ impl Worker {
                 ) {
                     ended = true;
                     reader.edits_since(&before, &turn.folder, &sender);
+                    reader.look_at_files(&turn.blocks);
+                    if let Some(hook) = reader.told_off() {
+                        let _ = sender.send(hook);
+                    }
                 }
                 for hook in reader.hooks(&event) {
                     let _ = sender.send(hook);
@@ -316,6 +325,10 @@ impl Worker {
             let code = child.wait().ok().and_then(|s| s.code());
             if !ended {
                 reader.edits_since(&before, &turn.folder, &sender);
+                reader.look_at_files(&turn.blocks);
+                if let Some(hook) = reader.told_off() {
+                    let _ = sender.send(hook);
+                }
                 let said = complaint.join().unwrap_or_default();
                 let why = last_complaint(&said).unwrap_or_else(|| match code {
                     Some(code) => format!("Codex ended with code {code}"),
@@ -368,6 +381,13 @@ fn files(folder: &Path) -> Files {
         .collect()
 }
 
+fn head_of(folder: &Path) -> Option<String> {
+    let mut git = quiet("git");
+    git.arg("-C").arg(folder).args(["rev-parse", "HEAD"]);
+    let out = git.output().ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 /// Turns Codex's events into hook payloads.
 struct Reader {
     folder: String,
@@ -376,6 +396,12 @@ struct Reader {
     turn: String,
     said: String,
     told: Vec<PathBuf>,
+    /// The files its commands name as written.
+    wrote: Vec<String>,
+    /// The commit where the turn began.
+    base: Option<String>,
+    /// The blocks it went against.
+    broken: Vec<Block>,
 }
 
 impl Reader {
@@ -386,6 +412,11 @@ impl Reader {
             turn: uuid::Uuid::new_v4().simple().to_string(),
             said: String::new(),
             told: Vec::new(),
+            wrote: Vec::new(),
+            base: (!turn.blocks.is_empty())
+                .then(|| head_of(&turn.folder))
+                .flatten(),
+            broken: Vec::new(),
         }
     }
 
@@ -479,6 +510,97 @@ impl Reader {
         self.tool("PostToolUse", &call, "Edit", json!({ "file_path": path }))
     }
 
+    fn broke(&mut self, found: Vec<&Block>) {
+        for block in found {
+            if self.broken.iter().all(|k| k.id != block.id) {
+                self.broken.push(block.clone());
+            }
+        }
+    }
+
+    /// Whether a file is not what it was when the turn began. Without git nobody knows, and then
+    /// it is what Codex says.
+    fn is_other(&self, name: &str, path: &Path) -> bool {
+        let Some(base) = &self.base else { return true };
+        let git = |args: &[&str]| {
+            let mut git = quiet("git");
+            git.arg("-C")
+                .arg(&self.folder)
+                .args(args)
+                .stderr(Stdio::null());
+            git.stdout(Stdio::null()).status()
+        };
+        let there = format!("{base}:./{name}");
+        match git(&["cat-file", "-e", &there]).is_ok_and(|s| s.success()) {
+            true => !git(&["diff", "--quiet", base, "--", name]).is_ok_and(|s| s.success()),
+            // It is new, or it was and is gone again.
+            false => path.exists(),
+        }
+    }
+
+    /// The files it changed, by their names and by what is new in them since the turn began.
+    fn look_at_files(&mut self, blocks: &[Block]) {
+        const MOST: u64 = 2 << 20;
+        if blocks.is_empty() {
+            return;
+        }
+        let root = Path::new(&self.folder);
+        // Git does not tell of a file it ignores, and the command that wrote it does.
+        let mut all = self.told.clone();
+        for path in self.wrote.iter().map(|w| root.join(w)) {
+            if path.is_file() && !all.contains(&path) {
+                all.push(path);
+            }
+        }
+        let plain = |p: &Path| p.display().to_string().replace('\\', "/");
+        let home = format!("{}/", plain(root).trim_end_matches('/'));
+        for path in all {
+            let full = plain(&path);
+            let inside = full
+                .get(..home.len())
+                .is_some_and(|h| h.eq_ignore_ascii_case(&home));
+            let name = if inside { &full[home.len()..] } else { &full };
+            let named = against_file(blocks, &self.folder, &full);
+            let small = path
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= MOST);
+            let new = small.then(|| std::fs::read_to_string(&path).ok()).flatten();
+            let new = new.unwrap_or_default();
+            // Without a name or a word to look for there is no need to ask git.
+            if named.is_empty() && against_text(blocks, "", &new).is_empty()
+                || !self.is_other(name, &path)
+            {
+                continue;
+            }
+            self.broke(named);
+            // Without git nobody knows what was there before.
+            let Some(base) = &self.base else { continue };
+            let old = quiet("git")
+                .arg("-C")
+                .arg(&self.folder)
+                .args(["show", &format!("{base}:./{name}")])
+                .output();
+            let old = old.ok().filter(|o| o.status.success());
+            let old = old.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+            self.broke(against_text(blocks, &old.unwrap_or_default(), &new));
+        }
+    }
+
+    /// What it is told when it went against a block.
+    fn told_off(&mut self) -> Option<Value> {
+        let broken = std::mem::take(&mut self.broken);
+        if broken.is_empty() {
+            return None;
+        }
+        let what: Vec<String> = broken.iter().map(|b| format!("- {}", b.says())).collect();
+        let reason = format!(
+            "You did something the user blocked. Undo what you can without losing other work, do \
+             it the way they say, and tell them what you could not undo:\n{}",
+            what.join("\n")
+        );
+        Some(json!({ "hook_event_name": "AlibiBroke", "reason": reason, "blocks": broken }))
+    }
+
     /// Many models change files with shell commands, which Codex reports only as commands.
     fn edits_since(&mut self, before: &Files, folder: &Path, out: &Sender<Value>) {
         let after = files(folder);
@@ -554,6 +676,7 @@ mod tests {
             model: Some("tiny".into()),
             provider: Some(Provider::Ollama),
             effort: String::new(),
+            blocks: Vec::new(),
             folder: "C:\\work".into(),
             tools: None,
             on_start: Box::new(|_, _| {}),
@@ -589,6 +712,88 @@ mod tests {
     }
 
     #[test]
+    fn what_it_did_against_a_block_is_found_after_the_turn() {
+        use alibi_core::What;
+        let folder = std::env::temp_dir().join(format!("alibi-blocks-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=a", "-c", "user.email=a@a.test"];
+            let done = quiet("git")
+                .arg("-C")
+                .arg(&folder)
+                .args(who)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+        git(&["init", "-q"]);
+        write("old.js", "it.only('was here')\n");
+        write("new.js", "it('a')\n");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "a"]);
+        write("old.js", "it.only('was here')\nit('b')\n");
+        let block = |id, what, has: &str| Block {
+            id,
+            what,
+            has: has.into(),
+            why: String::new(),
+            on: true,
+            proposed: false,
+        };
+        let turn = Turn {
+            prompt: String::new(),
+            thread: None,
+            model: None,
+            provider: None,
+            effort: String::new(),
+            blocks: vec![
+                block(1, What::Text, "it.only("),
+                block(2, What::File, "*.lock"),
+                block(3, What::Command, "git push --force"),
+            ],
+            folder: folder.clone(),
+            tools: None,
+            on_start: Box::new(|_, _| {}),
+        };
+        let mut reader = Reader::new(&turn);
+        let look = |reader: &mut Reader, names: &[&str]| {
+            reader.told = names.iter().map(|n| folder.join(n)).collect();
+            reader.look_at_files(&turn.blocks);
+            reader
+                .told_off()
+                .map_or(0, |t| t["blocks"].as_array().unwrap().len())
+        };
+        // What was there before the turn is not its doing.
+        assert_eq!(look(&mut reader, &["old.js"]), 0);
+        // Undoing it as it was told is not doing it again.
+        assert_eq!(look(&mut reader, &["a.lock"]), 0);
+        // Git says nothing of a file it ignores.
+        write(".gitignore", "b.lock\n");
+        write("b.lock", "");
+        reader.wrote = vec!["b.lock".into()];
+        assert_eq!(look(&mut reader, &[]), 1);
+        std::fs::remove_file(folder.join("b.lock")).unwrap();
+
+        write("new.js", "it.only('a')\n");
+        write("a.lock", "");
+        // Even when it is in a commit already.
+        git(&["add", "."]);
+        git(&["commit", "-qm", "b"]);
+        reader.told = vec![folder.join("new.js"), folder.join("a.lock")];
+        reader.look_at_files(&turn.blocks);
+        reader.broke(against_command(
+            &turn.blocks,
+            "git push origin main --force",
+        ));
+        let told = reader.told_off().unwrap();
+        assert_eq!(told["blocks"].as_array().unwrap().len(), 3);
+        assert!(reader.told_off().is_none(), "it is told once");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn a_failed_command_keeps_its_exit_code_and_a_refused_one_has_none() {
         let turn = Turn {
             prompt: String::new(),
@@ -596,6 +801,7 @@ mod tests {
             model: None,
             provider: None,
             effort: String::new(),
+            blocks: Vec::new(),
             folder: "C:\\work".into(),
             tools: None,
             on_start: Box::new(|_, _| {}),

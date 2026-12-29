@@ -72,6 +72,10 @@ pub struct Settings {
     pub side: f32,
     pub side_shown: bool,
     pub about: f32,
+    pub about_shown: bool,
+    /// How much of the page of a finished work its proof takes.
+    pub proof: f32,
+    pub proof_shown: bool,
     pub behind: Behind,
     pub picture: Option<PathBuf>,
     pub arranged: Arranged,
@@ -103,6 +107,9 @@ pub struct Settings {
     pub phone: bool,
     /// What every agent is told before anything else, in the user's words.
     pub instructions: String,
+    /// What no agent may do.
+    #[serde(deserialize_with = "alibi_core::read_blocks")]
+    pub blocks: Vec<alibi_core::Block>,
     pub scheduled: Vec<crate::schedule::Scheduled>,
     /// The program that opens files. Empty for the first one found.
     pub editor: String,
@@ -131,11 +138,14 @@ impl Default for Settings {
             side: crate::sidebar::WIDTH,
             side_shown: true,
             about: 380.,
+            about_shown: true,
+            proof: 0.48,
+            proof_shown: true,
             behind: Behind::Solid,
             picture: None,
             arranged: Arranged::default(),
             terminal_text: 14.,
-            require_proof: false,
+            require_proof: true,
             ask_report: true,
             call_me: true,
             call_finished: true,
@@ -151,6 +161,7 @@ impl Default for Settings {
             own_copy: false,
             phone: false,
             instructions: String::new(),
+            blocks: Vec::new(),
             scheduled: Vec::new(),
             editor: String::new(),
             opens: View::Work,

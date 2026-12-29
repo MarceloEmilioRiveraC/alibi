@@ -46,10 +46,13 @@ pub struct Missing {
     /// The task, what to say and how many times at most.
     pub lacking: HashMap<String, (Id, String, u8)>,
     returned: HashMap<Id, u8>,
+    pub blocks: Vec<Block>,
+    /// Who was stopped by one, by the id of its own program and the one of its lead, and by which.
+    pub stopped: Vec<(String, String, String)>,
 }
 
 /// After this many returns the work goes to the user as it is.
-const MOST_RETURNS: u8 = 2;
+pub const MOST_RETURNS: u8 = 2;
 
 /// Files that people see as a page.
 const SCREENS: [&str; 16] = [
@@ -74,6 +77,19 @@ fn gate(
             return None;
         }
         if said("hook_event_name") == "PreToolUse" {
+            {
+                // Someone else's panic does not switch the blocks off.
+                let mut missing = missing.lock().unwrap_or_else(|e| e.into_inner());
+                let (tool, input) = (said("tool_name"), &hook["tool_input"]);
+                let stopped = stopped_by(&missing.blocks, &root, tool, input, |file| {
+                    std::fs::read_to_string(Path::new(&root).join(file)).ok()
+                });
+                if let Some((says, name)) = stopped.map(|b| (b.says(), crate::lessons::named(b))) {
+                    let who = (said("agent_id").into(), said("session_id").into(), name);
+                    missing.stopped.push(who);
+                    return Some(says);
+                }
+            }
             if !only_reads(said("tool_name")) {
                 let copy = keeping.lock().ok()?.clone();
                 copy.inspect(|copy| copy.wait());
@@ -335,6 +351,14 @@ impl Alibi {
             || self.recorder.as_ref().is_some_and(asked)
     }
 
+    /// The hooks read the blocks from here.
+    pub fn share_blocks(&self) {
+        let mut missing = self.missing.lock().unwrap_or_else(|e| e.into_inner());
+        if missing.blocks != self.settings.blocks {
+            missing.blocks.clone_from(&self.settings.blocks);
+        }
+    }
+
     pub fn listen(&mut self) -> bool {
         let mut heard = Vec::new();
         let mut asked = Vec::new();
@@ -424,6 +448,7 @@ impl Alibi {
         }
         heard.extend(self.crew_moves());
         let mut any = !heard.is_empty();
+        any |= self.note_stopped();
         for (root, news) in heard {
             let ended: Vec<Task> = (news.changes.iter())
                 .filter_map(|c| match c {
@@ -624,9 +649,7 @@ impl Alibi {
     }
 
     fn update_missing(&mut self) {
-        let Ok(mut missing) = self.missing.lock() else {
-            return;
-        };
+        let mut missing = self.missing.lock().unwrap_or_else(|e| e.into_inner());
         missing.lacking.clear();
         for task in self
             .world

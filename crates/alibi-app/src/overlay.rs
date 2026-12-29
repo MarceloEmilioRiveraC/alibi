@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::{Alibi, View};
 use crate::commit::Commit;
 use crate::keys::hint;
+use crate::limits::Account;
 use crate::live::{Start, folder_name, returned};
 use crate::menu::Undo;
 use crate::motion::drop_in;
@@ -639,7 +640,7 @@ impl Alibi {
             folder,
             name: name.read(cx).value().to_string(),
             model: MODELS[*model].1.map(Into::into),
-            prompt: None,
+            prompt: Some(task.read(cx).value().trim().to_string()).filter(|t| !t.is_empty()),
             phone,
             chrome,
             effort,
@@ -970,6 +971,7 @@ impl Alibi {
         cx: &mut Context<Self>,
     ) {
         how(&mut self.settings);
+        self.share_blocks();
         if !self.is_demo() {
             self.settings.save(&self.data);
         }
@@ -1227,6 +1229,12 @@ impl Alibi {
                 .text_color(p.muted)
                 .child(text.to_string())
         };
+        // The terminal asks for it by itself, unless it is written already.
+        let prepared = !task.read(cx).value().trim().is_empty();
+        let in_use = folder.as_ref().is_some_and(|f| {
+            let mut agents = self.world.agents.values();
+            agents.any(|a| a.state.is_live() && Path::new(&a.cwd) == f.as_path())
+        });
         let option = |control: AnyElement, name: &'static str, about: &'static str| {
             let about = div().text_size(px(12.)).text_color(p.muted).child(about);
             div()
@@ -1274,6 +1282,11 @@ impl Alibi {
                     .text_color(p.muted)
                     .child(LEADERS[leader].1),
             )
+            .children(match leader {
+                0 => self.limit_note(Account::Claude, &p),
+                1 => self.limit_note(Account::ChatGpt, &p),
+                _ => None,
+            })
             .child(label("Folder"))
             .children(
                 self.settings
@@ -1401,7 +1414,7 @@ impl Alibi {
                         )
                     })
             })
-            .when(leader > 0 || when > 0, |d| {
+            .when(leader > 0 || when > 0 || prepared, |d| {
                 d.child(label("What should it do?"))
                     .child(Textarea::new(task))
                     .when(empty, |d| {
@@ -1458,6 +1471,9 @@ impl Alibi {
                 },
                 "Its own copy of the project",
                 match git {
+                    true if !own_copy && in_use => {
+                        "An agent works in this folder now. Without a copy, their changes mix"
+                    }
                     true => "On its own branch, so it never mixes with other sessions",
                     false => "Not here: git does not follow this folder, so there is nothing to copy",
                 },
