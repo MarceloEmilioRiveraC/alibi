@@ -44,7 +44,7 @@ impl Block {
         if has.len() > 200 || self.why.len() > 400 {
             return Err("That is too long".into());
         }
-        if self.what == What::Command && (commands(has).len() != 1 || has.contains('>')) {
+        if self.what == What::Command && (parts(has).len() != 1 || has.contains('>')) {
             return Err("Write one command, without | or && or >".into());
         }
         Ok(())
@@ -66,7 +66,7 @@ impl Block {
     }
 
     fn stops_command(&self, all: &[Words]) -> bool {
-        let wanted = commands(&self.has);
+        let wanted = parts(&self.has);
         let Some(wanted) = wanted.first() else {
             return false;
         };
@@ -113,15 +113,31 @@ impl Block {
 
 type Words = Vec<String>;
 
-/// What stands before a command and is not it.
-const BEFORE: [&str; 15] = [
+/// What runs another program, which can be any of the words that follow.
+const LAUNCHERS: [&str; 37] = [
     "sudo",
     "env",
     "time",
+    "timeout",
     "nohup",
+    "nice",
+    "stdbuf",
     "command",
     "exec",
     "xargs",
+    "find",
+    "npx",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bunx",
+    "bun",
+    "uv",
+    "uvx",
+    "poetry",
+    "pipx",
+    "dotnet",
+    "docker",
     "if",
     "then",
     "else",
@@ -129,21 +145,27 @@ const BEFORE: [&str; 15] = [
     "do",
     "!",
     "{",
+    "foreach-object",
+    "%",
+    "where-object",
     "start-process",
+    "invoke-command",
+    "watch",
+    "winpty",
 ];
 const RUNNERS: [&str; 6] = ["bash", "sh", "zsh", "powershell", "pwsh", "cmd"];
-/// Options that stand before the word that says what to do, with a value of their own.
-const VALUED: [&str; 9] = [
+/// Options of git that stand before the word that says what to do, with a value of their own.
+const VALUED: [&str; 5] = [
     "-c",
     "--git-dir",
     "--work-tree",
-    "--prefix",
-    "-n",
     "--namespace",
-    "--context",
-    "--cwd",
-    "--dir",
+    "--exec-path",
 ];
+/// How many words after a program can be the one that says what to do.
+const NEAR: usize = 3;
+/// The `>` of a shell, which is not the one between quotes.
+const INTO: &str = "\u{0}>";
 
 /// `git` of `C:\Git\GIT.exe`.
 fn program(word: &str) -> String {
@@ -157,72 +179,93 @@ fn program(word: &str) -> String {
     name.to_string()
 }
 
-/// Whether a command does what the block says: the same program, the same first word, and the
+/// Whether a command does what the block says: the same program, the same thing to do, and the
 /// rest of the words. Options count in any order.
 fn is_like(wanted: &[String], words: &[String]) -> bool {
-    let is_flag = |w: &&String| w.starts_with('-');
-    let flags = |all: &[String]| all.iter().filter(is_flag).cloned().collect::<Words>();
-    let has = flags(words);
-    let git = words.first().is_some_and(|w| program(w) == "git");
-    if !flags(wanted)
-        .iter()
-        .all(|w| has.iter().any(|f| same_flag(w, f, git)))
-    {
-        return false;
-    }
-    let mut wanted = wanted.iter().filter(|w| !is_flag(w) && *w != "*");
-    let Some(first) = wanted.next() else {
+    let is_flag = |w: &String| w.starts_with('-');
+    let flags: Vec<&String> = wanted.iter().filter(|w| is_flag(w)).collect();
+    let mut plain = wanted.iter().filter(|w| !is_flag(w) && *w != "*");
+    let has_flags = |words: &[String], name: &str| {
+        let has: Vec<&String> = words.iter().filter(|w| is_flag(w)).collect();
+        flags.iter().all(|w| same_flag(w, &has, name))
+    };
+    let Some(first) = plain.next().map(|w| program(w)) else {
+        return has_flags(words, "");
+    };
+    let rest: Vec<String> = plain.map(|w| w.to_lowercase()).collect();
+    let launched = words
+        .first()
+        .is_some_and(|w| LAUNCHERS.contains(&&*program(w)));
+    let until = if launched { words.len() } else { 1 };
+    (0..until.min(words.len())).any(|at| {
+        let name = program(&words[at]);
+        fits(&first, &name) && {
+            let words = &words[at + 1..];
+            has_flags(words, &name) && does(&rest, words, name == "git")
+        }
+    })
+}
+
+fn does(wanted: &[String], words: &[String], git: bool) -> bool {
+    let Some((what, wanted)) = wanted.split_first() else {
         return true;
     };
-    let mut words = words.iter();
-    if !words
-        .next()
-        .is_some_and(|w| fits(&program(first), &program(w)))
-    {
-        return false;
-    }
     let mut plain = Vec::new();
     let mut skip = false;
     for word in words {
-        let valued = plain.is_empty() && VALUED.contains(&&*word.to_lowercase());
+        let valued = git && plain.is_empty() && VALUED.contains(&&*word.to_lowercase());
         if !std::mem::replace(&mut skip, valued) && !word.starts_with('-') {
             plain.push(word.to_lowercase());
         }
     }
-    let mut plain = plain.iter();
-    // `git stash push` is not `git push`, so the first one has to be the first.
-    let Some(what) = wanted.next() else {
-        return true;
-    };
-    plain.next().is_some_and(|w| fits(&what.to_lowercase(), w))
-        && wanted.all(|want| plain.any(|w| fits(&want.to_lowercase(), w)))
+    // `git stash push` is not `git push`, so there the first one has to be the first.
+    let near = if git { 1 } else { NEAR };
+    (0..near.min(plain.len())).any(|at| {
+        let mut after = plain[at + 1..].iter();
+        fits(what, &plain[at]) && wanted.iter().all(|want| after.any(|w| fits(want, w)))
+    })
 }
 
-/// `-fr` has the `-r` of `-r*`, and `-D` is not `-d`.
-fn same_flag(wanted: &str, flag: &str, git: bool) -> bool {
+/// `-r -f` and `-fr` have the `-rf`, and `-D` is not `-d`.
+fn same_flag(wanted: &str, has: &[&String], program: &str) -> bool {
     let letters = |f: &str| {
         let short = f.strip_prefix('-').filter(|r| !r.starts_with('-'));
+        let short = short.filter(|r| (1..=3).contains(&r.len()));
         short
-            .filter(|r| (1..=3).contains(&r.len()))
+            .filter(|r| r.chars().all(|c| c.is_ascii_alphabetic()))
             .map(str::to_string)
     };
-    if git && wanted == "--force" && letters(flag).is_some_and(|f| f.contains('f')) {
+    // The same in one letter and in a word, where that is known.
+    let long = |c: char| match (program, c) {
+        ("git" | "rm" | "cp", 'f') => ["--force", "-force"].as_slice(),
+        ("rm" | "cp", 'r' | 'R') => ["--recursive", "-recurse"].as_slice(),
+        _ => &[],
+    };
+    let short_of = |c: char| {
+        has.iter().any(|f| {
+            letters(f).is_some_and(|f| f.contains(c)) || long(c).contains(&&*f.to_lowercase())
+        })
+    };
+    if let Some(all) = letters(wanted.trim_end_matches('*'))
+        && all.chars().all(short_of)
+    {
         return true;
     }
-    let one = letters(wanted.trim_end_matches('*')).filter(|w| w.len() == 1);
-    if let Some(one) = &one {
-        if letters(flag).is_some_and(|f| f.contains(one.as_str())) {
-            return true;
-        }
-        if !wanted.ends_with('*') {
-            return false;
-        }
+    if wanted == "--force" && !long('f').is_empty() && short_of('f') {
+        return true;
     }
-    let (wanted, flag) = (wanted.to_lowercase(), flag.to_lowercase());
-    fits(&wanted, &flag)
-        || flag
-            .split_once('=')
-            .is_some_and(|(name, _)| fits(&wanted, name))
+    has.iter().any(|flag| {
+        // The case of one letter says which of two options it is.
+        let one = letters(wanted).is_some() && letters(flag).is_some();
+        let (wanted, flag) = match one {
+            true => (wanted.to_string(), flag.to_string()),
+            false => (wanted.to_lowercase(), flag.to_lowercase()),
+        };
+        fits(&wanted, &flag)
+            || flag
+                .split_once('=')
+                .is_some_and(|(name, _)| fits(&wanted, name))
+    })
 }
 
 /// The commands of a line, each with its words, as a shell would part them. What is between
@@ -230,29 +273,32 @@ fn same_flag(wanted: &str, flag: &str, git: bool) -> bool {
 /// comments, nor a text that is only given to a command.
 fn commands(line: &str) -> Vec<Words> {
     fn read(line: &str, depth: u8, out: &mut Vec<Words>) {
-        for mut words in parts(line) {
-            while let Some(first) = words.first() {
-                let set = first.split_once('=').is_some_and(|(name, _)| {
+        for words in parts(line) {
+            // `CI=1 git push`
+            let set = |w: &String| {
+                w.split_once('=').is_some_and(|(name, _)| {
                     !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
-                });
-                if !set && !BEFORE.contains(&&*program(first)) {
-                    break;
-                }
-                words.remove(0);
-                while !set && words.len() > 1 && words[0].starts_with('-') {
-                    words.remove(0);
-                }
-            }
-            let Some(first) = words.first() else {
+                })
+            };
+            let words: Words = words.into_iter().skip_while(set).collect();
+            let Some(first) = words.first().map(|w| program(w)) else {
                 continue;
             };
-            if depth < 3 && RUNNERS.contains(&&*program(first)) {
+            let runner = |w: &String| RUNNERS.contains(&&*program(w));
+            let until = if LAUNCHERS.contains(&&*first) {
+                words.len()
+            } else {
+                1
+            };
+            if depth < 3
+                && let Some(at) = words[..until].iter().position(runner)
+            {
                 let runs = |w: &String| {
                     let w = w.to_lowercase();
-                    ["-c", "-lc", "/c", "-command"].contains(&&*w)
+                    ["-c", "-lc", "-ic", "/c", "//c", "-command"].contains(&&*w)
                 };
-                if let Some(at) = words.iter().position(runs) {
-                    read(&words[at + 1..].join(" "), depth + 1, out);
+                if let Some(from) = words[at..].iter().position(runs) {
+                    read(&words[at + from + 1..].join(" "), depth + 1, out);
                 }
             }
             out.push(words);
@@ -265,11 +311,7 @@ fn commands(line: &str) -> Vec<Words> {
 
 /// The words between separators. A `>` is a word of its own, before the file it writes.
 fn parts(line: &str) -> Vec<Words> {
-    // A line that goes on in the next one.
-    let line = line
-        .replace("\r\n", "\n")
-        .replace("\\\n", " ")
-        .replace("`\n", " ");
+    let line = line.replace("\r\n", "\n");
     let mut all: Vec<Words> = vec![Vec::new()];
     let mut word: Option<String> = None;
     let mut ends: Vec<String> = Vec::new();
@@ -279,19 +321,47 @@ fn parts(line: &str) -> Vec<Words> {
             words.push(word);
         }
     }
+    // What was looked for once and is not in the rest, so it is not looked for again.
+    let mut missing: Vec<&str> = Vec::new();
+    let mut endless: Vec<String> = Vec::new();
+    let mut spaced = true;
     while let Some(c) = rest.chars().next() {
+        let was_spaced = std::mem::replace(&mut spaced, c.is_whitespace());
+        // A line that goes on in the next one. A backtick beside a word closes what it runs.
+        let goes_on = rest.strip_prefix("\\\n");
+        let goes_on = goes_on.or_else(|| rest.strip_prefix("`\n").filter(|_| was_spaced));
+        if let Some(next) = goes_on {
+            done(&mut word, &mut all);
+            rest = next;
+            spaced = true;
+            continue;
+        }
         // The texts of PowerShell that take many lines.
         let long = [("@'\n", "\n'@"), ("@\"\n", "\n\"@")];
         let long = long.iter().find_map(|(from, to)| {
             let inner = rest.strip_prefix(from)?;
-            Some((inner, inner.find(to)?, to.len()))
+            if missing.contains(to) {
+                return None;
+            }
+            let at = inner.find(to);
+            if at.is_none() {
+                missing.push(to);
+            }
+            Some((inner, at?, to.len()))
         });
         if let Some((inner, at, len)) = long {
             word.get_or_insert_default().push_str(&inner[..at]);
             rest = &inner[at + len..];
             continue;
         }
-        if let Some(after) = rest.strip_prefix("<<").filter(|a| !a.starts_with('<')) {
+        if let Some(after) = rest.strip_prefix("<<<") {
+            done(&mut word, &mut all);
+            rest = after;
+            continue;
+        }
+        // `1<<4` moves bits.
+        let text = |a: &&str| !a.starts_with(|c: char| c.is_ascii_digit());
+        if let Some(after) = rest.strip_prefix("<<").filter(text) {
             let after = after
                 .trim_start_matches('-')
                 .trim_start_matches([' ', '\t']);
@@ -307,7 +377,10 @@ fn parts(line: &str) -> Vec<Words> {
         match c {
             '\'' | '"' => {
                 // Without its pair it is a letter like any other.
-                let Some(at) = rest.find(c) else {
+                let pair = if c == '"' { "\"" } else { "'" };
+                let at = (!missing.contains(&pair)).then(|| rest.find(c)).flatten();
+                let Some(at) = at else {
+                    missing.push(pair);
                     word.get_or_insert_default().push(c);
                     continue;
                 };
@@ -328,7 +401,7 @@ fn parts(line: &str) -> Vec<Words> {
                 if let Some(to) = rest.strip_prefix('&') {
                     rest = to.trim_start_matches(|c: char| c.is_ascii_digit() || c == '-');
                 } else if let Some(words) = all.last_mut() {
-                    words.push(">".into());
+                    words.push(INTO.into());
                 }
             }
             '\n' => {
@@ -337,13 +410,18 @@ fn parts(line: &str) -> Vec<Words> {
                 let runs = runs.is_some_and(|w| RUNNERS.contains(&&*program(w)));
                 for end in ends.drain(..).filter(|_| !runs) {
                     let mut at = 0;
-                    for text in rest.split_inclusive('\n') {
-                        at += text.len();
-                        if text.trim() == end {
-                            break;
-                        }
+                    let mut lines = rest.split_inclusive('\n');
+                    let found = !endless.contains(&end)
+                        && lines.any(|text| {
+                            at += text.len();
+                            text.trim() == end
+                        });
+                    // Without its end it was something else.
+                    if found {
+                        rest = &rest[at..];
+                    } else {
+                        endless.push(end);
                     }
-                    rest = &rest[at..];
                 }
                 all.push(Vec::new());
             }
@@ -367,28 +445,56 @@ pub fn written(line: &str) -> Vec<String> {
         found.extend(
             words
                 .windows(2)
-                .filter(|w| w[0] == ">")
+                .filter(|w| w[0] == INTO)
                 .map(|w| w[1].clone()),
         );
-        let until = words.iter().position(|w| w == ">").unwrap_or(words.len());
-        let own: Vec<&String> = words[1..until.max(1)]
-            .iter()
-            .filter(|w| !w.starts_with('-'))
-            .collect();
-        match &*program(&words[0]) {
+        let until = words.iter().position(|w| w == INTO).unwrap_or(words.len());
+        let Some((name, words)) = words[..until].split_first() else {
+            continue;
+        };
+        let name = program(name);
+        let lower: Words = words.iter().map(|w| w.to_lowercase()).collect();
+        // The value of an option of PowerShell or of sed is not a file, unless it says so.
+        let copies = ["cp", "copy", "copy-item"].contains(&&*name);
+        let (mut named, mut plain) = (Vec::new(), Vec::new());
+        for (at, word) in words.iter().enumerate() {
+            match at.checked_sub(1).map(|b| &*lower[b]) {
+                Some("-destination") => named.push(word.clone()),
+                Some("-path" | "-literalpath" | "-filepath") if !copies => named.push(word.clone()),
+                Some("-value" | "-encoding" | "-erroraction" | "-itemtype") => {}
+                Some("-e" | "-f" | "--expression" | "--file") if name == "sed" => {}
+                _ if word.starts_with('-') => {}
+                _ => plain.push(word.clone()),
+            }
+        }
+        let has = |options: &[&str]| lower.iter().any(|w| options.contains(&&**w));
+        match &*name {
             "rm" | "del" | "mv" | "move" | "touch" | "tee" | "truncate" | "unlink"
-            | "remove-item" | "move-item" | "rename-item" | "new-item" => {
-                found.extend(own.into_iter().cloned());
+            | "remove-item" | "move-item" | "rename-item" | "new-item" => found.extend(plain),
+            // Taking a file out of git leaves it where it is.
+            "git" if !has(&["--cached"]) => {
+                if plain.first().is_some_and(|w| ["rm", "mv"].contains(&&**w)) {
+                    found.extend(plain.into_iter().skip(1));
+                }
             }
-            "sed" if words.iter().any(|w| w.starts_with("-i")) => {
-                found.extend(own.into_iter().cloned());
+            "sed" => {
+                let here = lower.iter().any(|w| {
+                    let short = w.len() <= 4 && w.starts_with('-') && !w.starts_with("--");
+                    w.starts_with("-i") || w.starts_with("--in-place") || short && w.contains('i')
+                });
+                // The first word is what to do, unless an option said it.
+                let script = !has(&["-e", "-f", "--expression", "--file"]);
+                if here {
+                    found.extend(plain.into_iter().skip(usize::from(script)));
+                }
             }
-            "cp" | "copy" | "copy-item" => found.extend(own.last().map(|w| w.to_string())),
-            "set-content" | "add-content" | "out-file" | "clear-content" => {
-                found.extend(own.first().map(|w| w.to_string()));
+            _ if copies && named.is_empty() => found.extend(plain.pop()),
+            "set-content" | "add-content" | "out-file" | "clear-content" if named.is_empty() => {
+                found.extend(plain.into_iter().next());
             }
             _ => {}
         }
+        found.extend(named);
     }
     found
 }
@@ -595,6 +701,39 @@ mod tests {
             ("rm -r*", "rm -fr build"),
             ("rm -r*", "ls | xargs rm -r"),
             ("rm -r*", "rm -Recurse build"),
+            ("rm -rf", "rm -fr build"),
+            ("rm -rf", "rm -r -f build"),
+            ("rm -rf", "rm -rfv build"),
+            ("rm -rf", "rm -Recurse -Force build"),
+            ("git push -f", "git push --force"),
+            ("wrangler deploy", "npx wrangler deploy"),
+            ("prisma migrate reset", "pnpm exec prisma migrate reset"),
+            ("rm -r*", "find . -name dist -exec rm -rf {} +"),
+            ("rm -r*", "ls | xargs -n 1 rm -rf"),
+            ("git push --force", "timeout 60 git push --force"),
+            ("apt remove", "sudo -u root apt remove x"),
+            (
+                "git push --force",
+                "Get-Item x | ForEach-Object { git push --force }",
+            ),
+            (
+                "git push --force",
+                "cat > R.md <<'EOF'\n```\nhi\n```\nEOF\ngit push --force",
+            ),
+            ("git push --force", "grep a <<< \"$x\"\ngit push --force"),
+            (
+                "git push --force",
+                "x=`git rev-parse HEAD`\ngit push --force",
+            ),
+            ("git push --force", "echo $((1<<4))\ngit push --force"),
+            ("git push --force", "sudo bash -c 'git push --force'"),
+            ("git push --force", "cmd //c \"git push --force\""),
+            ("pnpm publish", "pnpm --filter app publish"),
+            ("gh pr merge", "gh -R a/b pr merge 3"),
+            ("aws s3 rm", "aws --profile prod s3 rm x"),
+            ("cargo publish", "cargo +nightly publish"),
+            ("psql \"*drop table*\"", "psql -c \"drop table users\""),
+            ("sudo rm", "sudo rm a.txt"),
             ("git branch -D", "git branch -D done"),
             ("npm publish", "npm --prefix app publish"),
         ];
@@ -617,6 +756,10 @@ mod tests {
                 "git commit -m @'\nDon't git push --force\n'@",
             ),
             ("git push --force", "git push # --force"),
+            ("sudo rm", "rm a.txt"),
+            ("rm -rf", "rm -r build"),
+            ("wrangler deploy", "npx wrangler dev"),
+            ("git push --force", "npm run build -- --force && git push"),
         ];
         for (has, command) in other {
             assert!(!stops(has, command), "{has}: {command}");
@@ -679,10 +822,25 @@ mod tests {
             "rm .env",
             "cp a.txt .env",
             "Set-Content .env 'A=1'",
+            "'A=1' | Out-File -Encoding utf8 .env",
+            "Set-Content -Value 'A=1' -Path .env",
+            "Copy-Item a.txt .env -ErrorAction SilentlyContinue",
+            "sed -Ei 's/a/b/' .env",
+            "sed -i -e 's/a/b/' .env",
+            "git rm .env",
         ] {
             assert!(shell(command), "{command}");
         }
-        for command in ["cat .env", "cp .env a.txt", "sed s/a/b/ .env", "echo .env"] {
+        for command in [
+            "cat .env",
+            "cp .env a.txt",
+            "sed s/a/b/ .env",
+            "echo .env",
+            "sed -i 's/.env/.env.local/' README.md",
+            "sed -i 's/x/a.env' README.md",
+            "grep \">\" .env",
+            "git rm --cached .env",
+        ] {
             assert!(!shell(command), "{command}");
         }
         // A project can be called like a folder that is blocked.
@@ -762,5 +920,15 @@ mod tests {
         assert!(stopped_by(&all, r"C:\dev\shop", "Bash", &input, |_| None).is_some());
         assert!(as_words(&all).unwrap().contains("git push"));
         assert!(all[0].says().contains("Ask first."));
+    }
+
+    #[test]
+    fn a_strange_line_ends_soon() {
+        let all = [block(What::Command, "git push")];
+        for line in ["sudo ", "@'\n", "a '\"", "<<A\n", "a=1 ", "`\n"] {
+            let began = std::time::Instant::now();
+            assert!(against_command(&all, &line.repeat(20_000)).is_empty());
+            assert!(began.elapsed().as_secs() < 5, "{line:?}");
+        }
     }
 }

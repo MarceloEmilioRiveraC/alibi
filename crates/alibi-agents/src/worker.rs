@@ -210,6 +210,8 @@ pub struct Turn {
     pub effort: String,
     /// What it may not do. Codex cannot be stopped in time, so it is looked at after the turn.
     pub blocks: Vec<Block>,
+    /// The commit to compare with, when it was sent back. `None` is where the turn begins.
+    pub since: Option<String>,
     pub folder: PathBuf,
     /// `McpServer::url`, the tools it uses to show its work.
     pub tools: Option<String>,
@@ -413,9 +415,11 @@ impl Reader {
             said: String::new(),
             told: Vec::new(),
             wrote: Vec::new(),
-            base: (!turn.blocks.is_empty())
-                .then(|| head_of(&turn.folder))
-                .flatten(),
+            base: match &turn.since {
+                Some(since) => Some(since.clone()),
+                None if turn.blocks.is_empty() => None,
+                None => head_of(&turn.folder),
+            },
             broken: Vec::new(),
         }
     }
@@ -598,7 +602,9 @@ impl Reader {
              it the way they say, and tell them what you could not undo:\n{}",
             what.join("\n")
         );
-        Some(json!({ "hook_event_name": "AlibiBroke", "reason": reason, "blocks": broken }))
+        Some(
+            json!({ "hook_event_name": "AlibiBroke", "reason": reason, "blocks": broken, "since": self.base }),
+        )
     }
 
     /// Many models change files with shell commands, which Codex reports only as commands.
@@ -676,6 +682,7 @@ mod tests {
             model: Some("tiny".into()),
             provider: Some(Provider::Ollama),
             effort: String::new(),
+            since: None,
             blocks: Vec::new(),
             folder: "C:\\work".into(),
             tools: None,
@@ -748,6 +755,7 @@ mod tests {
             model: None,
             provider: None,
             effort: String::new(),
+            since: None,
             blocks: vec![
                 block(1, What::Text, "it.only("),
                 block(2, What::File, "*.lock"),
@@ -790,6 +798,19 @@ mod tests {
         let told = reader.told_off().unwrap();
         assert_eq!(told["blocks"].as_array().unwrap().len(), 3);
         assert!(reader.told_off().is_none(), "it is told once");
+        // Sent back, it takes back what it had committed.
+        git(&["revert", "--no-edit", "HEAD"]);
+        let since = told["since"].as_str().map(str::to_string);
+        let mut reader = Reader::new(&Turn {
+            since,
+            blocks: turn.blocks.clone(),
+            folder: folder.clone(),
+            prompt: String::new(),
+            effort: String::new(),
+            on_start: Box::new(|_, _| {}),
+            ..turn
+        });
+        assert_eq!(look(&mut reader, &["new.js", "a.lock"]), 0);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -801,6 +822,7 @@ mod tests {
             model: None,
             provider: None,
             effort: String::new(),
+            since: None,
             blocks: Vec::new(),
             folder: "C:\\work".into(),
             tools: None,

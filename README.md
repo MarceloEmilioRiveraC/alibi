@@ -79,7 +79,7 @@ failed, or that nothing proves, takes a second press.
 - **Blocks.** Say which commands, files or words no agent may use, in Settings. A program checks them, not a
   model. Claude Code is stopped before it acts, also when a common shell command writes the file. Codex and
   local models are checked when they end their turn, and sent back. They stop mistakes, not somebody who looks
-  for a way around them, and text that a shell command writes is not seen for Claude Code.
+  for a way around them, and text that a shell command writes is not seen for Claude Code. Without git, words are not looked for in what a worker did.
 - **What went wrong this week.** What you sent back, the commands that keep failing and what the blocks
   stopped. An agent can turn it into lint rules, tests and blocks, now or every week. Its blocks do nothing until you say yes.
 - **Your services.** Which of the project's servers are up, on which port, and whether one is slow to

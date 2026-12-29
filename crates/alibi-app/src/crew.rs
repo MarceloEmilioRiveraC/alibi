@@ -61,6 +61,8 @@ struct Member {
     returns: u8,
     /// What it did against a block in its last turn.
     broke: Option<String>,
+    /// The commit where the work it was sent back for began, so undoing it is not doing it again.
+    since: Option<String>,
     said: String,
 }
 
@@ -418,6 +420,7 @@ impl Alibi {
                 };
                 if payload["hook_event_name"] == "AlibiBroke" {
                     m.broke = payload["reason"].as_str().map(str::to_string);
+                    m.since = payload["since"].as_str().map(str::to_string);
                     let names = payload["blocks"].as_array().into_iter().flatten();
                     let names =
                         names.filter_map(|n| serde_json::from_value::<Block>(n.clone()).ok());
@@ -572,6 +575,7 @@ impl Alibi {
                 ended: None,
                 returns: 0,
                 broke: None,
+                since: None,
                 said: String::new(),
             },
         );
@@ -692,6 +696,7 @@ impl Alibi {
                 provider: m.provider,
                 effort: m.effort.clone(),
                 blocks: self.settings.blocks.clone(),
+                since: m.since.take(),
                 folder: m.place.folder.clone(),
                 tools: m.tools.as_ref().map(|t| t.url().to_string()),
                 on_start: Box::new(move |call, command| {
@@ -879,6 +884,7 @@ impl Alibi {
             ended: None,
             returns: 0,
             broke: None,
+            since: None,
             said: String::new(),
         })
     }

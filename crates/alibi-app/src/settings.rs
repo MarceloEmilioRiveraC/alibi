@@ -239,7 +239,12 @@ impl Settings {
             }
         };
         let arranged = read.get("arranged").cloned();
+        let blocks = read.get("blocks").and_then(|b| b.as_array().map(Vec::len));
         let (mut chosen, mut wrong) = gather::<Self>(read);
+        // One that is wrong is left out, and the user has to know that it stops nothing.
+        if blocks.is_some_and(|n| n > chosen.blocks.len()) && !wrong.contains(&"blocks".into()) {
+            wrong.push("blocks".into());
+        }
         // The names and the pins are the work of the user, so one of them does not cost the others.
         if let Some(Value::Object(arranged)) =
             arranged.filter(|_| wrong.contains(&"arranged".into()))
@@ -286,6 +291,20 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_that_cannot_be_read_is_told_and_the_others_stay() {
+        let dir = std::env::temp_dir().join(format!("alibi-blocks-{}", alibi_core::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = r#"{"blocks": [{"what": "file", "has": "*.lock", "on": true},
+                                   {"what": "network", "has": "x.com", "on": true}]}"#;
+        std::fs::write(dir.join(FILE), text).unwrap();
+        let (read, problem) = Settings::load(&dir);
+        assert_eq!(read.blocks.len(), 1);
+        assert_ne!(read.blocks[0].id, 0);
+        assert!(problem.unwrap().contains("blocks"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_mistake_in_the_file_does_not_cost_the_rest() {

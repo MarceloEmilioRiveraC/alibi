@@ -78,15 +78,18 @@ fn gate(
         }
         if said("hook_event_name") == "PreToolUse" {
             {
-                // Someone else's panic does not switch the blocks off.
-                let mut missing = missing.lock().unwrap_or_else(|e| e.into_inner());
+                // Someone else's panic does not switch the blocks off. A slow disk does not hold
+                // the window, so they are taken along.
+                let look = || missing.lock().unwrap_or_else(|e| e.into_inner());
+                let blocks = look().blocks.clone();
                 let (tool, input) = (said("tool_name"), &hook["tool_input"]);
-                let stopped = stopped_by(&missing.blocks, &root, tool, input, |file| {
-                    std::fs::read_to_string(Path::new(&root).join(file)).ok()
+                let stopped = stopped_by(&blocks, &root, tool, input, |file| {
+                    let was = std::fs::read(Path::new(&root).join(file)).ok()?;
+                    Some(String::from_utf8_lossy(&was).into_owned())
                 });
                 if let Some((says, name)) = stopped.map(|b| (b.says(), crate::lessons::named(b))) {
                     let who = (said("agent_id").into(), said("session_id").into(), name);
-                    missing.stopped.push(who);
+                    look().stopped.push(who);
                     return Some(says);
                 }
             }
@@ -1128,5 +1131,30 @@ pub fn flash(window: &Window) {
     // SAFETY: the handle belongs to our own open window and the struct outlives the call.
     unsafe {
         let _ = FlashWindowEx(&info);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_gate_stops_what_is_blocked_and_writes_it_down() {
+        let missing: Arc<Mutex<Missing>> = Arc::default();
+        missing.lock().unwrap().blocks = crate::lessons::made_up();
+        let gate = gate(&missing, None, "C:/none", 30);
+        let ask = |command: &str| {
+            gate(
+                &serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                "session_id": "s", "tool_input": { "command": command } }),
+            )
+        };
+        let said = ask("git push --force").unwrap();
+        assert!(said.contains("the user blocked"), "{said}");
+        assert_eq!(ask("git status"), None);
+        let stopped = &missing.lock().unwrap().stopped;
+        assert_eq!(stopped.len(), 1);
+        assert_eq!(stopped[0].2, "Blocked: a command with git push --force");
     }
 }
