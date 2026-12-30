@@ -144,7 +144,11 @@ fn options() -> Options {
     if o.demo == 0 {
         let (settings, wrong) = settings::Settings::load(&o.data);
         o.settings = settings;
-        o.problem = theme::find_looks(&o.data).or(wrong);
+        let all: Vec<_> = wrong
+            .into_iter()
+            .chain(theme::find_looks(&o.data))
+            .collect();
+        o.problem = (!all.is_empty()).then(|| all.join(". "));
     }
     for (name, value) in looks {
         let part = value.parse().unwrap_or(100.) / 100.;

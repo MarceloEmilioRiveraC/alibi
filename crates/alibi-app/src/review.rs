@@ -90,6 +90,7 @@ impl Alibi {
         let side = self.side_width(window);
         let page = window.viewport_size().width - px(side);
         let tight = page * if narrow { 1. } else { 1. - self.proof_part() } < px(500.);
+        let thin = page < px(480.);
         let hint = |name| match tight {
             true => String::new(),
             false => hint(name),
@@ -199,7 +200,7 @@ impl Alibi {
                                 .flex()
                                 .flex_col()
                                 .size_full()
-                                .px(px(28.))
+                                .px(px(if thin { 16. } else { 28. }))
                                 .pt(px(if narrow { 12. } else { 26. }))
                                 .pb(px(20.))
                                 .child(
@@ -219,13 +220,15 @@ impl Alibi {
                                         .gap(px(6.))
                                         .mt(px(6.))
                                         .text_color(p.muted)
-                                        .child(div().flex_auto().flex_shrink_0().children(about))
+                                        .child(
+                                            div().flex_auto().min_w_0().truncate().children(about),
+                                        )
                                         .child(
                                             div()
                                                 .flex()
                                                 .flex_none()
                                                 .ml(px(-7.))
-                                                .gap(px(6.))
+                                                .gap(px(if thin { 0. } else { 6. }))
                                                 .child(
                                                     quiet_button(
                                                         "copy-proof",

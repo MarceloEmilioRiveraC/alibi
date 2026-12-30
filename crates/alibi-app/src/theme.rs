@@ -92,7 +92,7 @@ const LOOKS: [Own; 6] = [
     ("Harbor", true, [0x132230, 0x0c1824, 0x09131d, 0x1b2f41, 0x234058, 0x28455c, 0xeaf3f8, 0x9bb5c6, 0x6fd8ff]),
     ("Ember", true, [0x241a17, 0x1a1210, 0x130d0b, 0x33251f, 0x443028, 0x4a352c, 0xf7ebe2, 0xc0a598, 0xffb38a]),
     ("Plum", true, [0x211a2c, 0x171121, 0x100b18, 0x2e243d, 0x3d3051, 0x443659, 0xf2ecf9, 0xb0a2c4, 0xd2a8ff]),
-    ("Paper", false, [0xfbfbf9, 0xeeefea, 0xffffff, 0xe7e9e5, 0xdde1dc, 0xd3d7d1, 0x1c2122, 0x5b6464, 0x0f7a57]),
+    ("Paper", false, [0xfbfbf9, 0xeeefea, 0xffffff, 0xe7e9e5, 0xdde1dc, 0xd3d7d1, 0x1c2122, 0x525b5b, 0x0f7a57]),
     (PLAIN, true, [0x000000, 0x000000, 0x000000, 0x1f1f1f, 0x333333, 0x7a7a7a, 0xffffff, 0xd6d6d6, 0x4ff0b4]),
 ];
 
@@ -286,7 +286,11 @@ impl Palette {
             muted: more(self.muted, 0.6),
             side: more(self.side, by(0.08, 0.)),
             hover: more(self.hover, 0.05),
-            select: more(self.select, by(0.12, 0.06)),
+            // The side takes the tone of the picture, so a tint over it always shows.
+            select: match light {
+                true => more(self.select, 0.12),
+                false => self.text.opacity(0.17),
+            },
             line: more(self.line, by(0.16, 0.1)),
             good: mark(self.good),
             warn: mark(self.warn),
@@ -445,8 +449,10 @@ impl Palette {
     /// Changing files is the one step that stands out in a strip.
     pub fn event(&self, k: EventKind) -> Hsla {
         match k {
-            EventKind::Read | EventKind::Prompt => self.muted.opacity(0.38),
-            EventKind::Run | EventKind::Done => self.muted.opacity(0.8),
+            EventKind::Read | EventKind::Prompt => self.muted.opacity(0.22),
+            EventKind::Run | EventKind::Done => self.muted.opacity(0.42),
+            // Without colours, white or black is what stands out.
+            EventKind::Edit if self.info == self.good => self.text,
             EventKind::Edit => self.info,
             EventKind::Waiting => self.warn,
             EventKind::Error => self.bad,
@@ -550,6 +556,32 @@ mod tests {
                 // Most of the picture is at the side. The page is for reading.
                 let left = (1. - side) * (1. - page);
                 assert!(left <= 0.1 && left * 2. <= 1. - side, "{name}: {left}");
+            }
+        }
+    }
+
+    #[test]
+    fn over_any_picture_the_chosen_row_and_the_edits_stand_out() {
+        let whole = |c: Hsla| {
+            let c = c.to_rgb();
+            let [r, g, b] = [c.r, c.g, c.b].map(|c| (c * 255.).round() as u32);
+            r << 16 | g << 8 | b
+        };
+        for (name, ..) in LOOKS.iter().filter(|l| l.0 != PLAIN) {
+            for (colours, picture) in
+                colour_names().flat_map(|c| [0x000000, 0xffffff].map(|behind| (c, hex(behind))))
+            {
+                let p = Palette::named(name, colours).on_a_picture();
+                let (side, page) = veils(&p);
+                let side = picture.blend(p.side.opacity(side));
+                let page = side.blend(p.ground.opacity(page));
+                let apart = |back: Hsla, a: Hsla, b: Hsla| {
+                    contrast(whole(back.blend(a)), whole(back.blend(b)))
+                };
+                let row = apart(side, p.select, side);
+                assert!(row >= 1.2, "{name}, {colours}: row {row}");
+                let edit = apart(page, p.event(EventKind::Edit), p.event(EventKind::Run));
+                assert!(edit >= 1.5, "{name}, {colours}: edit {edit}");
             }
         }
     }

@@ -137,7 +137,11 @@ impl Alibi {
                 .justify_center()
                 .size(px(26.))
                 .rounded(px(6.))
-                .child(icon(id, 15., if any { p.text } else { p.line }))
+                .child(icon(
+                    id,
+                    15.,
+                    if any { p.text } else { p.muted.opacity(0.5) },
+                ))
                 .when(any, |d| {
                     d.cursor_pointer()
                         .hover(|s| s.bg(p.hover))

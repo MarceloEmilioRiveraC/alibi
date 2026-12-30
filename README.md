@@ -6,12 +6,24 @@
 
 **Your agents say it works. See the proof.**
 
-A native Windows app that sits next to your coding agents, records what they really did, and
-shows you which of their claims have evidence behind them.
+A native Windows app for working with Claude Code, Codex, OpenCode, Grok and Gemini in one window,
+with your own accounts. It records what they really did and shows which of their claims have
+evidence behind them.
 
 <img src="docs/media/review.png" alt="Alibi's Review tab: finished work on the left, what the agent claims in the middle with a verdict for each claim, and what changed in the code on the right" width="960">
 
 </div>
+
+## Words on this page
+
+| | |
+|---|---|
+| **Agent** | A program with an AI model that reads and changes the code of a project and runs commands, such as Claude Code or Codex |
+| **Session** | One conversation with an agent, in one folder. The one you write to leads |
+| **Subagent, worker** | Another agent that the one that leads gives a task to. A subagent is of the same program. A worker is started by Alibi and has its own copy of the project |
+| **Context** | What the agent has in mind. When it is full it forgets, or sums up, the beginning |
+| **Claim** | Something the agent says is true: "the tests pass" |
+| **Hook** | A small command that a program runs at each step. It is how Alibi hears what happens |
 
 ## What it does
 
@@ -34,6 +46,11 @@ failed, or that nothing proves, takes a second press.
 
 <img src="docs/media/work.png" alt="Alibi's Work tab: on the left every session grouped by project with a coloured mark for how it stands, and on the right what needs you, then one line for each session with its step, its agents and how full its context is" width="960">
 
+### Work with several agents
+
+- **Any of them can lead, at the same time.** Claude Code, Codex, OpenCode, Grok and Gemini, each in
+  its own terminal with everything it can do, or a model on your computer. Choose one, choose a
+  folder, and its session opens with the account you use in it. See *Your accounts* below.
 - **Where everything is.** Sessions are grouped by project, with the agents each one started
   inside it, and what waits for you first. Each one has a mark with its colour: amber needs you,
   blue is working, green is finished and proven, red failed. A session speaks for everyone under
@@ -43,42 +60,46 @@ failed, or that nothing proves, takes a second press.
   need you, and how full its context is. Open it to see every agent as a thread that grows while it
   works, coloured by what it was doing. When it ends you get its picture, what it says works and
   what is left for you.
+- **Every agent at once.** Each session, its subagents and its workers in one list, with what each
+  one is doing now, and a line to write to each worker directly. You do not have to ask the
+  agent in charge. It is built for 30 agents and measured with 100.
+- **What it costs.** How full the context of each session is, as a ring beside its name
+  that takes a colour when it is almost full, about what it has cost, and
+  how much is used of your 5 hour and weekly limits. The accounts are at the bottom right. Click
+  there to see them all, when each limit starts again and the sessions that use each one. Some plans have
+  no 5 hour limit, and Alibi says so.
+- **Local models as workers.** An agent can hand a task to a model in Ollama or LM Studio, or to
+  Codex. Each worker gets its own git branch and folder, waits its turn, and its work is checked
+  like anyone else's.
+- **A copy of the project for each session.** Two sessions on the same code do not step on each other:
+  each one can have its own branch and folder.
+- **At its time.** A session can begin by itself every hour, every day, on weekdays or once a week,
+  while Alibi is open.
+- **Sessions from elsewhere.** The Claude Code sessions you opened outside Alibi are listed too, with
+  whether they work or wait. Alibi only looks: you answer them where you opened them.
+- **Other agents can look in.** A session in another app can ask Alibi what is going on, if you
+  let it. See *Other agents* below.
+
+### Answer them
+
+- **Answer without the terminal.** When an agent asks for permission, or asks a question, Alibi
+  shows it whole with its buttons: allow once, deny, or one of the options. The terminal asks at the
+  same time, and the first answer counts. Only your click says yes.
+- **It calls you.** While you do something else, Alibi waits beside the clock and tells you when an
+  agent asks or a session ends. Close the window and the agents go on, if you want.
+- **On your phone.** Turn it on for a session and you can follow it and answer it in the Claude app.
+
+### Check what they did
+
 - **The result, not the process.** Work ends with a few points: what works now, what is left for
   you, what was not checked. If a page changed, Alibi opens it in a hidden browser, uses it as the
   agent asked and films it. If there is a decision to make, you get the options with the one the
   agent recommends, and answer with a click.
-- **Answer without the terminal.** When an agent asks for permission, or asks a question, Alibi
-  shows it whole with its buttons: allow once, deny, or one of the options. The terminal asks at the
-  same time, and the first answer counts. Only your click says yes.
 - **Go back.** Alibi keeps a copy of the files at each message you send to an agent. *Go back* in
   Review shows what changed since then with the files of that work chosen, and leaves the ones you
   want as they were. You can undo that too.
-- **On your phone.** Turn it on for a session and you can follow it and answer it in the Claude app.
 - **Its pull request.** When a session has one, you see beside it whether it was reviewed and how its
   checks go. The checks need [GitHub CLI](https://cli.github.com) signed in.
-- **At its time.** A session can begin by itself every hour, every day, on weekdays or once a week,
-  while Alibi is open.
-- **Pages inside Alibi.** Click one of your servers, or press `Ctrl K` and *Open a page in Alibi*, to
-  use it in a tab here. It has a profile of its own. A session can also be started with your own
-  Chrome, for pages where you are signed in.
-- **Any of them can lead, at the same time.** Claude Code, Codex, OpenCode, Grok and Gemini, each in
-  its own terminal with everything it can do, or a model on your computer. Choose one, choose a
-  folder, and its session opens signed in as it already is on your computer. See *Which programs*
-  below.
-- **Every agent at once.** Each session, its subagents and its workers in one list, with what each
-  one is doing now, and a line to write to each worker directly. You do not have to ask the
-  agent in charge. It is built for 30 agents and measured with 100.
-- **Local models as workers.** An agent can hand a task to a model in Ollama or LM Studio, or to
-  Codex. Each worker gets its own git branch and folder, waits its turn, and its work is checked
-  like anyone else's.
-- **It calls you.** While you do something else, Alibi waits beside the clock and tells you when an
-  agent asks or a session ends. Close the window and the agents go on, if you want.
-- **What it costs.** How full the context of each session is, as a ring beside its name
-  that takes a colour when it is almost full, about what it has cost, and
-  how much is left of your 5 hour and weekly limits. Every account is in sight at the bottom right,
-  each with its own reset. Click there to see them all, with the sessions that use each one.
-- **A copy of the project for each session.** Two sessions on the same code do not step on each other:
-  each one can have its own branch and folder.
 - **Blocks.** Say which commands, files or words no agent may use, in Settings. A program checks them, not a
   model. An agent with a terminal is stopped before it acts, also when a common shell command writes the
   file. Workers and local models are checked when they end their turn, and sent back. Blocks stop mistakes,
@@ -86,17 +107,20 @@ failed, or that nothing proves, takes a second press.
   terminal. Without git, words are not looked for in what a worker did.
 - **What went wrong this week.** What you sent back, the commands that keep failing and what the blocks
   stopped. An agent can turn it into lint rules, tests and blocks, now or every week. Its blocks do nothing until you say yes.
-- **Your services.** Which of the project's servers are up, on which port, and whether one is slow to
-  answer.
 - **A timeline** you can play back, to see who did what and when, with a mark where you left and a
   list of what was asked, finished and failed since.
-- **Sessions from elsewhere.** The Claude Code sessions you opened outside Alibi are listed too, with
-  whether they work or wait. Alibi only looks: you answer them where you opened them.
-- **Other agents can look in.** A session in another app can ask Alibi what is going on, if you
-  let it. See *Other agents* below.
-- **Yours to arrange.** Six looks, or one of your own in a small file you can share. Text size,
-  room between lines, motion, and your wallpaper or a picture behind the window. Every shortcut can be
-  changed, and new sessions start with the model, the effort and the instructions you choose once.
+
+### Make it yours
+
+- **Yours to arrange.** Six looks, or one of your own in a small file you can share, and four sets of
+  colours for the marks. Text size, room between lines, motion, and your wallpaper or a picture behind the
+  window. Every shortcut can be changed, and new sessions start with the model, the effort and the
+  instructions you choose once.
+- **Pages inside Alibi.** Click one of your servers, or press `Ctrl K` and *Open a page in Alibi*, to
+  use it in a tab here. It has a profile of its own. A session can also be started with your own
+  Chrome, for pages where you are signed in.
+- **Your services.** Which of the project's servers are up, on which port, and whether one is slow to
+  answer.
 
 Evidence shows that something happened. It does not show that a test is a good one: an agent can
 write a test that proves nothing. When an agent also rewrote a test, Alibi says so and tells you to
@@ -104,18 +128,40 @@ read that change first.
 
 ## Get it
 
-1. You need Windows 10 or 11 (made and tested on 11), and one of the programs below installed. If you
-   are not signed in, its own sign-in opens inside Alibi.
-2. Download `Alibi-<version>-windows-x64.zip` from
-   [Releases](https://github.com/MarceloEmilioRiveraC/alibi/releases), unzip it anywhere and open `alibi.exe`. Nothing is installed.
-3. Press `Ctrl N` and choose a project.
+You need Windows 10 or 11 (made and tested on 11) and one of the programs in *Your accounts*.
 
-The program is not signed, so Windows shows a warning the first time. Every zip comes with its
-SHA-256 so you can check it, and you can also build it yourself (below).
+- **Build it**, for everything this page tells: see *Build it* below.
+- **Or download it** from [Releases](https://github.com/MarceloEmilioRiveraC/alibi/releases): unzip it
+  anywhere and open `alibi.exe`. Nothing is installed. The last one, 0.2.0, is older than this page: in it
+  only Claude Code leads in a terminal, and there are no blocks, *Go back* or schedules yet. It is not signed, so
+  Windows shows a warning the first time. Its SHA-256 comes with it.
 
-To look around first, `alibi.exe --demo 30` opens a made-up project with 30 agents at work.
+Then press `Ctrl N`, choose a program and a project, and start.
 
-### Which programs
+To look around first, without any account, `alibi.exe --demo 30` opens a made-up project with 30 agents at
+work. From the code it is `cargo run --release -p alibi-app -- --demo 30`.
+
+### Your accounts
+
+You sign in with your own accounts of Claude Code, Codex, OpenCode, Grok and Gemini, and use one of them or
+all at the same time. Alibi has no account of its own.
+
+Sign in once in each program, in its own terminal: before you open Alibi, or inside it, the first time you
+start a session with that program. New session also says which ones are not on this computer.
+
+| | Install it, in PowerShell | Sign in | What it takes |
+|---|---|---|---|
+| [Claude Code](https://code.claude.com/docs/en/setup) | `irm https://claude.ai/install.ps1 \| iex` | `claude`, and your browser opens | A paid Claude plan or a Console account. The free plan does not include it |
+| [Codex](https://github.com/openai/codex) | `npm install -g @openai/codex` | `codex`, then *Sign in with ChatGPT* | ChatGPT Plus, Pro, Business, Edu or Enterprise, or an API key |
+| [OpenCode](https://opencode.ai/docs/) | `npm install -g @opencode/cli` | `opencode`, then write `/connect` | OpenCode's own plan, ChatGPT Plus or Pro, the API keys of many companies, or a model on your computer |
+| [Grok](https://docs.grok.com/build/overview) | `irm https://x.ai/cli/unified/install.ps1 \| iex` | `grok`, and your browser opens | Your xAI account, or an API key |
+| [Gemini](https://geminicli.com/docs/get-started/authentication/) | `npm install -g @google/gemini-cli` | `gemini`, and it asks how | A Gemini Code Assist Standard or Enterprise licence, or a paid API key. [Since 18 June 2026](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) it does not take personal Google accounts, not even with AI Pro or Ultra |
+
+Each company decides its plans and changes them. This table was checked on 2026-12-30. Alibi opens the
+real program of each one, so what you use counts in that account, under its terms, and Alibi never sees your
+password or keys. To use another account, sign out and in again in that program.
+
+### What works with each one
 
 <img src="docs/media/programs.webp" alt="Codex, OpenCode, Grok and Gemini opened one after the other from New session, working at the same time in one window, and the Usage panel with all of them" width="960">
 
@@ -125,7 +171,7 @@ To look around first, `alibi.exe --demo 30` opens a made-up project with 30 agen
 | Steps, files, context, blocks, proof before finishing | yes | yes | yes | yes | yes |
 | Allow or deny with a button in Alibi | yes | yes | yes | in its terminal | in its terminal |
 | Declares its claims and hands out work through Alibi | yes | yes | yes | no | no |
-| Limits of the account in Alibi | yes | yes | those of its models | in its terminal | in its terminal |
+| How much of the account is used, in Alibi | yes | yes | those of its models | in its terminal | in its terminal |
 | Phone, and your own Chrome | yes | no | no | no | no |
 
 - **Codex** asks once whether it may run the hooks of Alibi. They are how Alibi sees what it does.
@@ -172,8 +218,9 @@ you have not committed, or files that git ignores, except those the project name
 
 Alibi runs the program you already have, in a real terminal, with your account and settings. It adds
 two things to the sessions it opens: hooks that report each step, and, where the program takes it, a
-small local server where the agent can declare what it claims. Except for the two files of Grok and
-Gemini that you accept, it does not touch their settings, and it never sees your credentials.
+small local server where the agent can declare what it claims. It changes the settings of
+a program only when you press a button that says so: *Connect* for Grok and Gemini, and *Add to* Claude Code
+or Codex in *Other agents*. It never sees your credentials.
 
 Workers and local models run through `codex exec`, without a terminal. You write to them from their
 page. They get the same tools from Alibi, plus one to write down their plan.
@@ -182,7 +229,7 @@ page. They get the same tools from Alibi, plus one to write down their plan.
   they change nothing in your project.
 - Starting a worker or writing to one goes through the permissions of the program that asks for it. If
   your session is in an automatic mode, that program decides by itself.
-- **Ask for proof before finishing** (Settings, off by default) sends back an agent that changed
+- **Ask for proof before finishing** (Settings, on by default) sends back an agent that changed
   files without checking them, twice at most.
 - **Show me the result** (Settings, on by default) asks an agent that changed files for a short
   report, once, and for a recording if the project shows a page.
@@ -220,18 +267,19 @@ days, or whenever you choose.
 | `C` | Comment on a line of the change | `Ctrl Z` | Take back an accept, an archive, a comment or going back |
 | `N` | Next one that needs you, `Enter` answers | `F1` | Every shortcut |
 | `V` | Mark a file of the change as read | | |
+| `Alt ←` `Alt →` | Back and forward | `?` | Every shortcut |
 | `Tab` | Next control | `Esc` | Close what is open |
 | `Ctrl B` | Hide or show the side bar | `←` `→` | In the Timeline, to the step before and after |
 
 You can change them in Settings, *Shortcuts*.
 
 Inside a terminal the keys belong to the agent: `Shift Tab` changes the permission mode of Claude Code, for example,
-as in any terminal. Find and new session are `Ctrl Shift K` and `Ctrl Shift N` there, and `F6` takes
+as in any terminal. Find, new session and the side bar are `Ctrl Shift K`, `Ctrl Shift N` and `Ctrl Shift B` there, and `F6` takes
 you out.
 
 ## Size and speed
 
-Measured on 2026-12-26 on one Windows 11 computer, with the release build:
+Measured with version 0.2.0, on 2026-12-26, on one Windows 11 computer, with the release build:
 
 | | |
 |---|---|
@@ -258,11 +306,14 @@ Measured on 2026-12-26 on one Windows 11 computer, with the release build:
 With [Rust](https://rustup.rs) and the Visual Studio C++ build tools:
 
 ```powershell
+git clone https://github.com/MarceloEmilioRiveraC/alibi
+cd alibi
 cargo run --release -p alibi-app
 ```
 
-`python tools/package.py` makes the zip. It expects `conpty.dll` and `OpenConsole.exe` from
-[Windows Terminal](https://github.com/microsoft/terminal) in `tools/conpty`. Run with `cargo`,
+`python tools/package.py` makes the zip. It expects `conpty.dll` in `tools/conpty` and
+`OpenConsole.exe` in `tools/conpty/x64`, both from
+[Windows Terminal](https://github.com/microsoft/terminal). They are not in this repository. Run with `cargo`,
 Alibi uses the console that comes with Windows.
 
 | Crate | What it holds |
@@ -272,6 +323,7 @@ Alibi uses the console that comes with Windows.
 | `alibi-agents` | Sessions, hooks, the local server, and workers |
 | `alibi-recorder` | Writing it all down without slowing the window |
 | `alibi-store` | The history, in SQLite |
+| `alibi-sim` | The made-up agents of `--demo` |
 | `alibi-app` | The window, with [GPUI](https://gpui.rs) |
 
 ## Where it comes from

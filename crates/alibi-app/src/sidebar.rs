@@ -244,7 +244,7 @@ impl Alibi {
                         .hover(|s| s.bg(p.warn.opacity(0.24)))
                         .child(knock(icon("question", 15., p.warn), ("knock", waiting)))
                         .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(text))
-                        .child(div().text_size(px(12.)).text_color(p.muted).child("Next"))
+                        .child(div().text_size(px(12.)).child("Next"))
                         .child(key_hint(&hint("next_waiting"), &p))
                         .on_click(cx.listener(|this, _, window, cx| this.next_waiting(window, cx))),
                 )
@@ -493,9 +493,15 @@ impl Alibi {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = palette(cx);
+        let whose = match of {
+            Of::Project(id) => self.world.projects.get(&id).map(|p| p.name.clone()),
+            Of::Session(id) => self.world.agents.get(&id).map(|a| a.name.clone()),
+            Of::Sorting => None,
+        };
+        let whose = whose.unwrap_or_default();
         let dots = div()
             .id(id)
-            .named("More", &p)
+            .named(format!("More for {whose}"), &p)
             .absolute()
             .right(px(3.))
             .flex()
@@ -607,9 +613,9 @@ impl Alibi {
                         .id(("fold", id as u64))
                         .named(
                             if open {
-                                "Hide its workers"
+                                format!("Hide the workers of {}", a.name)
                             } else {
-                                "Show its workers"
+                                format!("Show the workers of {}", a.name)
                             },
                             &p,
                         )

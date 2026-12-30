@@ -359,9 +359,12 @@ impl Alibi {
             .into_iter()
             .enumerate()
             .map(|(i, (label, value, on))| {
-                let chip = Self::chip((name, i), &label.into(), on, &p).on_click(
-                    cx.listener(move |this, _, _, cx| this.change(|s| set(s, value), cx)),
-                );
+                let label: SharedString = label.into();
+                let chip = Self::chip((name, i), &label, on, &p)
+                    .aria_label(format!("{label}, {name}"))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.change(|s| set(s, value), cx)),
+                    );
                 in_sight(chip)
             })
             .collect();
@@ -422,9 +425,9 @@ impl Alibi {
         let phones: Vec<_> = phones.map(|(name, how)| format!("{name}: {how}")).collect();
         let phones = phones.join(". ");
         let line = [1, 2, 4].map(|n| (n.to_string(), n, s.local_workers == n));
-        let line = self.pick_one("local", line, |s, to| s.local_workers = to, cx);
+        let line = self.pick_one("local workers", line, |s, to| s.local_workers = to, cx);
         let others = [2, 4, 8, 16].map(|n| (n.to_string(), n, s.other_workers == n));
-        let others = self.pick_one("workers", others, |s, to| s.other_workers = to, cx);
+        let others = self.pick_one("other workers", others, |s, to| s.other_workers = to, cx);
         div()
             .child(small_title("How a session starts", &p).mt_0())
             .child(Self::choice(
@@ -751,8 +754,8 @@ impl Alibi {
                     .pt(px(18.))
                     .text_size(px(12.))
                     .text_color(p.muted)
-                    .child(also("Up", ""))
-                    .child(also("Down", "The claims of a task"))
+                    .child(also("Up Down", "The claims of a task"))
+                    .child(also("Left Right", "The steps of the Timeline"))
                     .child(also("Tab", "The next control"))
                     .child(also("Esc", "Close what is open"))
                     .child(also("F6", "Out of a terminal or a page"))

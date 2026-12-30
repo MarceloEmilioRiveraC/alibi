@@ -538,7 +538,7 @@ impl Alibi {
         const NAMES: [&str; 6] = ["Coral", "Pink", "Violet", "Sky", "Yellow", "Grey"];
         div()
             .id(("colour", colour))
-            .named(NAMES[colour % NAMES.len()], p)
+            .named(format!("{} for {name}", NAMES[colour % NAMES.len()]), p)
             .aria_selected(on)
             .p(px(2.))
             .rounded(px(9.))

@@ -239,7 +239,7 @@ pub fn button(
             b.child(
                 div()
                     .text_size(px(11.))
-                    .text_color(fg.opacity(0.62))
+                    .text_color(fg.opacity(0.72))
                     .child(key.to_string()),
             )
         })

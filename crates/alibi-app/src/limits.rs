@@ -37,7 +37,7 @@ pub struct Limits {
 }
 
 /// One company, and who works with it now.
-struct Account {
+pub struct Account {
     program: &'static dyn Program,
     limits: Vec<Limit>,
     /// The open sessions, and how many agents work, those of the sessions included.
@@ -191,6 +191,13 @@ impl Alibi {
 
     /// The accounts at the foot of the window. When they do not all fit, only the limit of each
     /// one that ends first.
+    /// The accounts with something to tell at the foot of the window.
+    pub fn told_accounts(&self) -> Vec<Account> {
+        let mut all = self.accounts();
+        all.retain(|a| !a.limits.is_empty() || !a.is_idle());
+        all
+    }
+
     pub fn draw_limits(
         &self,
         tight: bool,
@@ -198,8 +205,11 @@ impl Alibi {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let mut all = self.accounts();
-        all.retain(|a| !a.limits.is_empty() || !a.is_idle());
+        let mut all = self.told_accounts();
+        // How many are open says less than a limit, and the panel tells it too.
+        if tight && all.iter().any(|a| !a.limits.is_empty()) {
+            all.retain(|a| !a.limits.is_empty());
+        }
         if all.is_empty() {
             return None;
         }

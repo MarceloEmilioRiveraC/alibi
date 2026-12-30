@@ -95,7 +95,7 @@ impl Program for Gemini {
         "Gemini"
     }
     fn about(&self) -> &'static str {
-        "In its own terminal, with your account. New here: tell us what does not work."
+        "In its own terminal, with a Code Assist licence or a paid API key. Google no longer lets personal accounts in."
     }
     fn found(&self) -> Option<PathBuf> {
         crate::find("gemini")
