@@ -71,6 +71,20 @@ fn span(minutes: u64) -> String {
     }
 }
 
+/// Why the limit of 5 hours, the first one to be looked for, is not among those that are known.
+fn without_short(told: &[Limit], now: Millis, name: &str) -> Option<String> {
+    match told.iter().find(|l| l.minutes == 5 * HOURS) {
+        Some(l) if l.resets.is_some_and(|at| at <= now) => {
+            Some("The 5 hours started again. It says how much is used when a session works.".into())
+        }
+        Some(_) => None,
+        None if told.is_empty() => None,
+        None => Some(format!(
+            "{name} tells no 5 hour limit for your plan, only this one."
+        )),
+    }
+}
+
 /// The one that ends first.
 fn tightest(limits: &[Limit]) -> Option<Limit> {
     limits
@@ -117,6 +131,13 @@ impl Alibi {
 
     /// What is known of an account. A limit that started again since then is not.
     pub fn limits_of(&self, program: &'static dyn Program) -> Vec<Limit> {
+        let mut limits = self.told_limits(program);
+        limits.retain(|l| l.resets.is_none_or(|at| at > self.now));
+        limits
+    }
+
+    /// The last that its program or one of its sessions said.
+    fn told_limits(&self, program: &'static dyn Program) -> Vec<Limit> {
         let asked = self.limits.told.get(program.id()).cloned();
         let (at, asked) = asked.unwrap_or_default();
         let agents = self.world.agents.values().filter(|a| self.uses(a, program));
@@ -125,7 +146,7 @@ impl Alibi {
             .map(|a| self.world.usage(a.id))
             .filter(|u| u.five_hour_percent.is_some() || u.seven_day_percent.is_some())
             .max_by_key(|u| u.at);
-        let mut limits = match said.filter(|u| u.at.is_some_and(|said| said > at)) {
+        match said.filter(|u| u.at.is_some_and(|said| said > at)) {
             None => asked,
             Some(u) => {
                 let all = [
@@ -141,9 +162,7 @@ impl Alibi {
                 };
                 all.into_iter().filter_map(known).collect()
             }
-        };
-        limits.retain(|l| l.resets.is_none_or(|at| at > self.now));
-        limits
+        }
     }
 
     /// Every company that says something, or that somebody can work with here.
@@ -175,6 +194,7 @@ impl Alibi {
     pub fn draw_limits(
         &self,
         tight: bool,
+        wide: bool,
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -183,7 +203,7 @@ impl Alibi {
         if all.is_empty() {
             return None;
         }
-        let short = tight || all.len() > 2;
+        let short = tight || all.len() > if wide { 3 } else { 2 };
         let mut spoken = Vec::new();
         let rows: Vec<_> = all
             .into_iter()
@@ -214,7 +234,7 @@ impl Alibi {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .when(!short, |d| d.child(span(l.minutes)))
+                            .child(span(l.minutes))
                             .child(meter(l.used, if short { 28. } else { 40. }, color, p))
                             .child(
                                 div()
@@ -314,6 +334,9 @@ impl Alibi {
             };
             small(why).mt(px(6.))
         });
+        let told = self.told_limits(a.program);
+        let missing = without_short(&told, self.now, a.program.name());
+        let missing = missing.map(|why| small(why).mt(px(6.)));
         // An account with limits is paid by the month, and this would look like a bill.
         let spent = (a.limits.is_empty() && a.cost > 0.)
             .then(|| small(format!("US$ {:.2} in its open sessions", a.cost)).mt(px(4.)));
@@ -373,7 +396,7 @@ impl Alibi {
                     .child(small(a.doing())),
             )
             .children(limits)
-            .children(silent)
+            .children(silent.or(missing))
             .children(spent)
             .when(!sessions.is_empty(), |d| d.child(div().h(px(6.))))
             .children(sessions)
@@ -412,5 +435,20 @@ mod tests {
             [300, WEEK, 1_440, 43_200].map(span),
             ["5 h", "week", "1 day", "30 days"]
         );
+    }
+
+    #[test]
+    fn a_missing_limit_of_5_hours_says_why() {
+        let limit = |minutes, at| Limit {
+            minutes,
+            used: 12.,
+            resets: Some(at),
+        };
+        let why = |told: &[Limit]| without_short(told, 100, "Codex");
+        assert_eq!(why(&[]), None);
+        assert_eq!(why(&[limit(300, 200), limit(WEEK, 900)]), None);
+        assert!(why(&[limit(WEEK, 900)]).unwrap().contains("no 5 hour"));
+        let again = why(&[limit(300, 90), limit(WEEK, 900)]).unwrap();
+        assert!(again.contains("started again"));
     }
 }
