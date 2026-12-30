@@ -1,33 +1,24 @@
 //! How much of a ChatGPT account is used. Codex knows it and tells with its own sign in, which
-//! Alibi never sees. Claude Code tells the same by itself, in its status line.
+//! Alibi never sees.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::AsRawHandle;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use alibi_core::Millis;
 use serde_json::{Value, json};
 
-use crate::process::Job;
+use super::super::Limit;
+use crate::process::{Job, quiet};
 
 /// How long Codex gets. It asks its servers.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Limit {
-    /// How long it lasts before it starts again.
-    pub minutes: u64,
-    pub used: f32,
-    pub resets: Option<Millis>,
-}
-
-/// It takes a second or more, so never on the thread of the window. `None` when nobody can tell:
-/// no Codex, no account, no network.
-pub fn chatgpt() -> Option<Vec<Limit>> {
-    let program = crate::find("codex")?;
-    let mut child = crate::worker::quiet(program)
+/// `None` when nobody can tell: no account, no network.
+pub fn ask(program: PathBuf) -> Option<Vec<Limit>> {
+    let mut child = quiet(program)
         .arg("app-server")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

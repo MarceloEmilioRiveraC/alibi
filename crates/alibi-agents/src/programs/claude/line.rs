@@ -62,8 +62,13 @@ fn join(url: &str, own: Option<Value>, bash: bool) -> Option<Value> {
     Some(line)
 }
 
+/// What its status line was told, in the common language.
+pub fn heard(said: &Value) -> Value {
+    json!({ "hook_event_name": "AlibiUsage", "usage": usage(said), "pr": said["pr"] })
+}
+
 /// What Claude Code said, in our own words. What it leaves out stays unknown.
-pub fn usage(said: &Value) -> Usage {
+fn usage(said: &Value) -> Usage {
     let number = |value: &Value| value.as_f64().map(|n| n as f32);
     let resets = |value: &Value| value.as_f64().map(|s| (s * 1000.) as i64);
     let limits = &said["rate_limits"];

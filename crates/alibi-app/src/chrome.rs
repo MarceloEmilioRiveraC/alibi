@@ -351,9 +351,9 @@ impl Alibi {
     pub fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let p = palette(cx);
         let tight = window.viewport_size().width < px(1000.);
-        let limits = self.draw_limits(tight, &p);
+        let limits = self.draw_limits(tight, &p, cx);
         let visiting = self.others.visiting(self.now);
-        if self.world.servers.is_empty() && limits.is_empty() && visiting.is_none() {
+        if self.world.servers.is_empty() && limits.is_none() && visiting.is_none() {
             return None;
         }
         // One that stopped is news. The others only say that all is well.

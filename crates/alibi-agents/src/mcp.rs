@@ -15,7 +15,6 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ServerHandler, schemars, serde, tool, tool_handler, tool_router};
-use serde_json::json;
 
 /// Pass it to `Translator::declared`.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,9 +39,9 @@ pub enum Declared {
 /// Which tools an agent gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// Claude Code leading in its terminal. It keeps its plan by itself.
-    Claude,
-    /// Another program that leads.
+    /// It leads in its own terminal, and the program keeps its plan.
+    Terminal,
+    /// It leads without one.
     Lead,
     /// It works for whoever leads, and starts no workers of its own.
     Worker,
@@ -350,7 +349,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Hand a task to another agent that Alibi runs and shows to the user: Codex, or a model on this computer. It starts from the last commit, on a branch of its own in a new git worktree, without uncommitted changes or ignored files such as node_modules. Returns the worker's id at once; ask worker_result for the outcome."
+        description = "Hand a task to another agent that Alibi runs and shows to the user: Codex, or a model on this computer. It starts from the last commit, on a branch of its own in a new git worktree, without uncommitted changes or ignored files such as node_modules. Returns the worker's id at once; ask worker_result for the outcome." // a name
     )]
     async fn spawn_worker(
         &self,
@@ -358,8 +357,13 @@ impl Tools {
     ) -> Result<String, String> {
         let local = match args.agent.as_str() {
             "local" => true,
-            "codex" => false,
-            _ => return Err("agent must be local or codex".into()),
+            kind if crate::programs::is_alone(kind) => false,
+            _ => {
+                return Err(format!(
+                    "agent must be local or {}",
+                    crate::programs::WORKER
+                ));
+            }
         };
         self.ask(Ask::Spawn {
             name: args.name,
@@ -476,7 +480,7 @@ impl McpServer {
         let (said, calls) = mpsc::channel();
         let (sender, asked) = mpsc::channel();
         let mut router = Tools::tool_router();
-        if role == Role::Claude {
+        if role == Role::Terminal {
             router.remove_route("write_plan");
         }
         if role == Role::Worker {
@@ -559,11 +563,6 @@ impl McpServer {
 
     pub fn url(&self) -> &str {
         &self.url
-    }
-
-    /// The content of the file to pass as `--mcp-config`.
-    pub fn config_json(&self) -> String {
-        json!({ "mcpServers": { "alibi": { "type": "http", "url": self.url } } }).to_string()
     }
 
     pub fn calls(&self) -> &mpsc::Receiver<Declared> {

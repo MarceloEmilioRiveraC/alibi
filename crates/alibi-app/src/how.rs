@@ -14,7 +14,7 @@ const STEPS: [(&[&str], &str, &str); 4] = [
     (
         &["You"],
         "You talk to one agent",
-        "To Claude Code in its own terminal, or to Codex or a local model from its page.",
+        "In its own terminal, with everything its program can do, or to a local model from its page.",
     ),
     (
         &["The lead"],
@@ -22,7 +22,7 @@ const STEPS: [(&[&str], &str, &str); 4] = [
         "Ask in plain words: \"use workers for this\". Work shows the step it is on.",
     ),
     (
-        &["Codex", "Codex", "Local"],
+        &["Worker", "Worker", "Local"],
         "Each worker has its own copy of the project",
         "They do not get in each other's way. Open any of them to see what it does, or to write to it.",
     ),

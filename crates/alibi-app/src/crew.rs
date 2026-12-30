@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
+use alibi_agents::programs;
 use alibi_agents::{
     Ask, Asked, McpServer, Place, Provider, Role, SAME_WORK, Translation, Translator, Turn, Worker,
     local_model, place,
@@ -126,7 +127,7 @@ impl Crew {
         self.members.values().any(Member::is_busy)
     }
 
-    /// Whether somebody uses the account of Codex.
+    /// Whether a worker uses the account of the user.
     pub fn uses_account(&self) -> bool {
         let mut all = self.members.values();
         all.any(|m| m.running.is_some() && m.provider.is_none())
@@ -174,10 +175,10 @@ impl Alibi {
         self.world
             .agents
             .get(&id)
-            .is_some_and(|a| a.kind != "claude")
+            .is_some_and(|a| programs::is_alone(&a.kind))
     }
 
-    /// Starts Codex, or a model on this computer, as the one who leads.
+    /// Starts a model on this computer as the one who leads.
     /// The branch an agent has for itself, and nobody else writes on.
     pub fn own_branch(&self, agent: &Agent) -> Option<String> {
         if let Some(branch) = self.crew.branch(agent.id) {
@@ -230,12 +231,10 @@ impl Alibi {
         folder: PathBuf,
         name: String,
         task: String,
-        local: bool,
-        effort: String,
         own_copy: bool,
     ) {
-        let how = (None, effort, own_copy);
-        self.start_lead_as(By::User(sheet), folder, name, task, local, how);
+        let how = (None, String::new(), own_copy);
+        self.start_lead_as(By::User(sheet), folder, name, task, true, how);
     }
 
     /// For a visitor it starts without changing what the user looks at.
@@ -526,7 +525,7 @@ impl Alibi {
             project_id,
             parent_id,
             name,
-            kind: "codex".into(),
+            kind: programs::WORKER.into(),
             model: model.clone().unwrap_or_default(),
             is_local: brain.is_some(),
             cwd: folder.clone(),

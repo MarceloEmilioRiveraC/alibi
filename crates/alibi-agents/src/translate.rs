@@ -1,4 +1,4 @@
-//! Claude Code's hook payloads, turned into what Alibi shows. One translator per launched
+//! The common language of the programs, turned into what Alibi shows. One translator per launched
 //! session. Unknown events are ignored and a missing field is never an error.
 
 use std::collections::HashMap;
@@ -8,6 +8,7 @@ use alibi_core::{
     Step, StepState, Task, Usage, new_id, now,
 };
 use alibi_evidence::{home, redact};
+use serde::Deserialize as _;
 use serde_json::Value;
 
 use crate::Declared;
@@ -81,6 +82,8 @@ pub struct Translator {
     spawns: Vec<Spawn>,
     /// The turn paused for subagents and will go on by itself.
     waiting: bool,
+    /// What only its screen asked, the last time.
+    held: Option<String>,
     /// The last task the agent left a report of.
     reported: Option<Id>,
     /// What waits for the user, the oldest first.
@@ -102,6 +105,7 @@ impl Translator {
             calls: HashMap::new(),
             spawns: Vec::new(),
             waiting: false,
+            held: None,
             reported: None,
             asks: Vec::new(),
             pull: None,
@@ -129,8 +133,8 @@ impl Translator {
         let child = (!child.is_empty()).then_some(child);
         match text(payload, "hook_event_name") {
             "AlibiUsage" => {
-                let usage = crate::line::usage(&payload["said"]);
-                self.pull = crate::pulls::read(&payload["said"]);
+                let usage = Usage::deserialize(&payload["usage"]).unwrap_or_default();
+                self.pull = crate::pulls::read(payload);
                 // It is said after every message, and mostly it is the same.
                 if usage != self.usage {
                     self.usage = usage;
@@ -362,6 +366,22 @@ impl Translator {
     pub fn held(&mut self, question: &str) -> Translation {
         let mut out = Translation::default();
         self.ask(None, question.into(), &mut out);
+        // It says that it began while its question is still there. That is one question.
+        if self.held.replace(question.into()).as_deref() == Some(question) {
+            let again = |c: &Change| matches!(c, Change::Event(_));
+            out.changes.retain(|c| !again(c));
+        }
+        out
+    }
+
+    /// The user answered in its terminal, so whoever asked goes on.
+    pub fn answered(&mut self) -> Translation {
+        let mut out = Translation::default();
+        for actor in std::iter::once(&mut self.main).chain(self.children.values_mut()) {
+            if actor.agent.state == AgentState::NeedsYou {
+                set_state(&mut actor.agent, AgentState::Working, &mut out);
+            }
+        }
         out
     }
 
@@ -379,6 +399,11 @@ impl Translator {
             agent.model = model.to_string();
         }
         out.changes.push(Change::Agent(agent.clone()));
+        // It is open and nobody asked it for anything yet. It also says it in the middle of a
+        // piece of work, when it makes room in its memory.
+        if agent.state == AgentState::Starting {
+            set_state(agent, AgentState::Done, out);
+        }
     }
 
     fn prompt(&mut self, payload: &Value, out: &mut Translation) {

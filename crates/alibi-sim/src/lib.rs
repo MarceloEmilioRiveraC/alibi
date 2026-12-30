@@ -287,11 +287,11 @@ impl Simulator {
         let before = now - 2 * 24 * 60 * MINUTE;
         let leads = [
             ("Checkout rewrite", "claude", "Opus 5.6", 0, start),
-            ("Login hardening", "claude", "Opus 5.6", 0, start),
-            ("Shop front polish", "codex", "GPT", 0, start),
-            ("Offline mode", "claude", "Sonnet 5.6", 1, start),
+            ("Login hardening", "codex-cli", "GPT", 0, start),
+            ("Shop front polish", "opencode", "", 0, start),
+            ("Offline mode", "grok", "Grok", 1, start),
             ("Dark icons", "codex", "GPT", 1, morning),
-            ("New setup page", "claude", "Haiku 5.5", 2, before),
+            ("New setup page", "gemini", "Gemini", 2, before),
         ];
         let total = if count < 20 {
             count.clamp(1, 3)
@@ -328,15 +328,22 @@ impl Simulator {
                 None => [0, 0, 1, 0, 3, 0, 1, 0][n % 8],
             };
             let (parent, project) = parents[lead % parents.len()];
+            // Those that are not workers of Alibi work inside the session of their lead.
+            let own = &self.agents[lead % parents.len()];
+            let own = (own.kind.clone(), own.model.clone());
+            let own = match own.0 == "claude" {
+                true => ("claude".to_string(), "Sonnet 5.6".to_string()),
+                false => own,
+            };
             let (kind, model) = [
                 ("codex", "qwen3.5 4b"),
-                ("claude", "Sonnet 5.6"),
+                (own.0.as_str(), own.1.as_str()),
                 ("codex", "devstral"),
             ][i % 3];
-            // Only a session of Claude Code asks for permission.
+            // Only somebody in a terminal asks for permission.
             let asks = [FINISHED.len(), FINISHED.len() + 4].map(|n| n + parents.len());
             let (kind, model) = match asks.contains(&i) {
-                true => ("claude", "Sonnet 5.6"),
+                true => (own.0.as_str(), own.1.as_str()),
                 false => (kind, model),
             };
             let title = match i - parents.len() {
@@ -412,12 +419,26 @@ impl Simulator {
                 let usage = Usage {
                     // One of them is almost full, to see how that looks.
                     context_percent: Some([22., 86., 56., 73., 30.][index % 5]),
-                    cost_usd: Some(1.18 + 0.9 * index as f32),
-                    five_hour_percent: Some(62.),
-                    five_hour_resets: Some(now + 96 * MINUTE),
-                    seven_day_percent: Some(31.),
+                    cost_usd: Some(0.18 + 0.9 * index as f32),
                     at: Some(now),
                     ..Usage::default()
+                };
+                // Not every company says how much of the account is used.
+                let usage = match agent.kind.as_str() {
+                    "claude" => Usage {
+                        five_hour_percent: Some(62.),
+                        five_hour_resets: Some(now + 96 * MINUTE),
+                        seven_day_percent: Some(31.),
+                        ..usage
+                    },
+                    "codex-cli" => Usage {
+                        five_hour_percent: Some(84.),
+                        five_hour_resets: Some(now + 41 * MINUTE),
+                        seven_day_percent: Some(14.),
+                        seven_day_resets: Some(now + 3 * 24 * 60 * MINUTE),
+                        ..usage
+                    },
+                    _ => usage,
                 };
                 out.push(Change::Usage {
                     agent_id: agent.id,

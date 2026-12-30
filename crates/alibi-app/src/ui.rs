@@ -2,6 +2,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use alibi_agents::programs;
+pub use alibi_agents::programs::model_name;
 use alibi_core::{AgentState, Evidence, EvidenceKind, Level, Millis, Verdict};
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -140,43 +142,22 @@ pub fn lasted(ms: i64) -> String {
     }
 }
 
-/// `claude-haiku-5-5` as people say it: Haiku 5.5.
-pub fn model_name(id: &str) -> String {
-    let rest = match id.strip_prefix("claude-") {
-        Some(rest) => rest,
-        None if ["haiku", "sonnet", "opus"].contains(&id) => id,
-        None => return id.to_string(),
-    };
-    let mut parts = rest.split('-');
-    let family = parts.next().unwrap_or_default();
-    let version: Vec<&str> = parts
-        .take_while(|p| p.len() < 3 && p.parse::<u32>().is_ok())
-        .collect();
-    let first = family
-        .chars()
-        .next()
-        .map(|c| c.to_ascii_uppercase())
-        .into_iter();
-    let family: String = first.chain(family.chars().skip(1)).collect();
-    if version.is_empty() {
-        family
-    } else {
-        format!("{family} {}", version.join("."))
-    }
-}
-
 /// Who did the work: the program, its model and where it runs.
 pub fn who(a: &alibi_core::Agent) -> String {
-    let program = match a.kind.as_str() {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        other => other,
-    };
+    let program = programs::name(&a.kind);
     let place = if a.is_local { ", on this computer" } else { "" };
     if a.model.is_empty() {
         format!("{program}{place}")
     } else {
         format!("{program} with {}{place}", model_name(&a.model))
+    }
+}
+
+/// One, two and three.
+pub fn in_words(all: &[&str]) -> String {
+    match all {
+        [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        all => all.concat(),
     }
 }
 

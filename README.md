@@ -47,10 +47,10 @@ failed, or that nothing proves, takes a second press.
   you, what was not checked. If a page changed, Alibi opens it in a hidden browser, uses it as the
   agent asked and films it. If there is a decision to make, you get the options with the one the
   agent recommends, and answer with a click.
-- **Answer without the terminal.** When Claude Code asks for permission, or asks a question, Alibi
+- **Answer without the terminal.** When an agent asks for permission, or asks a question, Alibi
   shows it whole with its buttons: allow once, deny, or one of the options. The terminal asks at the
   same time, and the first answer counts. Only your click says yes.
-- **Go back.** Alibi keeps a copy of the files at each message you send to Claude Code. *Go back* in
+- **Go back.** Alibi keeps a copy of the files at each message you send to an agent. *Go back* in
   Review shows what changed since then with the files of that work chosen, and leaves the ones you
   want as they were. You can undo that too.
 - **On your phone.** Turn it on for a session and you can follow it and answer it in the Claude app.
@@ -61,8 +61,10 @@ failed, or that nothing proves, takes a second press.
 - **Pages inside Alibi.** Click one of your servers, or press `Ctrl K` and *Open a page in Alibi*, to
   use it in a tab here. It has a profile of its own. A session can also be started with your own
   Chrome, for pages where you are signed in.
-- **Any of them can lead.** Claude Code in its own terminal, Codex, or a model on your computer.
-  The one that leads makes the plan and hands out work to the others.
+- **Any of them can lead, at the same time.** Claude Code, Codex, OpenCode, Grok and Gemini, each in
+  its own terminal with everything it can do, or a model on your computer. Choose one, choose a
+  folder, and its session opens signed in as it already is on your computer. See *Which programs*
+  below.
 - **Every agent at once.** Each session, its subagents and its workers in one list, with what each
   one is doing now, and a line to write to each worker directly. You do not have to ask the
   agent in charge. It is built for 30 agents and measured with 100.
@@ -71,15 +73,17 @@ failed, or that nothing proves, takes a second press.
   like anyone else's.
 - **It calls you.** While you do something else, Alibi waits beside the clock and tells you when an
   agent asks or a session ends. Close the window and the agents go on, if you want.
-- **What it costs.** How full the context of each Claude Code session is, as a ring beside its name
+- **What it costs.** How full the context of each session is, as a ring beside its name
   that takes a colour when it is almost full, about what it has cost, and
-  how much is left of your 5 hour and weekly limits. The limits of Claude and of ChatGPT are apart, each with its own reset.
+  how much is left of your 5 hour and weekly limits. Every account is in sight at the bottom right,
+  each with its own reset. Click there to see them all, with the sessions that use each one.
 - **A copy of the project for each session.** Two sessions on the same code do not step on each other:
   each one can have its own branch and folder.
 - **Blocks.** Say which commands, files or words no agent may use, in Settings. A program checks them, not a
-  model. Claude Code is stopped before it acts, also when a common shell command writes the file. Codex and
-  local models are checked when they end their turn, and sent back. They stop mistakes, not somebody who looks
-  for a way around them, and text that a shell command writes is not seen for Claude Code. Without git, words are not looked for in what a worker did.
+  model. An agent with a terminal is stopped before it acts, also when a common shell command writes the
+  file. Workers and local models are checked when they end their turn, and sent back. Blocks stop mistakes,
+  not somebody who looks for a way around them, and text that a shell command writes is not seen in a
+  terminal. Without git, words are not looked for in what a worker did.
 - **What went wrong this week.** What you sent back, the commands that keep failing and what the blocks
   stopped. An agent can turn it into lint rules, tests and blocks, now or every week. Its blocks do nothing until you say yes.
 - **Your services.** Which of the project's servers are up, on which port, and whether one is slow to
@@ -100,8 +104,8 @@ read that change first.
 
 ## Get it
 
-1. You need Windows 10 or 11 (made and tested on 11), and [Claude Code](https://claude.com/claude-code) installed
-   and signed in.
+1. You need Windows 10 or 11 (made and tested on 11), and one of the programs below installed. If you
+   are not signed in, its own sign-in opens inside Alibi.
 2. Download `Alibi-<version>-windows-x64.zip` from
    [Releases](https://github.com/MarceloEmilioRiveraC/alibi/releases), unzip it anywhere and open `alibi.exe`. Nothing is installed.
 3. Press `Ctrl N` and choose a project.
@@ -111,7 +115,30 @@ SHA-256 so you can check it, and you can also build it yourself (below).
 
 To look around first, `alibi.exe --demo 30` opens a made-up project with 30 agents at work.
 
-If you want Codex or a local model to lead, Claude Code is not needed. See *Workers* below.
+### Which programs
+
+<img src="docs/media/programs.webp" alt="Codex, OpenCode, Grok and Gemini opened one after the other from New session, working at the same time in one window, and the Usage panel with all of them" width="960">
+
+| | Claude Code | Codex | OpenCode | Grok | Gemini |
+|---|---|---|---|---|---|
+| Its own terminal, commands and subagents | yes | yes | yes | yes | yes |
+| Steps, files, context, blocks, proof before finishing | yes | yes | yes | yes | yes |
+| Allow or deny with a button in Alibi | yes | yes | yes | in its terminal | in its terminal |
+| Declares its claims and hands out work through Alibi | yes | yes | yes | no | no |
+| Limits of the account in Alibi | yes | yes | those of its models | in its terminal | in its terminal |
+| Phone, and your own Chrome | yes | no | no | no | no |
+
+- **Codex** asks once whether it may run the hooks of Alibi. They are how Alibi sees what it does.
+- **Grok** and **Gemini** need a click on *Connect* the first time: Alibi writes two files in the folder of
+  that program, and adds them to Gemini as an extension. In the sessions you open outside Alibi they tell
+  nothing, but Gemini still runs them, and each of its steps takes about a second more.
+- **OpenCode** works in version 1 and in version 2.
+- Tried with a real account: Claude Code. Codex, OpenCode 2, Grok and Gemini were tried with their real
+  programs and a made-up model, and OpenCode 1 with one of its free models. If something does not work,
+  [tell us](https://github.com/MarceloEmilioRiveraC/alibi/issues).
+
+Each program is one file or folder in `crates/alibi-agents/src/programs`, and nothing else in Alibi knows them
+by name. To add another, write its own and put it in the list there.
 
 ### Other agents
 
@@ -143,18 +170,18 @@ you have not committed, or files that git ignores, except those the project name
 
 ## How it works
 
-Alibi runs the `claude` program you already have, in a real terminal, with your account and
-settings. It adds two things to the sessions it opens: hooks that report each step, and a small
-local server where the agent can declare what it claims. It does not touch your Claude Code
-settings, and it never sees your credentials.
+Alibi runs the program you already have, in a real terminal, with your account and settings. It adds
+two things to the sessions it opens: hooks that report each step, and, where the program takes it, a
+small local server where the agent can declare what it claims. Except for the two files of Grok and
+Gemini that you accept, it does not touch their settings, and it never sees your credentials.
 
-Codex and local models run through `codex exec`, without a terminal. You write to them from their
+Workers and local models run through `codex exec`, without a terminal. You write to them from their
 page. They get the same tools from Alibi, plus one to write down their plan.
 
 - Declaring a claim, attaching evidence and reading a worker's result happen without asking you:
   they change nothing in your project.
-- Starting a worker or writing to one goes through Claude Code's own permissions. If your session
-  is in auto mode, Claude Code decides by itself.
+- Starting a worker or writing to one goes through the permissions of the program that asks for it. If
+  your session is in an automatic mode, that program decides by itself.
 - **Ask for proof before finishing** (Settings, off by default) sends back an agent that changed
   files without checking them, twice at most.
 - **Show me the result** (Settings, on by default) asks an agent that changed files for a short
@@ -198,7 +225,7 @@ days, or whenever you choose.
 
 You can change them in Settings, *Shortcuts*.
 
-Inside a terminal the keys belong to the agent: `Shift Tab` changes the permission mode of Claude Code,
+Inside a terminal the keys belong to the agent: `Shift Tab` changes the permission mode of Claude Code, for example,
 as in any terminal. Find and new session are `Ctrl Shift K` and `Ctrl Shift N` there, and `F6` takes
 you out.
 
@@ -217,7 +244,8 @@ Measured on 2026-12-26 on one Windows 11 computer, with the release build:
 ## What it does not do
 
 - Windows only.
-- Only Claude Code has a terminal here. Codex and local models lead and work without one.
+- Agents that work in the cloud of a company stay there. Alibi shows the sessions of this computer.
+- Local models and workers have no terminal here.
 - A small local model can lead, but it plans worse than it works. Give it short tasks.
 - Recordings show web pages. A program with its own window is not filmed.
 - It recognises the usual test, build, lint and type commands. A check it does not know counts as a

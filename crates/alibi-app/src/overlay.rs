@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use alibi_agents::programs::{self, Choices, Program};
 use alibi_core::*;
 use gpui_kit::component::input::{
     Input, InputEvent, InputState, Position, Textarea, TextareaState,
@@ -15,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use crate::app::{Alibi, View};
 use crate::commit::Commit;
 use crate::keys::hint;
-use crate::limits::Account;
 use crate::live::{Start, folder_name, returned};
 use crate::menu::Undo;
 use crate::motion::drop_in;
@@ -38,8 +38,8 @@ pub enum Overlay {
         folder: Option<PathBuf>,
         model: usize,
         effort: usize,
-        /// Its place in `LEADERS`.
-        leader: usize,
+        /// The id of a program, or `LOCAL`.
+        leader: &'static str,
         own_copy: bool,
         phone: bool,
         chrome: bool,
@@ -59,6 +59,8 @@ pub enum Overlay {
     Commit(Commit),
     Back(crate::back::Back),
     How,
+    /// How much of each account is used.
+    Usage,
     /// The window closes while agents work.
     Leaving,
     Rename {
@@ -68,37 +70,10 @@ pub enum Overlay {
     },
 }
 
-pub const MODELS: [(&str, Option<&str>); 4] = [
-    ("Your default", None),
-    ("Opus", Some("opus")),
-    ("Sonnet", Some("sonnet")),
-    ("Haiku", Some("haiku")),
-];
-
-/// How long a model thinks, as Claude Code and Codex call it.
-pub const EFFORTS: [(&str, &str); 5] = [
-    ("Usual", ""),
-    ("Low", "low"),
-    ("Medium", "medium"),
-    ("High", "high"),
-    ("Highest", "xhigh"),
-];
-
-/// Who can lead a piece of work, and how it goes with each.
-pub const LEADERS: [(&str, &str); 3] = [
-    (
-        "Claude Code",
-        "In its own terminal, with your account. It can send work to Codex and to local models.",
-    ),
-    (
-        "Codex",
-        "Without a terminal, with your account. You write to it from its page, and it can send work to others too.",
-    ),
-    (
-        "Local model",
-        "Free and private, with Ollama or LM Studio. Small models lead worse than they work: give them short tasks.",
-    ),
-];
+/// A model on this computer leads. Alibi runs it, so it has no terminal.
+pub const LOCAL: &str = "local";
+const ABOUT_LOCAL: &str = "Free and private, with Ollama or LM Studio. Small models lead worse than they work: give \
+                           them short tasks.";
 
 /// Something written and not sent yet.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -115,8 +90,13 @@ pub enum Draft {
 }
 
 /// Where the usual choice is in a list.
-fn usual(all: &[&str], chosen: &str) -> usize {
-    all.iter().position(|one| *one == chosen).unwrap_or(0)
+fn usual(all: Choices, chosen: &str) -> usize {
+    all.iter().position(|(_, id)| *id == chosen).unwrap_or(0)
+}
+
+/// What to tell the program, from a place in its list. Empty is what it does by itself.
+fn told(all: Choices, at: usize) -> String {
+    all.get(at).map_or(String::new(), |(_, id)| id.to_string())
 }
 
 #[derive(Clone)]
@@ -142,7 +122,7 @@ enum Deed {
     CopyProof,
     Commit,
     GoBack,
-    OpenCode,
+    Editor,
 }
 
 struct Item {
@@ -295,7 +275,7 @@ impl Alibi {
                 ("copy", "Copy the proof of", String::new(), Deed::CopyProof),
                 ("commit", "Commit", String::new(), Deed::Commit),
                 ("back", "Go back on", String::new(), Deed::GoBack),
-                ("open", "Open the code of", String::new(), Deed::OpenCode),
+                ("open", "Open the code of", String::new(), Deed::Editor),
             ];
             for (icon, label, key, deed) in deeds {
                 let label = format!("{label} \u{201c}{}\u{201d}", task.title);
@@ -461,7 +441,7 @@ impl Alibi {
                     }
                 }
                 Deed::GoBack => self.task.into_iter().for_each(|id| self.open_back(id, cx)),
-                Deed::OpenCode => {
+                Deed::Editor => {
                     let by = self.task.and_then(|id| self.world.tasks.get(&id));
                     if let Some(by) = by.map(|t| t.agent_id) {
                         self.open_in_editor(by, None, cx);
@@ -482,6 +462,7 @@ impl Alibi {
             return;
         }
         self.leave_sheet(cx);
+        self.look_for_programs();
         if let Some(kept) = self.kept_new.pop() {
             if let Overlay::New { name, .. } = &kept {
                 name.update(cx, |n, cx| n.focus(window, cx));
@@ -505,12 +486,9 @@ impl Alibi {
         self.overlay = Some(Overlay::New {
             name,
             folder: folder.clone(),
-            model: usual(
-                &MODELS.map(|(_, id)| id.unwrap_or("")),
-                &self.settings.model,
-            ),
-            effort: usual(&EFFORTS.map(|(_, id)| id), &self.settings.effort),
-            leader: self.settings.leader.min(LEADERS.len() - 1),
+            model: 0,
+            effort: 0,
+            leader: self.usual_leader(),
             own_copy: self.settings.own_copy,
             phone: self.settings.phone,
             chrome: false,
@@ -527,7 +505,81 @@ impl Alibi {
             hour: cx.new(|cx| InputState::new(window, cx).default_value("09:00")),
             _heard: heard,
         });
+        self.lead_with(self.usual_leader());
         cx.notify();
+    }
+
+    pub fn look_for_programs(&mut self) {
+        self.installed = match self.is_demo() {
+            true => programs::all().map(|p| p.id()).collect(),
+            false => programs::installed(),
+        };
+    }
+
+    /// Who leads a new session if nobody says another. One that is not here cannot.
+    pub fn usual_leader(&self) -> &'static str {
+        match self.settings.leader == LOCAL {
+            true => LOCAL,
+            false => self.usual_program().id(),
+        }
+    }
+
+    /// The one with a terminal that the user chose, or the first one that is here.
+    pub fn usual_program(&self) -> &'static dyn Program {
+        let chosen = Some(self.settings.leader.as_str());
+        let chosen = chosen.filter(|id| self.installed.contains(id));
+        let id = chosen.or(self.installed.first().copied());
+        id.and_then(programs::of).unwrap_or(programs::first())
+    }
+
+    /// Chooses who leads in the open sheet. Each one has models and efforts of its own.
+    fn lead_with(&mut self, id: &'static str) {
+        let program = programs::of(id);
+        let models = program.map_or(&[][..], |p| p.models());
+        let efforts = program.map_or(&[][..], |p| p.efforts());
+        let usual = (
+            usual(models, &self.settings.model),
+            usual(efforts, &self.settings.effort),
+        );
+        if let Some(Overlay::New {
+            leader,
+            model,
+            effort,
+            ..
+        }) = &mut self.overlay
+        {
+            (*leader, (*model, *effort)) = (id, usual);
+        }
+    }
+
+    /// In the open sheet, one that can begin by itself, and when: a place in `TIMES`.
+    pub fn with_a_terminal(&mut self, at: usize) {
+        self.lead_with(self.usual_program().id());
+        if let Some(Overlay::New { when, .. }) = &mut self.overlay {
+            *when = at;
+        }
+    }
+
+    /// Lets a program tell Alibi what it does, which the user has just accepted.
+    fn connect(&mut self, program: &'static dyn Program, cx: &mut Context<Self>) {
+        let Some(piece) = program.piece().filter(|_| !self.connecting) else {
+            return;
+        };
+        self.connecting = true;
+        let adding = cx.background_spawn(async move { piece.add() });
+        cx.spawn(async move |this, cx| {
+            let added = adding.await;
+            let _ = this.update(cx, |this, cx| {
+                this.connecting = false;
+                this.problem = added.err();
+                if this.problem.is_none() {
+                    let said = format!("{} tells Alibi what it does now.", program.name());
+                    this.did(crate::menu::Undo::Said(said));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -581,8 +633,8 @@ impl Alibi {
         };
         // Without git there is nothing to copy from, and the sheet says so.
         let own_copy = *own_copy && in_git(&folder);
-        let (effort, phone, chrome) = (EFFORTS[*effort].1.to_string(), *phone, *chrome);
-        if *leader > 0 {
+        let (phone, chrome) = (*phone, *chrome);
+        let Some(program) = programs::of(leader) else {
             let words = task.clone();
             let task = task.read(cx).value().trim().to_string();
             if task.is_empty() {
@@ -590,14 +642,17 @@ impl Alibi {
                 words.update(cx, |t, cx| t.focus(window, cx));
                 return cx.notify();
             }
-            let (name, local) = (name.read(cx).value().trim().to_string(), *leader == 2);
+            let name = name.read(cx).value().trim().to_string();
             self.settings.used(&folder);
             self.settings.save(&self.data);
-            let effort = if local { String::new() } else { effort };
             let sheet = self.on_its_way();
-            self.start_lead(sheet, folder, name, task, local, effort, own_copy);
+            self.start_lead(sheet, folder, name, task, own_copy);
             return self.close_overlay(window, cx);
-        }
+        };
+        let (model, effort) = (
+            told(program.models(), *model),
+            told(program.efforts(), *effort),
+        );
         if let Some(often) = Often::chosen(*when, *day) {
             let said = task.read(cx).value().trim().to_string();
             let Some(minute) = read_time(&hour.read(cx).value()) else {
@@ -617,8 +672,9 @@ impl Alibi {
                 id: new_id(),
                 name,
                 folder: folder.clone(),
+                program: program.id().into(),
                 task: said,
-                model: MODELS[*model].1.unwrap_or_default().into(),
+                model,
                 effort,
                 own_copy,
                 phone,
@@ -638,8 +694,9 @@ impl Alibi {
         }
         let start = Start {
             folder,
+            program,
             name: name.read(cx).value().to_string(),
-            model: MODELS[*model].1.map(Into::into),
+            model: Some(model).filter(|m| !m.is_empty()),
             prompt: Some(task.read(cx).value().trim().to_string()).filter(|t| !t.is_empty()),
             phone,
             chrome,
@@ -1014,9 +1071,12 @@ impl Alibi {
             Overlay::Commit(commit) => (560., self.draw_commit(commit, cx).into_any_element()),
             Overlay::Back(back) => (560., self.draw_back(back, cx).into_any_element()),
             Overlay::How => (640., self.draw_how(cx).into_any_element()),
+            Overlay::Usage => (440., self.draw_usage(cx).into_any_element()),
             Overlay::Leaving => (460., self.draw_leaving(cx).into_any_element()),
             Overlay::Rename { name, .. } => (420., self.draw_rename(name, cx).into_any_element()),
         };
+        // Above what was pressed to open it.
+        let corner = matches!(overlay, Overlay::Usage);
         Some(
             div()
                 .id("veil")
@@ -1025,7 +1085,8 @@ impl Alibi {
                 .occlude()
                 .flex()
                 .flex_col()
-                .items_center()
+                .when(corner, |d| d.items_end().justify_end())
+                .when(!corner, |d| d.items_center())
                 // The longest one needs the room.
                 .pt(px(
                     if matches!(overlay, Overlay::Settings(_) | Overlay::New { .. }) {
@@ -1034,7 +1095,7 @@ impl Alibi {
                         96.
                     },
                 ))
-                .pb(px(20.))
+                .pb(px(if corner { 36. } else { 20. }))
                 .px(px(14.))
                 .bg(black().opacity(if p.dark { 0.5 } else { 0.22 }))
                 .on_click(cx.listener(|this, _, window, cx| this.close_overlay(window, cx)))
@@ -1172,7 +1233,7 @@ impl Alibi {
             .id(id)
             .named(label.to_string(), p)
             .aria_selected(on)
-            .px(px(12.))
+            .px(px(11.))
             .py(px(5.))
             .rounded(px(7.))
             .border_1()
@@ -1181,6 +1242,15 @@ impl Alibi {
             .when(on, |d| d.bg(select))
             .when(!on, |d| d.text_color(muted).hover(move |s| s.bg(hover)))
             .child(label.to_string())
+    }
+
+    /// The mouse leaves the keyboard on what it pressed, and there Enter would not start.
+    fn back_to_name(&self, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Overlay::New { name, .. }) = &self.overlay
+            && !e.is_keyboard()
+        {
+            name.update(cx, |n, cx| n.focus(window, cx));
+        }
     }
 
     /// The choices of a new session, one of them taken.
@@ -1198,14 +1268,82 @@ impl Alibi {
             .gap(px(6.))
             .children(names.iter().enumerate().map(|(i, label)| {
                 Self::chip((name, i), label, i == at, &p).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                    move |this, e, window, cx| {
                         if let Some(new) = &mut this.overlay {
                             set(new, i);
                         }
+                        this.back_to_name(e, window, cx);
                         cx.notify();
                     },
                 ))
             }))
+    }
+
+    /// Who can lead here, by the name people know.
+    pub fn leaders(&self) -> Vec<(&'static str, &'static str)> {
+        let here = programs::all().filter(|p| self.installed.contains(&p.id()));
+        let here = here.map(|p| (p.name(), p.id()));
+        here.chain([("Local model", LOCAL)]).collect()
+    }
+
+    /// Those that Alibi knows and this computer does not have.
+    fn draw_absent(&self, p: &Palette) -> Option<Div> {
+        let gone = programs::all().filter(|p| !self.installed.contains(&p.id()));
+        let gone: Vec<&str> = gone.map(|p| p.name()).collect();
+        let said = format!("Not on this computer: {}", gone.join(", "));
+        let small = div().mt(px(4.)).text_size(px(12.)).text_color(p.muted);
+        (!gone.is_empty()).then(|| small.child(said))
+    }
+
+    /// A program that only tells what it does through files in its own folder.
+    fn draw_piece(
+        &self,
+        program: &'static dyn Program,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let piece = program.piece().filter(|piece| !piece.is_there())?;
+        let folder = piece.paths().next()?.parent()?.display().to_string();
+        let taken = if piece.registers() {
+            format!(
+                " and adds them to {} as an extension that can run commands",
+                program.name()
+            )
+        } else {
+            String::new()
+        };
+        let said = format!(
+            "Alibi only shows its terminal until you connect it: no blocks, no usage and nothing to \
+             review. To connect it, Alibi writes two files in {folder}{taken}. {}",
+            program.costs()
+        );
+        let label = if self.connecting {
+            "Connecting".to_string()
+        } else {
+            format!("Connect {}", program.name())
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(9.))
+                .mt(px(10.))
+                .p(px(12.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.line)
+                .child(said)
+                .child(
+                    button("connect", "plus", &label, "", true, p).on_click(cx.listener(
+                        move |this, e, window, cx| {
+                            this.connect(program, cx);
+                            this.back_to_name(e, window, cx);
+                            cx.notify();
+                        },
+                    )),
+                ),
+        )
     }
 
     fn draw_new(
@@ -1213,13 +1351,16 @@ impl Alibi {
         name: &Entity<InputState>,
         (folder, inside): (Option<&PathBuf>, &[PathBuf]),
         (model, effort, own_copy, (phone, chrome)): (usize, usize, bool, (bool, bool)),
-        (leader, task, empty): (usize, &Entity<TextareaState>, bool),
+        (leader, task, empty): (&'static str, &Entity<TextareaState>, bool),
         (when, day, hour): (usize, usize, &Entity<InputState>),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = palette(cx);
-        // Only Claude Code begins by itself for now.
-        let when = if leader == 0 { when } else { 0 };
+        let program = programs::of(leader);
+        let models = program.map_or(&[][..], |p| p.models());
+        let efforts = program.map_or(&[][..], |p| p.efforts());
+        // Only those with a terminal begin by themselves.
+        let when = if program.is_some() { when } else { 0 };
         let wrong = when > 0 && read_time(&hour.read(cx).value()).is_none();
         let label = |text: &str| {
             div()
@@ -1265,12 +1406,12 @@ impl Alibi {
                 div()
                     .flex()
                     .gap(px(6.))
-                    .children(LEADERS.iter().enumerate().map(|(i, (name, _))| {
-                        Self::chip(("leader", i), name, i == leader, &p).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                if let Some(Overlay::New { leader, .. }) = &mut this.overlay {
-                                    *leader = i;
-                                }
+                    .flex_wrap()
+                    .children(self.leaders().into_iter().enumerate().map(|(i, (name, id))| {
+                        Self::chip(("leader", i), name, id == leader, &p).on_click(cx.listener(
+                            move |this, e, window, cx| {
+                                this.lead_with(id);
+                                this.back_to_name(e, window, cx);
                                 cx.notify();
                             },
                         ))
@@ -1280,13 +1421,11 @@ impl Alibi {
                 div()
                     .mt(px(7.))
                     .text_color(p.muted)
-                    .child(LEADERS[leader].1),
+                    .child(program.map_or(ABOUT_LOCAL, |p| p.about())),
             )
-            .children(match leader {
-                0 => self.limit_note(Account::Claude, &p),
-                1 => self.limit_note(Account::ChatGpt, &p),
-                _ => None,
-            })
+            .children(program.and_then(|program| self.limit_note(program, &p)))
+            .children(program.and_then(|program| self.draw_piece(program, &p, cx)))
+            .children(self.draw_absent(&p))
             .child(label("Folder"))
             .children(
                 self.settings
@@ -1326,11 +1465,12 @@ impl Alibi {
                                     .text_color(p.muted)
                                     .child(f.display().to_string()),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, e, window, cx| {
                                 if let Some(Overlay::New { folder, inside, .. }) = &mut this.overlay {
                                     *folder = Some(f.clone());
                                     *inside = projects_in(&f);
                                 }
+                                this.back_to_name(e, window, cx);
                                 cx.notify();
                             }))
                     }),
@@ -1365,13 +1505,14 @@ impl Alibi {
                         inside.iter().enumerate().map(|(i, f)| {
                             let f = f.clone();
                             Self::chip(("inside", i), &folder_name(&f), false, &p).on_click(
-                                cx.listener(move |this, _, _, cx| {
+                                cx.listener(move |this, e, window, cx| {
                                     if let Some(Overlay::New { folder, inside, .. }) =
                                         &mut this.overlay
                                     {
                                         *folder = Some(f.clone());
                                         inside.clear();
                                     }
+                                    this.back_to_name(e, window, cx);
                                     cx.notify();
                                 }),
                             )
@@ -1381,7 +1522,7 @@ impl Alibi {
             })
             .child(label("Name"))
             .child(Input::new(name))
-            .when(leader == 0, |d| {
+            .when(program.is_some(), |d| {
                 d.child(label("When"))
                     .child(self.chips_of("when", &TIMES, when, cx, |new, i| {
                         if let Overlay::New { when, .. } = new {
@@ -1414,7 +1555,7 @@ impl Alibi {
                         )
                     })
             })
-            .when(leader > 0 || when > 0 || prepared, |d| {
+            .when(program.is_none() || when > 0 || prepared, |d| {
                 d.child(label("What should it do?"))
                     .child(Textarea::new(task))
                     .when(empty, |d| {
@@ -1427,8 +1568,8 @@ impl Alibi {
                         )
                     })
             })
-            .when(leader == 0, |d| {
-                let names = MODELS.map(|(name, _)| name);
+            .when(!models.is_empty(), |d| {
+                let names = models.iter().map(|(name, _)| *name).collect::<Vec<_>>();
                 d.child(label("Model")).child(self.chips_of(
                     "model",
                     &names,
@@ -1441,9 +1582,8 @@ impl Alibi {
                     },
                 ))
             })
-            // Local models have no such thing.
-            .when(leader < 2, |d| {
-                let names = EFFORTS.map(|(name, _)| name);
+            .when(!efforts.is_empty(), |d| {
+                let names = efforts.iter().map(|(name, _)| *name).collect::<Vec<_>>();
                 d.child(label("Effort")).child(self.chips_of(
                     "effort",
                     &names,
@@ -1478,7 +1618,7 @@ impl Alibi {
                     false => "Not here: git does not follow this folder, so there is nothing to copy",
                 },
             ))
-            .when(leader == 0, |d| {
+            .when_some(program.and_then(|p| p.phone()), |d, about| {
                 let phone = switch("phone", "On your phone too", phone, &p);
                 let phone = phone.on_click(cx.listener(|this, _, _, cx| {
                     if let Some(Overlay::New { phone, .. }) = &mut this.overlay {
@@ -1489,10 +1629,10 @@ impl Alibi {
                 d.child(option(
                     phone.into_any_element(),
                     "On your phone too",
-                    "Follow and answer it in the Claude app. It goes through Anthropic\u{2019}s servers",
+                    about,
                 ))
             })
-            .when(leader == 0 && when == 0, |d| {
+            .when_some(program.and_then(|p| p.chrome()).filter(|_| when == 0), |d, about| {
                 let chrome = switch("chrome", "With your own Chrome", chrome, &p);
                 let chrome = chrome.on_click(cx.listener(|this, _, _, cx| {
                     if let Some(Overlay::New { chrome, .. }) = &mut this.overlay {
@@ -1503,7 +1643,7 @@ impl Alibi {
                 d.child(option(
                     chrome.into_any_element(),
                     "With your own Chrome",
-                    "It can use pages where you are signed in. Chrome needs the Claude extension",
+                    about,
                 ))
             });
         // Always in sight, however short the window is.
@@ -1596,6 +1736,8 @@ impl Alibi {
                 .justify_center()
                 .child(text);
         }
+        let names: Vec<&str> = programs::all().map(|p| p.name()).collect();
+        let names = in_words(&names);
         let point = |name: &str, title: &str, text: &str| {
             div()
                 .flex()
@@ -1623,7 +1765,7 @@ impl Alibi {
                 .max_w(px(460.))
                 .px(px(16.))
                 .child(div().font_family(DISPLAY).font_weight(FontWeight::SEMIBOLD).text_size(px(30.)).line_height(relative(1.15)).child("Your agents say it works.").child(div().child("See the proof.")))
-                .child(point("terminal", "Work as you always do", "Open Claude Code here. It is the same program, with your account and settings."))
+                .child(point("terminal", "Work as you always do", &format!("{names} open here in their own terminals, with your accounts and settings.")))
                 .child(point("proven", "Every claim gets checked", "Tests, builds and changes are recorded as they happen. If the code changes later, the proof expires."))
                 .child(point("server", "Your history stays on this computer", "No account and no cloud of ours. You can delete it whenever you want."))
                 .child(div().flex().mt(px(8.)).child(

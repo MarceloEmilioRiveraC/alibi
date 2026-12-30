@@ -1,5 +1,6 @@
 //! The settings, in one sheet with a page for each part.
 
+use alibi_agents::programs::{self, Choices};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -7,7 +8,7 @@ use gpui_kit::*;
 
 use crate::app::{Alibi, View};
 use crate::keys::{self, SHORTCUTS};
-use crate::overlay::{EFFORTS, LEADERS, MODELS, Overlay};
+use crate::overlay::Overlay;
 use crate::settings::Closing;
 use crate::theme::px;
 use crate::theme::*;
@@ -54,7 +55,7 @@ impl Page {
             Page::Notices => "notification notifications alert alerts sound mute bell",
             Page::Window => "tray startup autostart boot close quit sidebar terminal font editor",
             Page::Keys => "keyboard hotkey hotkeys keys bindings",
-            Page::Others => "mcp server claude codex connect permission level",
+            Page::Others => "mcp server program programs connect permission level",
             Page::Storage => "storage data delete forget clear privacy days disk space",
         }
     }
@@ -126,6 +127,7 @@ impl Alibi {
             prefs.page = page;
             return cx.notify();
         }
+        self.look_for_programs();
         let words = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(3)
@@ -382,16 +384,43 @@ impl Alibi {
     fn draw_defaults(&self, prefs: &Prefs, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let s = &self.settings;
-        let leaders = LEADERS.iter().enumerate();
-        let leaders = leaders.map(|(i, (name, _))| (*name, i, s.leader == i));
-        let leaders = self.pick_one("leader", leaders, |s, to| s.leader = to, cx);
-        let models = MODELS.iter();
-        let models =
-            models.map(|(name, id)| (*name, id.unwrap_or(""), s.model == id.unwrap_or("")));
-        let models = self.pick_one("model", models, |s, to| s.model = to.into(), cx);
-        let efforts = EFFORTS.iter();
-        let efforts = efforts.map(|(name, id)| (*name, *id, s.effort == *id));
-        let efforts = self.pick_one("effort", efforts, |s, to| s.effort = to.into(), cx);
+        let usual = self.usual_leader();
+        let leaders = self
+            .leaders()
+            .into_iter()
+            .map(|(name, id)| (name, id, id == usual));
+        let leaders = self.pick_one("leader", leaders, |s, to| s.leader = to.into(), cx);
+        let program = programs::of(usual);
+        let list = |all: Choices, chosen: &str| {
+            // One of another program is no choice here.
+            let known = all.iter().any(|(_, id)| *id == chosen);
+            let on = if known {
+                chosen.to_string()
+            } else {
+                String::new()
+            };
+            all.iter().map(move |(name, id)| (*name, *id, *id == on))
+        };
+        let models = program.map_or(&[][..], |p| p.models());
+        let has_models = !models.is_empty();
+        let models = self.pick_one(
+            "model",
+            list(models, &s.model),
+            |s, to| s.model = to.into(),
+            cx,
+        );
+        let efforts = program.map_or(&[][..], |p| p.efforts());
+        let has_efforts = !efforts.is_empty();
+        let efforts = self.pick_one(
+            "effort",
+            list(efforts, &s.effort),
+            |s, to| s.effort = to.into(),
+            cx,
+        );
+        let phones = programs::all().filter_map(|p| Some((p.name(), p.phone()?)));
+        let phones = phones.filter(|(name, _)| self.leaders().iter().any(|(n, _)| n == name));
+        let phones: Vec<_> = phones.map(|(name, how)| format!("{name}: {how}")).collect();
+        let phones = phones.join(". ");
         let line = [1, 2, 4].map(|n| (n.to_string(), n, s.local_workers == n));
         let line = self.pick_one("local", line, |s, to| s.local_workers = to, cx);
         let others = [2, 4, 8, 16].map(|n| (n.to_string(), n, s.other_workers == n));
@@ -404,25 +433,26 @@ impl Alibi {
                 leaders,
                 &p,
             ))
-            .child(Self::choice("Model", "For Claude Code", models, &p))
-            .child(Self::choice(
-                "Effort",
-                "How long it thinks, for Claude Code and Codex",
-                efforts,
-                &p,
-            ))
+            .when(has_models, |d| {
+                d.child(Self::choice("Model", "", models, &p))
+            })
+            .when(has_efforts, |d| {
+                d.child(Self::choice("Effort", "How long it thinks", efforts, &p))
+            })
             .child(Self::choice(
                 "Its own copy of the project",
                 "On a branch of its own, with a git worktree, so sessions never mix their changes",
                 self.on_off("Its own copy", s.own_copy, |s| s.own_copy ^= true, cx),
                 &p,
             ))
-            .child(Self::choice(
-                "On your phone too",
-                "Follow and answer Claude Code sessions in the Claude app. They go through Anthropic's servers",
-                self.on_off("On your phone too", s.phone, |s| s.phone ^= true, cx),
-                &p,
-            ))
+            .when(!phones.is_empty(), |d| {
+                d.child(Self::choice(
+                    "On your phone too",
+                    &phones,
+                    self.on_off("On your phone too", s.phone, |s| s.phone ^= true, cx),
+                    &p,
+                ))
+            })
             .child(
                 div()
                     .flex()

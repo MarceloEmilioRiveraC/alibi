@@ -96,9 +96,10 @@ pub struct Settings {
     /// Workers running at once, with a model on this computer and with an account.
     pub local_workers: u32,
     pub other_workers: u32,
-    /// How a new session starts: its place among those who can lead, a model and an effort, both
-    /// empty for what each program uses by itself.
-    pub leader: usize,
+    /// How a new session starts: the program that leads, a model and an effort, both empty for
+    /// what each program uses by itself.
+    #[serde(deserialize_with = "read_leader")]
+    pub leader: String,
     pub model: String,
     pub effort: String,
     /// New sessions get a copy of the project of their own.
@@ -125,6 +126,15 @@ pub struct Settings {
     /// The file is there and could not be opened, so nothing is written over it.
     #[serde(skip)]
     closed: bool,
+}
+
+/// It was a place in a list of three before.
+fn read_leader<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    Ok(match Value::deserialize(from)? {
+        Value::String(id) => id,
+        Value::Number(n) if n.as_u64() == Some(2) => crate::overlay::LOCAL.into(),
+        _ => String::new(),
+    })
 }
 
 impl Default for Settings {
@@ -155,7 +165,7 @@ impl Default for Settings {
             keep_days: 30,
             local_workers: 1,
             other_workers: 4,
-            leader: 0,
+            leader: String::new(),
             model: String::new(),
             effort: String::new(),
             own_copy: false,

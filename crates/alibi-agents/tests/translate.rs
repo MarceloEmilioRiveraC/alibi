@@ -357,9 +357,15 @@ fn a_question_before_the_start_waits_for_the_user_and_ends_when_it_starts() {
     let id = agent().id;
     assert_eq!(world.agents[&id].state, AgentState::NeedsYou);
     assert_eq!(world.question(id), Some("Trust this folder?"));
+    // It can say that it began with the question still there.
+    translator.translate(&json!({"hook_event_name": "SessionStart"}));
+    let again = translator.held("Trust this folder?").changes;
+    assert!(again.iter().any(|c| matches!(c, Change::Waiting { .. })));
+    assert!(!again.iter().any(|c| matches!(c, Change::Event(_))));
     let start = translator.translate(&json!({"hook_event_name": "SessionStart"}));
     start.changes.into_iter().for_each(|c| world.apply(c));
-    assert_eq!(world.agents[&id].state, AgentState::Starting);
+    // Nobody asked it for anything yet.
+    assert_eq!(world.agents[&id].state, AgentState::Done);
 }
 
 #[test]

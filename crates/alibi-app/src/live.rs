@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use alibi_agents::launch::{ClaudeOptions, claude};
+use alibi_agents::programs::{self, Program, Told, Wish};
 use alibi_agents::{
     Ask, Asked, Declared, McpServer, Receiver, Role, SAME_WORK, Session, Size as Cells,
     Translation, Translator, servers, waits_for_subagents,
@@ -23,6 +23,7 @@ use crate::overlay::Draft;
 use crate::terminal::Terminal;
 
 pub struct Live {
+    pub program: &'static dyn Program,
     pub session: Rc<Session>,
     pub terminal: Entity<Terminal>,
     pub root: String,
@@ -33,8 +34,15 @@ pub struct Live {
     closed: bool,
     /// It said it is running, so whatever it asked before starting is answered.
     pub ready: bool,
+    box_since: Option<Instant>,
+    /// It asked something, and whether that took the place of its box already.
+    asking: Option<bool>,
     /// It asks something before starting, and that was written down.
     held: bool,
+    /// A hook of it was heard, or the user knows that none comes.
+    spoke: bool,
+    /// Since when it works and says nothing.
+    deaf_since: Option<Instant>,
     /// Claims the agent repeated, by the id it was given, and the one that stands for them.
     same: HashMap<Id, Id>,
 }
@@ -135,8 +143,76 @@ fn gate(
     })
 }
 
+/// Decides when to press Enter, by what is in the box each `PAUSE`.
+struct Enter {
+    only: Option<String>,
+    before: Option<String>,
+    still: u8,
+    pressed: Option<String>,
+    times: u8,
+}
+
+#[derive(Debug, PartialEq)]
+enum Next {
+    Wait,
+    Press,
+    Sent,
+    /// Somebody else is writing there.
+    Leave,
+}
+
+impl Enter {
+    const PAUSE: Duration = Duration::from_millis(100);
+    /// How many times it has to look the same: the program is done with the paste.
+    const STILL: u8 = 3;
+
+    fn new(only: Option<String>) -> Self {
+        Self {
+            only: only.map(|text| text.trim().to_string()),
+            before: None,
+            still: 0,
+            pressed: None,
+            times: 0,
+        }
+    }
+
+    fn next(&mut self, inside: Option<String>) -> Next {
+        let inside = inside.map(|text| text.trim().to_string());
+        let Some(inside) = inside.filter(|text| !text.is_empty()) else {
+            // Before Enter it is not there yet, and after it the program took it.
+            return if self.times > 0 {
+                Next::Sent
+            } else {
+                Next::Wait
+            };
+        };
+        if self.pressed.as_ref().is_some_and(|sent| *sent != inside) {
+            // It went, and the user is already writing the next one.
+            return Next::Sent;
+        }
+        if self.before.as_ref() != Some(&inside) {
+            self.before = Some(inside);
+            self.still = 0;
+            return Next::Wait;
+        }
+        self.still += 1;
+        if self.still < Self::STILL {
+            return Next::Wait;
+        }
+        if self.times == 3 || self.only.as_ref().is_some_and(|only| *only != inside) {
+            return Next::Leave;
+        }
+        self.still = 0;
+        self.times += 1;
+        self.pressed = Some(inside);
+        Next::Press
+    }
+}
+
 pub struct Start {
     pub folder: std::path::PathBuf,
+    /// The one that opens. A closed session goes on with its own.
+    pub program: &'static dyn Program,
     pub name: String,
     pub model: Option<String>,
     pub prompt: Option<String>,
@@ -144,7 +220,7 @@ pub struct Start {
     pub phone: bool,
     /// With the Chrome of the user, where they are signed in.
     pub chrome: bool,
-    /// Empty for what Claude Code does by itself.
+    /// Empty for what the program does by itself.
     pub effort: String,
     /// Continue this closed session instead of starting one.
     pub again: Option<Id>,
@@ -153,6 +229,50 @@ pub struct Start {
 impl Live {
     pub fn is_closed(&self) -> bool {
         self.closed
+    }
+
+    /// What is written in its box and not sent. `None` when it is not in sight.
+    pub fn box_text(&self) -> Option<String> {
+        self.program.box_text(&self.session.rows())
+    }
+
+    /// Whether its box is there for good, and was not only drawn before a question.
+    fn shows_its_box(&mut self) -> bool {
+        if self.box_text().is_none() {
+            self.box_since = None;
+            return false;
+        }
+        let since = *self.box_since.get_or_insert_with(Instant::now);
+        since.elapsed() > Duration::from_secs(1)
+    }
+
+    /// Why nothing is known of it, once it has worked for a while without a word.
+    fn is_deaf(&mut self) -> Option<&'static str> {
+        const PATIENCE: Duration = Duration::from_secs(5);
+        if self.spoke || self.closed {
+            return None;
+        }
+        let why = self.program.is_deaf(&self.session.screen());
+        if why.is_none() {
+            self.deaf_since = None;
+        }
+        let why = why?;
+        let since = *self.deaf_since.get_or_insert_with(Instant::now);
+        (since.elapsed() > PATIENCE).then_some(why)
+    }
+
+    /// Whether the user answered in its terminal what it asked.
+    fn was_answered(&mut self) -> bool {
+        let Some(hidden) = self.asking else {
+            return false;
+        };
+        let there = self.box_text().is_some();
+        self.asking = if there && hidden {
+            None
+        } else {
+            Some(hidden || !there)
+        };
+        there && hidden
     }
 }
 
@@ -199,60 +319,62 @@ impl Alibi {
             .again
             .and_then(|id| self.world.agents.get(&id))
             .cloned();
+        let own = old.as_ref().and_then(|a| programs::of(&a.kind));
+        let program = own.unwrap_or(start.program);
         let resume = old.as_ref().and_then(|a| a.external_id.clone());
-        let receiver = Receiver::start_with(gate(
-            &self.missing,
-            self.recorder.as_ref().map(|r| r.watch()),
-            &root,
-            self.settings.keep_days,
-        ))?;
-        let private = self.data.join("sessions");
-        std::fs::create_dir_all(&private)
-            .map_err(|e| format!("could not write {}: {e}", private.display()))?;
-        let claims = McpServer::start(Role::Claude).ok();
-        let config = claims.as_ref().and_then(|server| {
-            let path = private.join(format!("claims-{}.json", new_id()));
-            std::fs::write(&path, server.config_json())
-                .ok()
-                .map(|()| path)
-        });
-        let plan = claude(ClaudeOptions {
+        if old.is_some() && resume.is_none() {
+            return Err(format!(
+                "{} never said which session that was, so it cannot be opened again from here",
+                program.name()
+            ));
+        }
+        let watch = self.recorder.as_ref().map(|r| r.watch());
+        let gate = gate(&self.missing, watch, &root, self.settings.keep_days);
+        let receiver = Receiver::start(program, gate)?;
+        let tools = McpServer::start(Role::Terminal).ok();
+        let phone = match (&old, start.name.trim()) {
+            _ if !start.phone || program.phone().is_none() => None,
+            (Some(old), _) => Some(old.name.clone()),
+            (None, "") => Some(folder_name(&start.folder)),
+            (None, name) => Some(name.into()),
+        };
+        // What the user wrote for the program after `--` is for the one that usually opens.
+        let usual = self.usual_program().id() == program.id();
+        let plan = program.open(Wish {
+            folder: start.folder.clone(),
             resume,
             model: start.model.clone(),
-            chrome: start.chrome,
-            phone: start.phone.then(|| match (&old, start.name.trim()) {
-                (Some(old), _) => old.name.clone(),
-                (None, "") => folder_name(&start.folder),
-                (None, name) => name.into(),
-            }),
             effort: start.effort.clone(),
+            prompt: start.prompt.clone(),
+            phone,
+            chrome: start.chrome && program.chrome().is_some(),
             instructions: self.settings.instructions.clone(),
-            hook_url: receiver.url().into(),
-            settings_dir: private,
-            mcp_config: config,
-            status_line: alibi_agents::line::status_line(
-                receiver.url(),
-                &start.folder,
-                alibi_agents::line::home().as_deref(),
-            ),
-        });
-        plan.write_settings()?;
-        let mut args = plan.args.clone();
-        args.extend(self.extra.iter().cloned());
-        if let Some(prompt) = &start.prompt {
-            args.extend(["--".to_string(), prompt.clone()]);
-        }
+            hooks: receiver.url(),
+            tools: tools.as_ref().map(McpServer::url),
+            private: self.data.join("sessions"),
+            extra: self.extra.iter().filter(|_| usual).cloned().collect(),
+        })?;
+        plan.write_files()?;
         let size = Cells {
             cols: 110,
             rows: 34,
         };
-        let session = Rc::new(Session::start(&plan.program, &args, &start.folder, size)?);
+        let session =
+            Session::start_with(&plan.program, &plan.args, &plan.env, &start.folder, size)?;
+        let session = Rc::new(session);
 
         let at = now();
         let project = self.project_at(&start.folder);
+        // One that tells nothing is only a terminal, and nobody knows when it works.
+        let mute = program.piece().is_some_and(|piece| !piece.is_there());
+        let state = if mute {
+            AgentState::Done
+        } else {
+            AgentState::Starting
+        };
         let agent = match old {
             Some(a) => Agent {
-                state: AgentState::Starting,
+                state,
                 ended_at: None,
                 ..a
             },
@@ -265,12 +387,12 @@ impl Alibi {
                 } else {
                     start.name.trim().into()
                 },
-                kind: "claude".into(),
+                kind: program.id().into(),
                 model: start.model.clone().unwrap_or_default(),
                 is_local: false,
                 cwd: root.clone(),
-                state: AgentState::Starting,
-                external_id: Some(plan.session_id.clone()),
+                state,
+                external_id: plan.session_id,
                 started_at: at,
                 ended_at: None,
             },
@@ -280,15 +402,20 @@ impl Alibi {
         let text = self.settings.terminal_text;
         let terminal = cx.new(|cx| Terminal::new(session.clone(), size, text, cx));
         let live = Live {
+            program,
             session,
             terminal,
             root: root.clone(),
             receiver,
-            claims,
+            claims: tools,
             translator: Translator::new(agent),
             closed: false,
             ready: false,
+            box_since: None,
+            asking: None,
             held: false,
+            spoke: false,
+            deaf_since: None,
             same: HashMap::new(),
         };
         self.live.insert(id, live);
@@ -368,18 +495,40 @@ impl Alibi {
         let mut ended = false;
         for (id, live) in &mut self.live {
             while let Ok(payload) = live.receiver.events().try_recv() {
-                live.ready |= payload["hook_event_name"] == "SessionStart";
+                live.spoke = true;
+                if payload["hook_event_name"] == "SessionStart" {
+                    // Some say it and then ask who the user is. Those are ready with their box.
+                    live.ready |= !live.program.answers_in_silence();
+                    live.held &= live.ready;
+                }
+                let asks = payload["notification_type"] == "permission_prompt";
+                if live.program.answers_in_silence() {
+                    live.asking = asks.then_some(false);
+                }
                 let news = live.translator.translate(&payload);
                 for held in &news.settled {
                     live.receiver.answer(*held, &serde_json::json!({}));
                 }
                 heard.push((live.root.clone(), news));
             }
+            if live.was_answered() {
+                heard.push((live.root.clone(), live.translator.answered()));
+            }
+            if !live.ready && !live.closed && live.shows_its_box() {
+                // Some say that they started only when they are asked for something.
+                live.ready = true;
+                let start = serde_json::json!({ "hook_event_name": "SessionStart" });
+                heard.push((live.root.clone(), live.translator.translate(&start)));
+            }
             let mute = !live.ready && !live.held && !live.closed;
             if mute && crate::others::shows_a_choice(&live.session.screen()) {
                 live.held = true;
                 let question = "It asks something before it starts. Answer in its terminal";
                 heard.push((live.root.clone(), live.translator.held(question)));
+            }
+            if let Some(why) = live.is_deaf() {
+                live.spoke = true;
+                heard.push((live.root.clone(), live.translator.held(why)));
             }
             if let Some(claims) = &live.claims {
                 asked.extend(claims.asked().try_iter().map(|a| (*id, a)));
@@ -569,7 +718,9 @@ impl Alibi {
         std::thread::spawn(move || {
             let mut found = Vec::new();
             for (agent, pids) in families {
-                for l in servers::scan(&pids) {
+                // Some programs listen for themselves, and that is no server of the project.
+                let all = servers::scan(&pids).into_iter();
+                for l in all.filter(|l| !programs::is_itself(&l.process_name)) {
                     let reply = servers::probe(l.port);
                     let command = l.command_line.as_deref().unwrap_or(&l.process_name);
                     found.push((agent, l.port, server_name(command, &l.process_name), reply));
@@ -844,14 +995,19 @@ impl Alibi {
 
     /// Whether this open session can be followed from the phone.
     pub fn can_go_to_phone(&self, id: Id) -> bool {
-        self.live.get(&id).is_some_and(|l| l.ready && !l.closed)
+        let live = self.live.get(&id).filter(|l| l.ready && !l.closed);
+        live.is_some_and(|l| l.program.phone_command().is_some())
     }
 
-    /// Claude Code shows the address and its code for the camera, or lets go of the phone, in its
-    /// terminal. The first time it asks whether to turn this on, which only the user answers.
+    /// Its terminal shows the address and a code for the camera, or lets go of the phone. The
+    /// first time it asks whether to turn this on, which only the user answers.
     pub fn follow_on_phone(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let live = self.live.get(&id);
+        let Some(command) = live.and_then(|l| l.program.phone_command()) else {
+            return;
+        };
         self.open_session_of(id, window, cx);
-        self.tell(id, "/remote-control".into(), cx);
+        self.tell(id, command.into(), cx);
     }
 
     /// Types a message to the agent, as the user would.
@@ -860,26 +1016,41 @@ impl Alibi {
             self.problem = self.tell_worker(agent, text).err();
             return self.problem.is_none();
         }
-        let Some(live) = self.session_of(agent).and_then(|id| self.live.get(&id)) else {
+        let session_id = self.session_of(agent);
+        let Some((id, live)) = session_id.and_then(|id| Some((id, self.live.get(&id)?))) else {
             return false;
         };
         // It would take Enter as the answer to what it is asking.
-        let session_id = self.session_of(agent);
         let asks = self.world.needs_you();
         if asks.iter().any(|a| self.session_of(a.id) == session_id) {
             self.problem =
                 Some("It is asking you something in its terminal. Answer that first.".into());
             return false;
         }
+        match live.program.told() {
+            Told::Typed => {}
+            Told::Asks => {
+                live.receiver.tell(text);
+                return true;
+            }
+            Told::ByHand => {
+                live.session.paste(&text);
+                self.problem = Some(format!(
+                    "It is written in the terminal of {}. Press Enter there to send it.",
+                    live.program.name()
+                ));
+                return true;
+            }
+        }
         // Without its box it shows a list or a question, and Enter would choose there.
-        let Some(text) = live.session.box_text() else {
+        let Some(written) = live.box_text() else {
             self.problem = Some(
                 "Its terminal is not taking messages now. Look at what it shows first.".into(),
             );
             return false;
         };
         // What is written there already would go with it.
-        let written = !text.trim().is_empty();
+        let written = !written.trim().is_empty();
         if written || session_id.is_some_and(|id| self.others.typing.contains(&id)) {
             self.problem = Some(
                 "Something is written in its terminal and not sent. Send it or delete it first."
@@ -887,17 +1058,39 @@ impl Alibi {
             );
             return false;
         }
-        let session = live.session.clone();
-        session.paste(&text);
-        cx.spawn(async move |_, cx| {
-            // The program needs a moment to take the pasted text before Enter.
-            cx.background_executor()
-                .timer(Duration::from_millis(150))
-                .await;
-            session.write(b"\r");
+        live.session.paste(&text);
+        self.press_enter(id, None, cx);
+        true
+    }
+
+    /// Sends what was pasted in the box of a session, and looks whether it went. An Enter that
+    /// comes too soon after a paste is one more line of it for some programs. With `only`, it
+    /// sends nothing but that.
+    pub fn press_enter(&self, id: Id, only: Option<String>, cx: &mut Context<Self>) {
+        let Some(live) = self.live.get(&id) else {
+            return;
+        };
+        let (session, program) = (live.session.clone(), live.program);
+        cx.spawn(async move |this, cx| {
+            let mut enter = Enter::new(only);
+            for _ in 0..80 {
+                cx.background_executor().timer(Enter::PAUSE).await;
+                match enter.next(program.box_text(&session.rows())) {
+                    Next::Wait => {}
+                    Next::Press => session.write(b"\r"),
+                    Next::Sent => return,
+                    Next::Leave => break,
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.problem = Some(
+                    "Your message is written in its terminal, and not sent. Look at it first."
+                        .into(),
+                );
+                cx.notify();
+            });
         })
         .detach();
-        true
     }
 
     /// Answers what the agent asked when it finished `task`, and lets it go on with that work.
@@ -1138,6 +1331,32 @@ pub fn flash(window: &Window) {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn enter_waits_for_the_paste_and_looks_whether_it_went() {
+        let next = |enter: &mut Enter, all: &[&str]| -> Vec<Next> {
+            let seen = |text: &&str| enter.next((*text != "gone").then(|| text.to_string()));
+            all.iter().map(seen).collect()
+        };
+        use Next::*;
+        // It grows, stays, and the first Enter was one more line of it.
+        let mut enter = Enter::new(None);
+        let said = next(&mut enter, &["", "on", "one", "one", "one", "one"]);
+        assert_eq!(said, [Wait, Wait, Wait, Wait, Wait, Press]);
+        let said = next(&mut enter, &["one\n", "one\n", "one\n", ""]);
+        assert_eq!(said, [Wait, Wait, Press, Sent]);
+        // The user writes the next one right away.
+        let mut enter = Enter::new(None);
+        let said = next(&mut enter, &["one", "one", "one", "one", "two"]);
+        assert_eq!(said[3..], [Press, Sent]);
+        // Only what a letter says, and never on and on.
+        let mut enter = Enter::new(Some("one ".into()));
+        assert_eq!(next(&mut enter, &["one and"; 4])[3], Leave);
+        let mut enter = Enter::new(None);
+        let said = next(&mut enter, &["one"; 13]);
+        assert_eq!(said.iter().filter(|n| **n == Press).count(), 3);
+        assert_eq!(said[12], Leave);
+    }
 
     #[test]
     fn the_gate_stops_what_is_blocked_and_writes_it_down() {

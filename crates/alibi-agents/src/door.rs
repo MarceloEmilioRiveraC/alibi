@@ -475,7 +475,7 @@ struct StartArgs {
     name: String,
     /// Everything it needs to know. It does not see your conversation.
     task: String,
-    /// "claude", "codex", or "local" for a model on this computer.
+    /// "claude", "codex", "codex-cli", "opencode", or "local" for a model on this computer.
     agent: String,
     /// The model. Leave it out for the default one.
     model: Option<String>,

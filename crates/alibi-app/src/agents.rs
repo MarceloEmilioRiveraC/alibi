@@ -1,5 +1,6 @@
 //! Every agent, whoever launched it, and what the picked one is doing right now.
 
+use alibi_agents::programs;
 use alibi_core::*;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -334,6 +335,7 @@ impl Alibi {
         };
         let start = Start {
             folder: a.cwd.into(),
+            program: programs::of(&a.kind).unwrap_or(programs::first()),
             name: a.name,
             // The same one it had, not whatever is the default today.
             model: Some(a.model).filter(|m| !m.is_empty()),
@@ -558,7 +560,7 @@ impl Alibi {
         let accepted =
             task.filter(|t| (self.world.tasks.get(t)).is_some_and(|t| t.accepted_at().is_some()));
         // It has no line of its own to write in.
-        let inside = (a.kind == "claude" && a.parent_id.is_some() && a.state.is_live())
+        let inside = (!self.is_worker(id) && a.parent_id.is_some() && a.state.is_live())
             .then_some("It works inside the session that launched it, so that is the one to write to or to stop.");
         let mut files: Vec<(&str, usize)> = Vec::new();
         for path in events

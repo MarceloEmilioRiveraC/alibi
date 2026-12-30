@@ -130,6 +130,8 @@ pub struct Alibi {
     pub live: HashMap<Id, Live>,
     /// Added to every launch, from Alibi's own command line.
     pub extra: Vec<String>,
+    /// The programs on this computer. Looked for when somebody is about to choose one.
+    pub installed: Vec<&'static str>,
     /// The session whose terminal is open.
     pub terminal: Option<Id>,
     /// The view and terminal that last took the keyboard.
@@ -232,6 +234,8 @@ pub struct Alibi {
     /// Something the user is writing to a worker.
     pub letter: Option<(Id, Entity<TextareaState>)>,
     pub problem: Option<String>,
+    /// A program is being told how to speak to Alibi.
+    pub connecting: bool,
     /// Agents of other programs that come to look or to ask.
     pub others: Others,
     /// The picture behind the window and where it came from.
@@ -307,7 +311,7 @@ impl Alibi {
                     if every(60) {
                         this.look_for_servers();
                         this.look_at_pulls();
-                        this.look_at_limits(this.crew.uses_account());
+                        this.look_at_limits();
                         this.look_at_open_task();
                     }
                     if !every(5) {
@@ -358,6 +362,7 @@ impl Alibi {
             ready: false,
             live: HashMap::new(),
             extra: options.extra.clone(),
+            installed: Vec::new(),
             terminal: None,
             keys_for: (options.view, None),
             opening: None,
@@ -420,6 +425,7 @@ impl Alibi {
             gap: None,
             letter: None,
             problem: options.problem.clone().or(shut),
+            connecting: false,
             others,
             backdrop: None,
             work: options
@@ -442,9 +448,11 @@ impl Alibi {
             timeline: Timeline::default(),
             zone_min: zone_minutes(),
         };
+        this.look_for_programs();
         if let Some(folder) = options.open.clone() {
             let start = Start {
                 folder,
+                program: this.usual_program(),
                 name: String::new(),
                 model: options.model.clone(),
                 prompt: options.prompt.clone(),
