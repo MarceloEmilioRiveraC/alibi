@@ -46,11 +46,11 @@ pub fn standing_mark(s: Standing, p: &Palette) -> AnyElement {
     icon(name, 14., color).into_any_element()
 }
 
-pub fn standing_color(s: Standing, p: &Palette) -> Hsla {
+/// The mark beside them has the colour. The words that matter are only brighter.
+pub fn standing_ink(s: Standing, p: &Palette) -> Hsla {
     match s {
-        Standing::Asks | Standing::Decides => p.warn,
+        Standing::Asks | Standing::Decides | Standing::Failed => p.text,
         Standing::Unproven | Standing::Outdated => p.doubt(),
-        Standing::Failed => p.bad,
         _ => p.muted,
     }
 }
@@ -570,7 +570,7 @@ impl Alibi {
         let context = self.context(id);
         let (word, color) = match tells {
             s if s.is_pending() && s != Standing::Proven => {
-                (standing_word(s).to_string(), standing_color(s, &p))
+                (standing_word(s).to_string(), standing_ink(s, &p))
             }
             Standing::Working if !plan.is_empty() => (format!("{far} of {}", plan.len()), p.muted),
             // The blue mark says it already.
@@ -727,7 +727,7 @@ impl Alibi {
                 div()
                     .flex_none()
                     .text_size(px(12.))
-                    .text_color(standing_color(standing, &p))
+                    .text_color(standing_ink(standing, &p))
                     .child(word)
             }))
             .on_click(cx.listener(move |this, _, window, cx| this.open_agent(id, window, cx)));
@@ -780,7 +780,7 @@ impl Alibi {
                             .text_size(px(12.))
                             .text_color(p.muted)
                             .child(match self.world.decision(t.agent_id) {
-                                Some(_) => div().text_color(p.warn).child("Asks you"),
+                                Some(_) => div().text_color(p.text).child("Asks you"),
                                 None => div().text_color(p.words(v)).child(verdict_word(v)),
                             })
                             .child(ago(t.finished_at.unwrap_or(t.created_at), self.now)),

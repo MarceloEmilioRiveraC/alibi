@@ -92,7 +92,7 @@ impl Alibi {
                 .items_center()
                 .gap(px(5.))
                 .text_size(px(12.))
-                .text_color(color)
+                .text_color(if near { p.text } else { p.muted })
                 .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
                 .child(ring(used, 12., color, p))
                 .when(number || near, |d| d.child(format!("{used:.0} %"))),

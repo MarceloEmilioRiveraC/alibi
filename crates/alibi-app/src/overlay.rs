@@ -1543,7 +1543,7 @@ impl Alibi {
                             (_, 1) => "Only the minutes count",
                             _ => "In the time of this computer, while Alibi is open",
                         };
-                        let color = if wrong { p.warn } else { p.muted };
+                        let color = if wrong { p.text } else { p.muted };
                         d.child(
                             div()
                                 .flex()
@@ -1563,7 +1563,7 @@ impl Alibi {
                             div()
                                 .mt(px(6.))
                                 .text_size(px(12.))
-                                .text_color(p.warn)
+                                .text_color(p.text)
                                 .child("It starts as soon as it knows what to do. Write it here."),
                         )
                     })

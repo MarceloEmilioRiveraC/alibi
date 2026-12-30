@@ -216,7 +216,11 @@ impl Alibi {
                             .gap(px(6.))
                             .when(!short, |d| d.child(span(l.minutes)))
                             .child(meter(l.used, if short { 28. } else { 40. }, color, p))
-                            .child(div().text_color(color).child(format!("{:.0} %", l.used)))
+                            .child(
+                                div()
+                                    .when(near, |d| d.text_color(p.text))
+                                    .child(format!("{:.0} %", l.used)),
+                            )
                             .children(back.map(|at| format!("back {}", self.clock(at))))
                     }))
             })
@@ -291,7 +295,6 @@ impl Alibi {
                         .w(px(44.))
                         .flex_none()
                         .text_right()
-                        .when(near, |d| d.text_color(p.warn))
                         .child(format!("{:.0} %", l.used)),
                 )
                 .child(div().flex_1())
@@ -391,7 +394,7 @@ impl Alibi {
         Some(
             div()
                 .mt(px(4.))
-                .when(near, |d| d.text_color(p.warn))
+                .when(near, |d| d.text_color(p.text))
                 .when(!near, |d| d.text_color(p.muted))
                 .child(said),
         )

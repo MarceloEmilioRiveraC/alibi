@@ -362,7 +362,6 @@ impl Alibi {
                     .items_center()
                     .gap(px(8.))
                     .mt(px(10.))
-                    .text_color(color)
                     .child(icon(name, 14., color))
                     .child(div().flex_1().min_w_0().child(text))
             }))

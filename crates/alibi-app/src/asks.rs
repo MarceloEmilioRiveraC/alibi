@@ -273,13 +273,7 @@ impl Alibi {
             .border_1()
             .border_color(p.line)
             .bg(p.hover.opacity(0.5))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(p.warn)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Waiting for you"),
-            )
+            .child(waiting_title(&p))
             .child(div().mt(px(4.)).text_size(px(14.)).child(title))
             .child(body)
             .child(

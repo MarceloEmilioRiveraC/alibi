@@ -346,7 +346,7 @@ impl Alibi {
                                     .child(s.name.clone()),
                             )
                             .child(small(about))
-                            .children(s.problem.map(|why| small(why).text_color(p.warn))),
+                            .children(s.problem.map(|why| small(why).text_color(p.text))),
                     )
                     .child(
                         icon_button(

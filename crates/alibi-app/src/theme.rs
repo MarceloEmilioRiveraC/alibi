@@ -411,7 +411,7 @@ impl Palette {
         self.text.blend(self.muted.opacity(0.3))
     }
 
-    /// The mark of a verdict. Its words are neutral unless something is wrong: see `words`.
+    /// The mark of a verdict. Its words have no colour: see `words`.
     pub fn verdict(&self, v: Verdict) -> Hsla {
         match v {
             Verdict::Proven => self.good,
@@ -422,7 +422,7 @@ impl Palette {
 
     pub fn words(&self, v: Verdict) -> Hsla {
         match v {
-            Verdict::Failed => self.bad,
+            Verdict::Failed => self.text,
             _ => self.muted,
         }
     }

@@ -727,7 +727,7 @@ impl Alibi {
                 match choosing.and_then(|(_, why)| why.as_ref()) {
                     Some(why) => div()
                         .pb(px(10.))
-                        .text_color(p.warn)
+                        .text_color(p.text)
                         .child(format!("{why}. Press others, or Esc")),
                     None => div().pb(px(10.)).text_color(p.muted).child(
                         "Press the keys on the right to change them. Esc leaves them as they are.",

@@ -342,7 +342,7 @@ impl Alibi {
         let speaks = self.now_all.speaks(id);
         let (spread, key) = (self.is_spread(lead), format!("w {id}"));
         let (word, color) = match result.map(|t| self.world.verdict(t)) {
-            Some(_) if self.world.decision(id).is_some() => (Some("Asks you".into()), p.warn),
+            Some(_) if self.world.decision(id).is_some() => (Some("Asks you".into()), p.text),
             Some(v) => (Some(verdict_word(v).into()), p.words(v)),
             None => (self.progress(id), p.muted),
         };

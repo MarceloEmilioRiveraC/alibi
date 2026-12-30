@@ -109,6 +109,10 @@ impl Alibi {
                 Doing::Works => ("ring", p.info, "Working".into()),
                 Doing::Idle => ("ring", p.muted, "Quiet".into()),
             };
+            let ink = match &e.doing {
+                Doing::Waits(_) | Doing::Failed => p.text,
+                Doing::Works | Doing::Idle => p.muted,
+            };
             let place = folder_name(e.folder.as_ref());
             let name = if e.name.is_empty() {
                 place.clone()
@@ -130,7 +134,7 @@ impl Alibi {
                         .text_color(p.muted)
                         .child(place),
                 )
-                .child(div().flex_none().text_color(color).child(word))
+                .child(div().flex_none().text_color(ink).child(word))
                 .child(
                     div()
                         .flex_none()
