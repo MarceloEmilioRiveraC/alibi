@@ -323,7 +323,7 @@ impl Alibi {
                                                         .named(text.clone(), &p)
                                                         .mt(px(4.))
                                                         .cursor_pointer()
-                                                        .text_color(p.warn)
+                                                        .text_color(p.text)
                                                         .hover(|s| s.underline())
                                                         .child(text)
                                                         .on_click(cx.listener(

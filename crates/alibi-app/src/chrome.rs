@@ -92,7 +92,7 @@ impl Alibi {
                 .items_center()
                 .gap(px(5.))
                 .text_size(px(12.))
-                .text_color(color)
+                .text_color(if near { p.text } else { p.muted })
                 .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
                 .child(ring(used, 12., color, p))
                 .when(number || near, |d| d.child(format!("{used:.0} %"))),
@@ -322,7 +322,11 @@ impl Alibi {
             .child(control(
                 "max",
                 WindowControlArea::Max,
-                if window.is_maximized() { "file" } else { "max" },
+                if window.is_maximized() {
+                    "restore"
+                } else {
+                    "max"
+                },
                 if window.is_maximized() {
                     "Restore"
                 } else {
@@ -350,8 +354,9 @@ impl Alibi {
     /// Nothing at all while there is nothing to tell.
     pub fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let p = palette(cx);
-        let tight = window.viewport_size().width < px(1000.);
-        let limits = self.draw_limits(tight, &p, cx);
+        let wide = window.viewport_size().width;
+        let tight = wide < px(1000.);
+        let limits = self.draw_limits(tight, wide >= px(1500.), &p, cx);
         let visiting = self.others.visiting(self.now);
         if self.world.servers.is_empty() && limits.is_none() && visiting.is_none() {
             return None;

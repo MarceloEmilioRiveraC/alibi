@@ -501,7 +501,7 @@ impl Alibi {
                     .px(px(8.))
                     .py(px(2.))
                     .text_size(px(12.))
-                    .text_color(p.info)
+                    .text_color(p.text)
                     .child(text.clone())
                     .child(div().flex_1().h(px(1.)).bg(p.info.opacity(0.35)))
             });

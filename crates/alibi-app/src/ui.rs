@@ -54,6 +54,18 @@ pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
         .text_color(color)
 }
 
+/// What an agent needs from the user begins like this everywhere.
+pub fn waiting_title(p: &Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(icon("question", 13., p.warn))
+        .child("Waiting for you")
+}
+
 /// Shape and colour both carry the verdict, so it reads without colour.
 pub fn verdict_icon(v: Verdict, size: f32, p: &Palette) -> Svg {
     icon(verdict_name(v), size, p.verdict(v))

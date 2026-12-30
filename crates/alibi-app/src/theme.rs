@@ -265,8 +265,7 @@ pub fn is_built_in(name: &str) -> bool {
     LOOKS.iter().any(|l| l.0 == name)
 }
 
-/// Whether there is a picture behind the window. Then the quiet words are stronger, so that more
-/// of the picture can be seen under them.
+/// Whether there is a picture behind the window. See `on_a_picture`.
 static OVER_PICTURE: AtomicBool = AtomicBool::new(false);
 
 /// Returns whether that is new.
@@ -275,9 +274,24 @@ pub fn over_picture(on: bool) -> bool {
 }
 
 impl Palette {
+    /// What is told apart by a small step of tone is lost on a picture, so the steps are bigger.
+    /// The side goes away from the page, which stays the lightest of a light look.
     fn on_a_picture(self) -> Self {
+        let more = |c: Hsla, by: f32| c.blend(self.text.opacity(by));
+        let light = !self.dark;
+        let by = |in_light: f32, in_dark: f32| if light { in_light } else { in_dark };
+        // On a darker side the marks have to be darker too.
+        let mark = |c: Hsla| more(c, by(0.18, 0.));
         Self {
-            muted: self.muted.blend(self.text.opacity(0.6)),
+            muted: more(self.muted, 0.6),
+            side: more(self.side, by(0.08, 0.)),
+            hover: more(self.hover, 0.05),
+            select: more(self.select, by(0.12, 0.06)),
+            line: more(self.line, by(0.16, 0.1)),
+            good: mark(self.good),
+            warn: mark(self.warn),
+            bad: mark(self.bad),
+            info: mark(self.info),
             ..self
         }
     }
@@ -285,7 +299,8 @@ impl Palette {
 
 /// How opaque the side and the page have to be for the quiet words to read well over anything
 /// that may be behind them: white behind a dark look, black behind a light one. The colours that
-/// carry meaning always have an icon or a word too, so they need less.
+/// carry meaning always have an icon or a word too, so they need less. The page is for reading, so
+/// it shows only a trace of the picture, and the side and the edges show more of it.
 pub fn veils(p: &Palette) -> (f32, f32) {
     if p.name == PLAIN {
         return (1., 1.);
@@ -312,9 +327,9 @@ pub fn veils(p: &Palette) -> (f32, f32) {
         let found = (from..100).map(|a| a as f32 / 100.).find(|a| f(*a));
         found.unwrap_or(1.)
     };
-    let side = enough(40, &|a| reads(over(p.side, behind, a)));
+    let side = enough(68, &|a| reads(over(p.side, behind, a)));
     let under = over(p.side, behind, side);
-    (side, enough(30, &|a| reads(over(p.ground, under, a))))
+    (side, enough(72, &|a| reads(over(p.ground, under, a))))
 }
 
 pub fn looks() -> Vec<Look> {
@@ -411,7 +426,7 @@ impl Palette {
         self.text.blend(self.muted.opacity(0.3))
     }
 
-    /// The mark of a verdict. Its words are neutral unless something is wrong: see `words`.
+    /// The mark of a verdict. Its words have no colour: see `words`.
     pub fn verdict(&self, v: Verdict) -> Hsla {
         match v {
             Verdict::Proven => self.good,
@@ -422,7 +437,7 @@ impl Palette {
 
     pub fn words(&self, v: Verdict) -> Hsla {
         match v {
-            Verdict::Failed => self.bad,
+            Verdict::Failed => self.text,
             _ => self.muted,
         }
     }
@@ -532,6 +547,9 @@ mod tests {
                 // Enough of it is seen to know what it is.
                 let seen = side <= 0.85 && page <= 0.85;
                 assert_eq!(seen, name != PLAIN, "{name}, {colours}: {side} {page}");
+                // Most of the picture is at the side. The page is for reading.
+                let left = (1. - side) * (1. - page);
+                assert!(left <= 0.1 && left * 2. <= 1. - side, "{name}: {left}");
             }
         }
     }

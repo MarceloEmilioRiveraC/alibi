@@ -403,7 +403,7 @@ impl Render for Web {
                 self.problem
                     .clone()
                     .filter(|_| !blank)
-                    .map(|why| div().px(px(16.)).py(px(8.)).text_color(p.warn).child(why)),
+                    .map(|why| div().px(px(16.)).py(px(8.)).child(why)),
             )
             .children(self.asks.clone().map(|(text, choice)| {
                 let yes = button("page-yes", "seal", "OK", "", true, &p)

@@ -12,7 +12,7 @@ use crate::chrome::{NEAR, meter};
 use crate::live::Start;
 use crate::menu::Of;
 use crate::motion::pulse;
-use crate::sidebar::{standing_color, standing_mark};
+use crate::sidebar::{standing_ink, standing_mark};
 use crate::strip::*;
 use crate::theme::px;
 use crate::theme::*;
@@ -473,7 +473,7 @@ impl Alibi {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(standing_color(standing, &p))
+                                    .text_color(standing_ink(standing, &p))
                                     .child(doing),
                             )
                             // Who asks something gets the room to say it.
@@ -497,10 +497,7 @@ impl Alibi {
                                     .flex_none()
                                     .text_right()
                                     .text_size(px(12.))
-                                    .text_color(match standing.waits() {
-                                        true => standing_color(standing, &p),
-                                        false => p.muted,
-                                    })
+                                    .text_color(p.muted)
                                     .child(ago(since, now)),
                             )
                             .child(
@@ -626,11 +623,7 @@ impl Alibi {
                                         .rounded(px(8.))
                                         .bg(p.hover)
                                         .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(p.warn)
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child("Waiting for you"),
+                                            waiting_title(&p),
                                         )
                                         .child(
                                             div()
@@ -659,11 +652,7 @@ impl Alibi {
                                         .rounded(px(8.))
                                         .bg(p.hover)
                                         .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(p.warn)
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child("Waiting for you"),
+                                            waiting_title(&p),
                                         )
                                         .child(
                                             div()
@@ -939,7 +928,7 @@ impl Alibi {
                     d.child(div().ml(px(8.)).child(format!("about ${cost:.2}")))
                 })
                 .when(near, |d| {
-                    d.child(div().w_full().text_color(p.warn).child(NEARLY_FULL))
+                    d.child(div().w_full().text_color(p.text).child(NEARLY_FULL))
                 })
         })
     }

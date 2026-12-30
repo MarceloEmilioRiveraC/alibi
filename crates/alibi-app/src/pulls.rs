@@ -130,6 +130,10 @@ impl Alibi {
         let p = palette(cx);
         let (pull, checks) = self.pull_of(session)?;
         let (mark, said, color) = word(&pull, checks.as_ref(), &p);
+        let ink = match mark {
+            "failed" | "question" => p.text,
+            _ => p.muted,
+        };
         let failed = checks.map(|c| c.failed.join(", ")).unwrap_or_default();
         let name = match failed.as_str() {
             "" => format!("Open pull request {}, {said}", pull.number),
@@ -159,7 +163,7 @@ impl Alibi {
             .child(icon("pull", 13., p.muted))
             .child(div().text_color(p.muted).child(format!("{}", pull.number)))
             .when(!mark.is_empty(), |d| d.child(icon(mark, 12., color)))
-            .child(div().text_color(color).child(said));
+            .child(div().text_color(ink).child(said));
         Some(chip)
     }
 }

@@ -685,8 +685,7 @@ impl Alibi {
                 state_mark(a.state, &p),
                 self.doing_now(a),
                 match a.state {
-                    AgentState::NeedsYou => p.warn,
-                    AgentState::Failed => p.bad,
+                    AgentState::NeedsYou | AgentState::Failed => p.text,
                     _ => p.muted,
                 },
             ),
