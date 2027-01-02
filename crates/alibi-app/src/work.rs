@@ -28,7 +28,7 @@ pub fn steps_bar(steps: &[Step], p: &Palette) -> Div {
             div().flex_1().h(px(4.)).rounded_full().bg(match s.state {
                 StepState::Done => p.muted,
                 StepState::Doing => p.text,
-                StepState::Todo => p.select,
+                StepState::Todo => p.muted.opacity(0.35),
             })
         }))
 }
@@ -317,34 +317,44 @@ impl Alibi {
                 .px(px(14.))
                 .py(px(9.))
                 .when(i > 0, |d| d.border_t_1().border_color(p.line))
-                .child(icon("question", 16., p.warn))
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
                         .flex_1()
-                        .min_w(px(if answers { 260. } else { 0. }))
+                        .min_w(px(if answers { 288. } else { 0. }))
+                        .child(icon("question", 16., p.warn))
                         .child(
                             div()
-                                .when(!answers, |d| d.truncate())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
-                        .children(whole)
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(p.muted)
-                                .child(match (boss, best) {
-                                    (_, Some(best)) => {
-                                        format!(
-                                            "{}, recommends: {}",
-                                            a.name,
-                                            best.label.to_lowercase()
-                                        )
-                                    }
-                                    (Some(boss), _) => format!("{}, for {}", a.name, boss.name),
-                                    _ => a.name.clone(),
-                                }),
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .when(!answers, |d| d.truncate())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(title),
+                                )
+                                .children(whole)
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(p.muted)
+                                        .child(match (boss, best) {
+                                            (_, Some(best)) => {
+                                                format!(
+                                                    "{}, recommends: {}",
+                                                    a.name,
+                                                    best.label.to_lowercase()
+                                                )
+                                            }
+                                            (Some(boss), _) => {
+                                                format!("{}, for {}", a.name, boss.name)
+                                            }
+                                            _ => a.name.clone(),
+                                        }),
+                                ),
                         ),
                 )
                 .children(quick)

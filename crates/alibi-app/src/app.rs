@@ -1109,12 +1109,13 @@ impl Render for Alibi {
                     ),
             )
             .children(self.status_bar(window, cx))
-            .children(self.problem_bar(cx))
             .children(self.undo_bar(cx))
             .children({
                 cover(false);
                 self.overlay(cx)
             })
+            // Over a sheet too: what went wrong there has to be seen there.
+            .children(self.problem_bar(cx))
             .children(self.draw_menu(cx));
         div()
             .relative()

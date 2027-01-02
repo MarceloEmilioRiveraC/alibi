@@ -86,7 +86,7 @@ impl Alibi {
         };
         if path.is_none() {
             if behind == Behind::Wallpaper {
-                self.problem = Some("Your desktop has a plain colour, not a picture.".into());
+                self.tell_also("Your desktop has a plain colour, not a picture.".into());
             }
             self.settings.behind = Behind::Solid;
             self.on_picture(false, cx);
@@ -117,7 +117,7 @@ impl Alibi {
                     }
                     Err(why) => {
                         this.settings.behind = Behind::Solid;
-                        this.problem = Some(format!("Could not open {}: {why}", path.display()));
+                        this.tell_also(format!("Could not open {}: {why}", path.display()));
                     }
                 }
                 cx.notify();

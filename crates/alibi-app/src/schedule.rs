@@ -213,7 +213,19 @@ impl Alibi {
         }
     }
 
+    /// The rows of the demo are made up, and a button that does nothing has to say so.
+    fn only_shown(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_demo() {
+            self.problem = Some("This is the demo, so nothing is scheduled here.".into());
+            cx.notify();
+        }
+        self.is_demo()
+    }
+
     fn alter(&mut self, id: Id, how: impl FnOnce(&mut Scheduled), cx: &mut Context<Self>) {
+        if self.only_shown(cx) {
+            return;
+        }
         self.change(
             |s| {
                 if let Some(s) = s.scheduled.iter_mut().find(|s| s.id == id) {
@@ -225,6 +237,9 @@ impl Alibi {
     }
 
     fn begin_scheduled(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.only_shown(cx) {
+            return;
+        }
         let all = &self.settings.scheduled;
         let Some(s) = all.iter().find(|s| s.id == id).cloned() else {
             return;
@@ -369,7 +384,9 @@ impl Alibi {
                             &p,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.change(|s| s.scheduled.retain(|s| s.id != id), cx);
+                            if !this.only_shown(cx) {
+                                this.change(|s| s.scheduled.retain(|s| s.id != id), cx);
+                            }
                         })),
                     )
             })

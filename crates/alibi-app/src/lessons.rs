@@ -389,7 +389,10 @@ impl Alibi {
             on: true,
             proposed: false,
         };
-        form.problem = block.check().err();
+        let same = |b: &Block| b.what == block.what && b.has.trim() == block.has.trim();
+        let twice = self.settings.blocks.iter().any(same);
+        let twice = twice.then(|| "You have that one already".to_string());
+        form.problem = block.check().err().or(twice);
         if form.problem.is_none() {
             for field in [form.has.clone(), form.why.clone()] {
                 field.update(cx, |f, cx| f.set_value("", window, cx));

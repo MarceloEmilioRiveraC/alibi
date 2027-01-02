@@ -27,7 +27,7 @@ pub fn meter(percent: f32, wide: f32, color: Hsla, p: &Palette) -> Div {
         .w(px(wide))
         .h(px(4.))
         .rounded_full()
-        .bg(p.line)
+        .bg(p.muted.opacity(0.3))
         .child(div().h_full().w(relative(part)).rounded_full().bg(color))
 }
 
@@ -104,6 +104,8 @@ impl Alibi {
         let mut views = View::ALL.to_vec();
         views.extend(self.web.is_some().then_some(View::Browser));
         let side = self.side_width(window) > 0.;
+        // Large text in a narrow window: words go before buttons do.
+        let cramped = window.viewport_size().width < px(740.);
         let waiting = self.waiting_for_you().len();
         let project = match self.world.projects.len() {
             0 => String::new(),
@@ -127,6 +129,7 @@ impl Alibi {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .flex_none()
                     .w(px(46.))
                     .h_full()
                     .hover(move |s| s.bg(if close { rgb(0xc42b1c).into() } else { p.hover }))
@@ -146,20 +149,23 @@ impl Alibi {
                     .flex()
                     .items_center()
                     .gap(px(9.))
-                    .map(|d| match side {
+                    .flex_none()
+                    .map(|d| match side && !cramped {
                         true => d.w(px(self.settings.side)),
                         false => d.pr(px(12.)),
                     })
                     .h_full()
                     .pl(px(14.))
                     .child(icon("mark", 18., p.mark))
-                    .child(
-                        div()
-                            .font_family(DISPLAY)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(16.))
-                            .child("Alibi"),
-                    )
+                    .when(!cramped, |d| {
+                        d.child(
+                            div()
+                                .font_family(DISPLAY)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(16.))
+                                .child("Alibi"),
+                        )
+                    })
                     .when(!self.tiny, |d| {
                         d.child(div().ml(px(4.)).text_color(p.muted).child(project))
                     }),
@@ -208,7 +214,8 @@ impl Alibi {
             })
             .child(self.places.glide(
                 "views",
-                div().flex().h_full(),
+                // The buttons of the window never give way. The tabs do.
+                div().flex().h_full().min_w_0().overflow_hidden(),
                 views.iter().position(|v| *v == self.view),
                 |line, at| {
                     line.w(at.size.width)
@@ -232,9 +239,10 @@ impl Alibi {
                         .occlude()
                         .flex()
                         .items_center()
+                        .flex_none()
                         .gap(px(7.))
                         .h_full()
-                        .px(px(13.))
+                        .px(px(if cramped { 8. } else { 13. }))
                         .cursor_pointer()
                         .text_color(if on { p.text } else { p.muted })
                         .hover(|s| s.text_color(p.text))
@@ -286,18 +294,21 @@ impl Alibi {
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .flex_none()
                     .h(px(28.))
-                    .pl(px(10.))
-                    .pr(px(5.))
-                    .mr(px(12.))
+                    .pl(px(if cramped { 7. } else { 10. }))
+                    .pr(px(if cramped { 7. } else { 5. }))
+                    .mr(px(if cramped { 6. } else { 12. }))
                     .rounded(px(7.))
                     .bg(p.hover)
                     .hover(|s| s.bg(p.select))
                     .cursor_pointer()
                     .text_color(p.muted)
                     .child(icon("search", 14., p.muted))
-                    .child(div().pr(px(28.)).child("Find or run"))
-                    .child(key_hint(&hint("find"), &p))
+                    .when(!cramped, |d| {
+                        d.child(div().pr(px(28.)).child("Find or run"))
+                            .child(key_hint(&hint("find"), &p))
+                    })
                     .on_click(cx.listener(|this, _, window, cx| this.find_or_run(window, cx))),
             )
             .child(
@@ -308,6 +319,7 @@ impl Alibi {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .flex_none()
                     .size(px(28.))
                     .mr(px(8.))
                     .rounded(px(7.))
@@ -356,6 +368,8 @@ impl Alibi {
         let p = palette(cx);
         let wide = window.viewport_size().width;
         let tight = wide < px(1000.);
+        let many = self.told_accounts().len() > 3;
+        let crowded = wide < px(if many { 1500. } else { 1250. });
         let limits = self.draw_limits(tight, wide >= px(1500.), &p, cx);
         let visiting = self.others.visiting(self.now);
         if self.world.servers.is_empty() && limits.is_none() && visiting.is_none() {
@@ -366,10 +380,13 @@ impl Alibi {
         servers.sort_by_key(|s| s.healthy);
         // Where they do not fit, a name that is cut says less than how many there are.
         let well = servers.iter().filter(|s| s.healthy).count();
-        let well = (tight && well > 1).then(|| {
+        let down = well < servers.len();
+        let well = (crowded && well > 1).then(|| {
             servers.retain(|s| !s.healthy);
             format!("{well} servers running")
         });
+        // In the narrowest window only the news is left.
+        let well = well.filter(|_| !(tight && down));
         let bar = div()
             .flex()
             .flex_none()
@@ -396,11 +413,13 @@ impl Alibi {
                             // How fast it answers is news only when it is slow.
                             (true, Some(ms), _) if ms >= SLOW => format!(":{}, {ms} ms", s.port),
                             (true, ..) => format!(":{}", s.port),
+                            (_, _, Some(_)) if tight => "stopped".to_string(),
                             (_, _, Some(at)) => format!("stopped {}", ago(at, self.now)),
                             _ => format!(":{}, no answer", s.port),
                         };
                         div()
                             .min_w(px(22.))
+                            .when(!s.healthy, |d| d.flex_none())
                             .id(("server", s.port as usize))
                             .named(format!("Open {}, {detail}", s.name), &p)
                             .flex()
@@ -425,7 +444,7 @@ impl Alibi {
                             )
                     })),
             )
-            .children(visiting.filter(|_| !tight).map(|text| {
+            .children(visiting.filter(|_| !crowded).map(|text| {
                 div()
                     .id("visiting")
                     .min_w_0()

@@ -9,6 +9,7 @@ use alibi_core::*;
 use gpui_kit::component::input::{
     Input, InputEvent, InputState, Position, Textarea, TextareaState,
 };
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -1267,15 +1268,17 @@ impl Alibi {
             .flex()
             .gap(px(6.))
             .children(names.iter().enumerate().map(|(i, label)| {
-                Self::chip((name, i), label, i == at, &p).on_click(cx.listener(
-                    move |this, e, window, cx| {
-                        if let Some(new) = &mut this.overlay {
-                            set(new, i);
-                        }
-                        this.back_to_name(e, window, cx);
-                        cx.notify();
-                    },
-                ))
+                in_sight(
+                    Self::chip((name, i), label, i == at, &p).on_click(cx.listener(
+                        move |this, e, window, cx| {
+                            if let Some(new) = &mut this.overlay {
+                                set(new, i);
+                            }
+                            this.back_to_name(e, window, cx);
+                            cx.notify();
+                        },
+                    )),
+                )
             }))
     }
 
@@ -1376,14 +1379,14 @@ impl Alibi {
             let mut agents = self.world.agents.values();
             agents.any(|a| a.state.is_live() && Path::new(&a.cwd) == f.as_path())
         });
-        let option = |control: AnyElement, name: &'static str, about: &'static str| {
+        let option = |control: Stateful<Div>, name: &'static str, about: &'static str| {
             let about = div().text_size(px(12.)).text_color(p.muted).child(about);
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.))
                 .mt(px(18.))
-                .child(control)
+                .child(in_sight(control))
                 .child(div().flex_1().min_w_0().child(name).child(about))
         };
         let git = folder.is_none_or(|f| in_git(f));
@@ -1392,7 +1395,6 @@ impl Alibi {
             .id("new-form")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .p(px(24.))
             .child(Self::sheet_title("New session"))
             .child(
@@ -1599,15 +1601,14 @@ impl Alibi {
             .child(option(
                 if git {
                     let own = switch("own-copy", "Its own copy of the project", own_copy, &p);
-                    let own = own.on_click(cx.listener(|this, _, _, cx| {
+                    own.on_click(cx.listener(|this, _, _, cx| {
                         if let Some(Overlay::New { own_copy, .. }) = &mut this.overlay {
                             *own_copy ^= true;
                         }
                         cx.notify();
-                    }));
-                    own.into_any_element()
+                    }))
                 } else {
-                    icon("ring", 16., p.muted).into_any_element()
+                    div().id("no-copy").child(icon("ring", 16., p.muted))
                 },
                 "Its own copy of the project",
                 match git {
@@ -1627,7 +1628,7 @@ impl Alibi {
                     cx.notify();
                 }));
                 d.child(option(
-                    phone.into_any_element(),
+                    phone,
                     "On your phone too",
                     about,
                 ))
@@ -1641,47 +1642,85 @@ impl Alibi {
                     cx.notify();
                 }));
                 d.child(option(
-                    chrome.into_any_element(),
+                    chrome,
                     "With your own Chrome",
                     about,
                 ))
             });
         // Always in sight, however short the window is.
-        div().flex().flex_col().min_h_0().child(form).child(
-            div()
-                .flex()
-                .flex_none()
-                .justify_end()
-                .gap(px(8.))
-                .px(px(24.))
-                .py(px(14.))
-                .border_t_1()
-                .border_color(p.line)
-                .items_center()
-                .when(!ready, |d| {
-                    d.child(
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(form.overflow_y_scrollbar())
+                    // It fades where it goes on.
+                    .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(p.muted)
-                            .child("Choose a folder first"),
-                    )
-                })
-                .child(
-                    button("no", "close", "Cancel", "Esc", false, &p).on_click(
-                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(16.))
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(p.ground.opacity(0.), 0.),
+                                linear_color_stop(p.ground, 1.),
+                            )),
                     ),
-                )
-                .child(
-                    match when {
-                        0 => button("start", "terminal", "Start session", "Enter", ready, &p),
-                        _ => button("start", "again", "Schedule it", "Enter", ready, &p),
-                    }
-                    .when(!ready, |b| b.opacity(0.5))
-                    // Without a folder it asks for one.
-                    .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
-                ),
-        )
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .gap(px(8.))
+                    .px(px(24.))
+                    .py(px(14.))
+                    .border_t_1()
+                    .border_color(p.line)
+                    .items_center()
+                    .when(!ready, |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(p.muted)
+                                .child("Choose a folder first"),
+                        )
+                    })
+                    .when(ready && empty, |d| {
+                        let why = "Write what it should do first";
+                        d.child(div().flex_1().min_w_0().child(why))
+                    })
+                    .child(button("no", "close", "Cancel", "Esc", false, &p).on_click(
+                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                    ))
+                    .child(
+                        match when {
+                            0 => button("start", "terminal", "Start session", "Enter", ready, &p),
+                            _ => button("start", "again", "Schedule it", "Enter", ready, &p),
+                        }
+                        .when(!ready, |b| b.opacity(0.5))
+                        // Without a folder it asks for one.
+                        .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
+                    ),
+            )
+    }
+
+    /// For what goes wrong by itself, while something else may still be waiting to be read.
+    pub fn tell_also(&mut self, text: String) {
+        self.problem = Some(match self.problem.take() {
+            Some(before) if before.contains(&text) => before,
+            Some(before) => format!("{}. {text}", before.trim_end_matches('.')),
+            None => text,
+        });
     }
 
     /// Something went wrong or cannot be done, said once and out of the way.
@@ -1734,7 +1773,8 @@ impl Alibi {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .child(text);
+                .child(text)
+                .into_any_element();
         }
         let names: Vec<&str> = programs::all().map(|p| p.name()).collect();
         let names = in_words(&names);
@@ -1756,10 +1796,12 @@ impl Alibi {
                         .child(div().text_color(p.muted).child(text.to_string())),
                 )
         };
-        div().flex().size_full().items_center().justify_center().child(
+        div().id("welcome").flex().size_full().overflow_y_scroll().child(
             div()
                 .flex()
                 .flex_col()
+                .m_auto()
+                .py(px(20.))
                 .gap(px(18.))
                 .w_full()
                 .max_w(px(460.))
@@ -1774,7 +1816,7 @@ impl Alibi {
                     button("how", "question", "How it works", "", false, &p).h(px(40.)).on_click(cx.listener(|this, _, _, cx| this.open_how(cx))),
                 ).gap(px(8.)))
                 .children(self.elsewhere(cx)),
-        )
+        ).into_any_element()
     }
 }
 

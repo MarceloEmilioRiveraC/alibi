@@ -149,7 +149,7 @@ impl Alibi {
                     .scroll_to_item(at, ScrollStrategy::Center);
             }
         }
-        let wide = window.viewport_size().width > px(1080.);
+        let wide = self.has_room_beside(window);
         div()
             .flex()
             .when(!wide, |d| d.flex_col())
@@ -164,6 +164,7 @@ impl Alibi {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .flex_none()
                             .gap(px(4.))
                             .px(px(16.))
@@ -224,9 +225,14 @@ impl Alibi {
             .into_any_element()
     }
 
+    /// Whether the panel about an agent fits beside the page, which the side bar makes narrower.
+    fn has_room_beside(&self, window: &Window) -> bool {
+        window.viewport_size().width - px(self.side_width(window)) > px(940.)
+    }
+
     /// What there is to know about the agent that is chosen, or the one whose terminal is open.
     pub fn about_agent(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let wide = window.viewport_size().width > px(1080.);
+        let wide = self.has_room_beside(window);
         let id = self.agent.or(self.terminal);
         div()
             .flex()
@@ -247,7 +253,7 @@ impl Alibi {
         let agent = self.world.agents.get(&id);
         let ended = self.session_of(id).is_none();
         let workers = self.world.children(Some(id)).count();
-        let side = window.viewport_size().width > px(1080.);
+        let side = self.has_room_beside(window);
         div()
             .flex()
             .size_full()
@@ -415,6 +421,7 @@ impl Alibi {
         let now = self.now;
         // What it does says more than the small strip, so the strip goes first.
         let wide = window.viewport_size().width > px(1500.);
+        let narrow = window.viewport_size().width - px(self.side_width(window)) < px(520.);
         let row = || {
             let (id, depth) = *self.rows.get(i)?;
             let a = self.world.agents.get(&id)?;
@@ -459,7 +466,10 @@ impl Alibi {
                             .child(
                                 div()
                                     .w(px(200. - 18. * depth as f32))
-                                    .flex_none()
+                                    .map(|d| match narrow {
+                                        true => d.flex_1().min_w_0(),
+                                        false => d.flex_none(),
+                                    })
                                     .truncate()
                                     .font_weight(if lead {
                                         FontWeight::SEMIBOLD
@@ -468,14 +478,16 @@ impl Alibi {
                                     })
                                     .child(a.name.clone()),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(standing_ink(standing, &p))
-                                    .child(doing),
-                            )
+                            .when(!narrow, |d| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(standing_ink(standing, &p))
+                                        .child(doing),
+                                )
+                            })
                             // Who asks something gets the room to say it.
                             .when(wide && !standing.waits(), |d| {
                                 d.child(
@@ -500,19 +512,21 @@ impl Alibi {
                                     .text_color(p.muted)
                                     .child(ago(since, now)),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_end()
-                                    .gap(px(6.))
-                                    .w(px(92.))
-                                    .flex_none()
-                                    .text_size(px(12.))
-                                    .text_color(p.muted)
-                                    .when(a.is_local, |d| d.child(icon("chip", 13., p.muted)))
-                                    .child(div().truncate().child(model_name(&a.model))),
-                            )
+                            .when(!narrow, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(px(6.))
+                                        .w(px(92.))
+                                        .flex_none()
+                                        .text_size(px(12.))
+                                        .text_color(p.muted)
+                                        .when(a.is_local, |d| d.child(icon("chip", 13., p.muted)))
+                                        .child(div().truncate().child(model_name(&a.model))),
+                                )
+                            })
                             .when(lead, |d| {
                                 d.on_mouse_down(
                                     MouseButton::Right,

@@ -133,6 +133,7 @@ impl Alibi {
                 div()
                     .flex()
                     .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(8.))
                     .px(px(16.))
@@ -175,38 +176,40 @@ impl Alibi {
                         )
                     })
                     .child(div().flex_1())
-                    .children(
-                        [
-                            ("15 min", 15),
-                            ("45 min", 45),
-                            ("3 h", 180),
-                            ("12 h", 720),
-                            ("All", 0),
-                        ]
-                        .map(|(label, minutes)| {
-                            let on = match self.timeline.whole {
-                                true => minutes == 0,
-                                false => self.timeline.span == minutes * 60_000,
-                            };
-                            div()
-                                .id(label)
-                                .named(label, &p)
-                                .aria_selected(on)
-                                .px(px(10.))
-                                .py(px(4.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .when(on, |d| d.bg(p.select))
-                                .when(!on, |d| d.text_color(p.muted).hover(|s| s.bg(p.hover)))
-                                .child(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.timeline.whole = minutes == 0;
-                                    if minutes > 0 {
-                                        this.timeline.span = minutes * 60_000;
-                                    }
-                                    cx.notify();
-                                }))
-                        }),
+                    .child(
+                        div().flex().flex_none().gap(px(8.)).children(
+                            [
+                                ("15 min", 15),
+                                ("45 min", 45),
+                                ("3 h", 180),
+                                ("12 h", 720),
+                                ("All", 0),
+                            ]
+                            .map(|(label, minutes)| {
+                                let on = match self.timeline.whole {
+                                    true => minutes == 0,
+                                    false => self.timeline.span == minutes * 60_000,
+                                };
+                                div()
+                                    .id(label)
+                                    .named(label, &p)
+                                    .aria_selected(on)
+                                    .px(px(10.))
+                                    .py(px(4.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .when(on, |d| d.bg(p.select))
+                                    .when(!on, |d| d.text_color(p.muted).hover(|s| s.bg(p.hover)))
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.timeline.whole = minutes == 0;
+                                        if minutes > 0 {
+                                            this.timeline.span = minutes * 60_000;
+                                        }
+                                        cx.notify();
+                                    }))
+                            }),
+                        ),
                     ),
             )
             .child(
@@ -527,7 +530,14 @@ impl Alibi {
                             None => "What happened".to_string(),
                         },
                     ))
-                    .child(div().flex_1().text_color(p.muted).child(then.join(", ")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(p.muted)
+                            .child(then.join(", ")),
+                    )
                     .when(more > 0, |d| {
                         d.child(
                             div()
